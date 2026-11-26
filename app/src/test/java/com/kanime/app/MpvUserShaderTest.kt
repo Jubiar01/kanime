@@ -38,6 +38,7 @@ class MpvUserShaderTest {
         MpvUserShaderParser.parse(AnimeShaders.withMinimumUpscaleTarget(assetFile(name).readText()))
 
     private val clampHighlights = shader("Anime4K_Clamp_Highlights.glsl")
+    private val debandFast = shader("Anime4K_Deband_Fast.glsl")
     private val upscaleS = upscaleShader("Anime4K_Upscale_CNN_x2_S.glsl")
     private val upscaleM = upscaleShader("Anime4K_Upscale_CNN_x2_M.glsl")
     private val upscaleDenoiseM = upscaleShader("Anime4K_Upscale_Denoise_CNN_x2_M.glsl")
@@ -198,5 +199,33 @@ class MpvUserShaderTest {
         assertEquals(2560f, MpvUserShaderParser.evaluate("MAIN.width 2 *", lookup))
         assertEquals(0f, MpvUserShaderParser.evaluate("1 !", lookup))
         assertNull(MpvUserShaderParser.evaluate("MISSING.w", lookup))
+    }
+
+    @Test
+    fun debandShaderAnd4kSuperSamplingPlanCleanly() {
+        assertEquals(1, debandFast.size)
+        assertEquals("MAIN", debandFast.single().hook)
+        assertTrue(debandFast.single().body.contains("fract("))
+        assertTrue(animePassFragmentShader(MpvUserShaderParser.plan(debandFast, MpvTextureSize(1920, 1080), MpvTextureSize(1920, 1080)).passes.single()).contains("precision highp float"))
+
+        val withDeband = AnimeShaders.shaderNames(true, true, AnimeUpscaleQuality.ULTRA, highResInput = false, debandEnabled = true)
+        assertEquals("Anime4K_Deband_Fast.glsl", withDeband.first())
+
+        assertEquals(3840 to 2160, DeviceGpuProfiler.maxUpscaleTarget(GpuTier.HIGH, prefer4k = true))
+        assertEquals(3840 to 2160, DeviceGpuProfiler.maxUpscaleTarget(GpuTier.MEDIUM, prefer4k = true))
+        assertEquals(1920 to 1080, DeviceGpuProfiler.maxUpscaleTarget(GpuTier.LOW, prefer4k = true))
+
+        val chain4k = debandFast + clampHighlights + restoreM + darken + upscaleDenoiseM + finalSharpen
+        val plan4k = AnimeShaderEffect.planFor(
+            passes = chain4k,
+            inputWidth = 1920,
+            inputHeight = 1080,
+            displayLongSide = 3840,
+            displayShortSide = 2160,
+            minUpscaleLongSide = AnimeShaders.ULTRA_4K_LONG_SIDE,
+            minUpscaleShortSide = AnimeShaders.ULTRA_4K_SHORT_SIDE,
+        )
+        assertEquals(MpvTextureSize(3840, 2160), plan4k.outputSize)
+        assertEquals("A4K 4K • SHARP", AnimeEnhancementStatus(true, true, 1920, 1080, 3840, 2160).badgeLabel())
     }
 }

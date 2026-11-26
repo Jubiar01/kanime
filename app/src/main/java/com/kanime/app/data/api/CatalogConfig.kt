@@ -30,6 +30,8 @@ object CatalogConfig {
     private const val KEY_LINE_SHARPENING = "anime_line_sharpening"
     private const val KEY_ANIME4K_QUALITY = "anime4k_upscale_quality"
     private const val KEY_SHARPEN_STRENGTH = "anime_sharpen_strength"
+    private const val KEY_ANIME_DEBAND = "anime4k_deband_enabled"
+    private const val KEY_ANIME_TARGET_4K = "anime4k_target_4k_enabled"
     private const val KEY_SHADERS_DEFAULT_OFF_MIGRATED = "anime_shaders_default_off_v1"
     private const val KEY_CAPTION_FONT = "caption_font"
     private const val KEY_CAPTION_SIZE = "caption_size"
@@ -83,6 +85,18 @@ object CatalogConfig {
     val animeSharpenStrength: AnimeSharpenStrength
         get() = _animeSharpenStrength.value
 
+    private val _animeDebandEnabled = MutableStateFlow(true)
+    val animeDebandEnabledFlow: StateFlow<Boolean> = _animeDebandEnabled.asStateFlow()
+
+    val animeDebandEnabled: Boolean
+        get() = _animeDebandEnabled.value
+
+    private val _animeTarget4kEnabled = MutableStateFlow(false)
+    val animeTarget4kEnabledFlow: StateFlow<Boolean> = _animeTarget4kEnabled.asStateFlow()
+
+    val animeTarget4kEnabled: Boolean
+        get() = _animeTarget4kEnabled.value
+
     private val _captionStyle = MutableStateFlow(CaptionStyleSettings())
     val captionStyleFlow: StateFlow<CaptionStyleSettings> = _captionStyle.asStateFlow()
 
@@ -120,6 +134,8 @@ object CatalogConfig {
         _animeLineSharpening.value = sp.getBoolean(KEY_LINE_SHARPENING, false)
         _animeUpscaleQuality.value = AnimeUpscaleQuality.fromId(sp.getString(KEY_ANIME4K_QUALITY, null))
         _animeSharpenStrength.value = AnimeSharpenStrength.fromId(sp.getString(KEY_SHARPEN_STRENGTH, null))
+        _animeDebandEnabled.value = sp.getBoolean(KEY_ANIME_DEBAND, true)
+        _animeTarget4kEnabled.value = sp.getBoolean(KEY_ANIME_TARGET_4K, false)
         _captionStyle.value = CaptionStyleSettings(
             font = CaptionFont.fromId(sp.getString(KEY_CAPTION_FONT, null)),
             textSize = CaptionTextSize.fromId(sp.getString(KEY_CAPTION_SIZE, null)),
@@ -172,6 +188,16 @@ object CatalogConfig {
     fun setAnimeSharpenStrength(strength: AnimeSharpenStrength) {
         _animeSharpenStrength.value = strength
         prefs?.edit()?.putString(KEY_SHARPEN_STRENGTH, strength.id)?.apply()
+    }
+
+    fun setAnimeDebandEnabled(enabled: Boolean) {
+        _animeDebandEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_ANIME_DEBAND, enabled)?.apply()
+    }
+
+    fun setAnimeTarget4kEnabled(enabled: Boolean) {
+        _animeTarget4kEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_ANIME_TARGET_4K, enabled)?.apply()
     }
 
     fun setTmdbApiKey(key: String) {

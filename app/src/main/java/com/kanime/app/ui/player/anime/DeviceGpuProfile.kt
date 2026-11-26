@@ -101,10 +101,18 @@ internal object DeviceGpuProfiler {
         return GpuTier.MEDIUM
     }
 
-    fun maxUpscaleTarget(tier: GpuTier): Pair<Int, Int> = when (tier) {
+    fun maxUpscaleTarget(tier: GpuTier, prefer4k: Boolean = false): Pair<Int, Int> = when (tier) {
         GpuTier.LOW -> 1920 to 1080
-        GpuTier.MEDIUM -> AnimeShaders.MINIMUM_UPSCALE_LONG_SIDE to AnimeShaders.MINIMUM_UPSCALE_SHORT_SIDE
-        GpuTier.HIGH -> AnimeShaders.MINIMUM_UPSCALE_LONG_SIDE to AnimeShaders.MINIMUM_UPSCALE_SHORT_SIDE
+        GpuTier.MEDIUM -> if (prefer4k) {
+            AnimeShaders.ULTRA_4K_LONG_SIDE to AnimeShaders.ULTRA_4K_SHORT_SIDE
+        } else {
+            AnimeShaders.MINIMUM_UPSCALE_LONG_SIDE to AnimeShaders.MINIMUM_UPSCALE_SHORT_SIDE
+        }
+        GpuTier.HIGH -> if (prefer4k) {
+            AnimeShaders.ULTRA_4K_LONG_SIDE to AnimeShaders.ULTRA_4K_SHORT_SIDE
+        } else {
+            AnimeShaders.MINIMUM_UPSCALE_LONG_SIDE to AnimeShaders.MINIMUM_UPSCALE_SHORT_SIDE
+        }
     }
 
     private fun isLowMemoryDevice(context: Context): Boolean = runCatching {

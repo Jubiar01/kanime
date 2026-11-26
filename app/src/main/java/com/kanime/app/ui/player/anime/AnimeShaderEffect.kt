@@ -101,6 +101,8 @@ internal class AnimeShaderEffect(
     private val lineSharpenEnabled: Boolean,
     private val requestedQuality: AnimeUpscaleQuality,
     private val sharpenStrength: AnimeSharpenStrength,
+    private val debandEnabled: Boolean = true,
+    private val target4kEnabled: Boolean = false,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
     private val statusTracker: AnimeShaderStatusTracker? = null,
@@ -113,6 +115,8 @@ internal class AnimeShaderEffect(
             lineSharpenEnabled = lineSharpenEnabled,
             requestedQuality = requestedQuality,
             sharpenStrength = sharpenStrength,
+            debandEnabled = debandEnabled,
+            target4kEnabled = target4kEnabled,
             displayLongSide = displayLongSide,
             displayShortSide = displayShortSide,
             useHdr = useHdr,
@@ -184,6 +188,8 @@ internal class AnimeShaderProgram(
     private val lineSharpenEnabled: Boolean,
     private val requestedQuality: AnimeUpscaleQuality,
     private val sharpenStrength: AnimeSharpenStrength,
+    private val debandEnabled: Boolean,
+    private val target4kEnabled: Boolean,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
     private val useHdr: Boolean,
@@ -250,6 +256,8 @@ internal class AnimeShaderProgram(
                     gpuTier = gpuTier,
                     inputWidth = inputWidth,
                     inputHeight = inputHeight,
+                    debandEnabled = debandEnabled,
+                    target4kEnabled = target4kEnabled,
                 )
                 if (candidates.isNotEmpty()) {
                     activateTier(index = 0, lockOutputSize = true)

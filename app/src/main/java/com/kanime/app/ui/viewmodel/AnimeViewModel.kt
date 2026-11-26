@@ -572,6 +572,14 @@ class AnimeViewModel : ViewModel() {
         CatalogConfig.setAnimeSharpenStrength(strength)
     }
 
+    fun setAnimeDebandEnabled(enabled: Boolean) {
+        CatalogConfig.setAnimeDebandEnabled(enabled)
+    }
+
+    fun setAnimeTarget4kEnabled(enabled: Boolean) {
+        CatalogConfig.setAnimeTarget4kEnabled(enabled)
+    }
+
     fun clearCatalogCache() {
         CatalogCache.clear()
     }
