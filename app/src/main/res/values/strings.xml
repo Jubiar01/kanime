@@ -192,6 +192,8 @@
     <string name="settings_upscaler_quality">Model</string>
     <string name="settings_sharpening">Line sharpen</string>
     <string name="settings_sharpening_strength">Strength</string>
+    <string name="settings_deband">Pre-deband</string>
+    <string name="settings_target_4k">4K super-sampling (2160p)</string>
     <string name="settings_tmdb_key">TMDB key</string>
     <string name="settings_tmdb_active">Active</string>
     <string name="settings_tmdb_unset">Fallback</string>

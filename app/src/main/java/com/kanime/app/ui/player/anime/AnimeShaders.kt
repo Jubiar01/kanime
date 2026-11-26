@@ -118,6 +118,7 @@ internal data class ShaderTierCandidate(
 internal object AnimeShaders {
     private const val TAG = "AnimeShaders"
     private const val ASSET_DIR = "anime4k"
+    private const val DEBAND_SHADER = "Anime4K_Deband_Fast.glsl"
     private const val CLAMP_HIGHLIGHTS_SHADER = "Anime4K_Clamp_Highlights.glsl"
     private const val RESTORE_S_SHADER = "Anime4K_Restore_CNN_S.glsl"
     private const val RESTORE_M_SHADER = "Anime4K_Restore_CNN_M.glsl"
@@ -130,6 +131,8 @@ internal object AnimeShaders {
     private const val UPSCALE_CONDITION = "//!WHEN OUTPUT.w MAIN.w / 1.200 > OUTPUT.h MAIN.h / 1.200 > *"
     const val MINIMUM_UPSCALE_LONG_SIDE = 2560
     const val MINIMUM_UPSCALE_SHORT_SIDE = 1440
+    const val ULTRA_4K_LONG_SIDE = 3840
+    const val ULTRA_4K_SHORT_SIDE = 2160
 
     private val UPSCALE_SHADERS = setOf(UPSCALE_S_SHADER, UPSCALE_M_SHADER, UPSCALE_DENOISE_M_SHADER)
 
@@ -138,6 +141,7 @@ internal object AnimeShaders {
         lineSharpenEnabled: Boolean,
         quality: AnimeUpscaleQuality = AnimeUpscaleQuality.AUTO,
         highResInput: Boolean = false,
+        debandEnabled: Boolean = false,
     ): List<String> {
         val tier = when (quality) {
             AnimeUpscaleQuality.AUTO -> EffectiveShaderTier.HIGH
@@ -150,6 +154,7 @@ internal object AnimeShaders {
             lineSharpenEnabled = lineSharpenEnabled,
             tier = tier,
             highResInput = highResInput,
+            debandEnabled = debandEnabled,
         )
     }
 
@@ -158,8 +163,12 @@ internal object AnimeShaders {
         lineSharpenEnabled: Boolean,
         tier: EffectiveShaderTier,
         highResInput: Boolean,
+        debandEnabled: Boolean = false,
     ): List<String> = buildList {
         if (!upscaleEnabled && !lineSharpenEnabled) return@buildList
+        if (debandEnabled && tier != EffectiveShaderTier.ULTRA_LIGHT) {
+            add(DEBAND_SHADER)
+        }
         when (tier) {
             EffectiveShaderTier.ULTRA_LIGHT -> {
                 if (lineSharpenEnabled) add(FINAL_SHARPEN_SHADER)
@@ -262,10 +271,12 @@ internal object AnimeShaders {
         gpuTier: GpuTier,
         inputWidth: Int,
         inputHeight: Int,
+        debandEnabled: Boolean = false,
+        target4kEnabled: Boolean = false,
     ): List<ShaderTierCandidate> {
         val highResInput = max(inputWidth, inputHeight) >= 1600
         val ladder = resolveTierLadder(requestedQuality, gpuTier, highResInput)
-        val (gpuMaxLong, gpuMaxShort) = DeviceGpuProfiler.maxUpscaleTarget(gpuTier)
+        val (gpuMaxLong, gpuMaxShort) = DeviceGpuProfiler.maxUpscaleTarget(gpuTier, prefer4k = target4kEnabled)
         val isAuto = requestedQuality == AnimeUpscaleQuality.AUTO
 
         return ladder.map { tier ->
@@ -274,6 +285,7 @@ internal object AnimeShaders {
                 lineSharpenEnabled = lineSharpenEnabled,
                 tier = tier,
                 highResInput = highResInput,
+                debandEnabled = debandEnabled,
             )
             val ordered = mutableListOf<MpvUserShaderPass>()
             val sharpen = mutableListOf<MpvUserShaderPass>()
@@ -314,8 +326,9 @@ internal object AnimeShaders {
         lineSharpenEnabled: Boolean,
         quality: AnimeUpscaleQuality = AnimeUpscaleQuality.AUTO,
         sharpenStrength: AnimeSharpenStrength = AnimeSharpenStrength.BALANCED,
+        debandEnabled: Boolean = false,
     ): List<String> {
-        val names = shaderNames(upscaleEnabled, lineSharpenEnabled, quality)
+        val names = shaderNames(upscaleEnabled, lineSharpenEnabled, quality, debandEnabled = debandEnabled)
         if (names.isEmpty()) return emptyList()
         val directory = File(context.filesDir, ASSET_DIR)
         return names.mapNotNull { name ->
@@ -344,6 +357,8 @@ internal object AnimeShaders {
         lineSharpenEnabled: Boolean,
         quality: AnimeUpscaleQuality = AnimeUpscaleQuality.AUTO,
         sharpenStrength: AnimeSharpenStrength = AnimeSharpenStrength.BALANCED,
+        debandEnabled: Boolean = true,
+        target4kEnabled: Boolean = false,
         statusTracker: AnimeShaderStatusTracker? = null,
     ): List<Effect> {
         if (!upscaleEnabled && !lineSharpenEnabled) return emptyList()
@@ -356,6 +371,8 @@ internal object AnimeShaders {
                     lineSharpenEnabled = lineSharpenEnabled,
                     requestedQuality = quality,
                     sharpenStrength = sharpenStrength,
+                    debandEnabled = debandEnabled,
+                    target4kEnabled = target4kEnabled,
                     displayLongSide = longSide,
                     displayShortSide = shortSide,
                     statusTracker = statusTracker,

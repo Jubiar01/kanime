@@ -105,11 +105,15 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
 import androidx.compose.ui.res.stringResource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kanime.app.R
@@ -157,43 +161,269 @@ sealed interface StreamResolutionState {
     data class Error(val message: String) : StreamResolutionState
 }
 
-private fun detectSubtitleMimeType(url: String): String {
+internal fun detectSubtitleMimeType(url: String): String {
     val clean = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
     return when {
-        clean.endsWith(".m3u8") || url.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
         clean.endsWith(".vtt") -> MimeTypes.TEXT_VTT
         clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
         clean.endsWith(".srt") ||
             url.contains("opensubtitles", ignoreCase = true) ||
             url.contains("strem.io", ignoreCase = true) ||
             url.contains("subencoding-", ignoreCase = true) -> MimeTypes.APPLICATION_SUBRIP
-        else -> MimeTypes.TEXT_VTT
+        else -> MimeTypes.APPLICATION_SUBRIP
     }
 }
 
-private fun subtitleLanguageCode(label: String): String {
-    val l = label.trim().lowercase(Locale.ROOT)
+internal fun detectStreamMimeType(streamUrl: String, streamType: String?): String? = when {
+    streamUrl.contains(".m3u8", ignoreCase = true) || streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+    streamType.equals("mp4", ignoreCase = true) || streamUrl.contains(".mp4", ignoreCase = true) || streamUrl.contains("googlevideo.com", ignoreCase = true) -> MimeTypes.VIDEO_MP4
+    else -> null
+}
+
+internal fun parseDurationMinutes(raw: String): Int {
+    if (raw.isBlank()) return 0
+    val hrMatch = Regex("""(\d+)\s*(?:hr|h)\b""", RegexOption.IGNORE_CASE).find(raw)
+    val minMatch = Regex("""(\d+)\s*(?:min|m)\b""", RegexOption.IGNORE_CASE).find(raw)
+    if (hrMatch != null || minMatch != null) {
+        val hrs = hrMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mins = minMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return hrs * 60 + mins
+    }
+    return Regex("""\d+""").find(raw)?.value?.toIntOrNull() ?: 0
+}
+
+internal fun filterPlayableSourceSubtitles(subs: List<PluginSubtitle>): List<PluginSubtitle> {
+    return subs.filter { sub ->
+        val url = sub.url.trim()
+        val cleanPath = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        url.isNotBlank() &&
+            !cleanPath.endsWith(".m3u8") &&
+            !url.contains("thumbnails", ignoreCase = true) &&
+            !url.contains("sprite", ignoreCase = true) &&
+            !sub.lang.contains("thumbnail", ignoreCase = true) &&
+            !sub.lang.contains("chapter", ignoreCase = true) &&
+            !sub.lang.contains("unknown", ignoreCase = true)
+    }
+}
+
+internal fun needsLocalSubtitlePreparation(
+    sub: PluginSubtitle,
+    isTargetTrack: Boolean,
+    offsetMs: Long,
+    scale: Double
+): Boolean {
+    val cleanPath = sub.url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+    if (cleanPath.endsWith(".m3u8")) return false
+    if ((offsetMs != 0L || scale != 1.0) && isTargetTrack) return true
+    if (cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa")) return true
+    val hasExplicitExt = cleanPath.endsWith(".srt") || cleanPath.endsWith(".vtt")
+    return isTargetTrack && !hasExplicitExt
+}
+
+internal fun formatShortSubtitleLabel(rawLabel: String): String {
+    val cleaned = rawLabel.trim()
+        .removeSuffix(" (OpenSubtitles)")
+        .removeSuffix("(OpenSubtitles)")
+        .trim()
+    val base = cleaned.substringBefore(" · ").substringBefore(" (").substringBefore(" [").trim()
+    val dotTag = cleaned.substringAfter(" · ", "").trim()
+    if (dotTag.isNotBlank()) {
+        return "$base · $dotTag".take(26)
+    }
+    val paren = cleaned.substringAfter("(", "").substringBeforeLast(")", "").trim()
+    if (paren.isNotBlank()) {
+        val compactTag = when {
+            paren.contains("Signs", ignoreCase = true) -> "Signs & Songs"
+            paren.contains("Dubtitle", ignoreCase = true) -> "Dubtitle"
+            paren.contains("Full", ignoreCase = true) -> "Full"
+            else -> paren.replace(Regex("""\[[^\]]*]"""), "").trim()
+        }.take(16).trim()
+        if (compactTag.isNotBlank() && !compactTag.equals(base, ignoreCase = true)) {
+            return "$base · $compactTag"
+        }
+    }
+    return base.ifBlank { rawLabel.trim() }
+}
+
+internal fun subtitleLanguageCode(label: String, explicitLangCode: String? = null): String {
+    val rawCode = explicitLangCode?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    val baseLabel = label.trim()
+        .substringBefore(" ·")
+        .substringBefore(" (")
+        .substringBefore(" [")
+        .trim()
+        .lowercase(Locale.ROOT)
+    val l = rawCode.ifBlank { baseLabel }
     return when {
-        l.startsWith("eng") || l == "en" -> "en"
-        l.startsWith("spa") || l == "es" -> "es"
-        l.startsWith("por") || l == "pt" || l == "pob" -> "pt"
-        l.startsWith("fre") || l.startsWith("fra") || l == "fr" -> "fr"
-        l.startsWith("ind") || l == "id" -> "id"
-        l.startsWith("mal") || l.startsWith("msa") || l == "ms" -> "ms"
-        l.startsWith("ger") || l.startsWith("deu") || l == "de" -> "de"
-        l.startsWith("ita") || l == "it" -> "it"
-        l.startsWith("ara") || l == "ar" -> "ar"
-        l.startsWith("jap") || l.startsWith("jpn") || l == "ja" -> "ja"
-        l.startsWith("kor") || l == "ko" -> "ko"
-        l.startsWith("chi") || l.startsWith("zho") || l == "zh" -> "zh"
-        l.startsWith("vie") || l == "vi" -> "vi"
-        l.startsWith("tha") || l == "th" -> "th"
-        l.startsWith("rus") || l == "ru" -> "ru"
-        l.startsWith("tur") || l == "tr" -> "tr"
-        l.startsWith("pol") || l == "pl" -> "pl"
-        l.startsWith("dut") || l.startsWith("nld") || l == "nl" -> "nl"
-        l.startsWith("fil") || l.startsWith("tgl") || l == "tl" -> "tl"
+        l == "en" || l == "eng" || l.startsWith("english") -> "en"
+        l == "es" || l == "spa" || l.startsWith("spanish") -> "es"
+        l == "pt" || l == "por" || l == "pob" || l == "pb" || l == "pt-br" || l.startsWith("portuguese") -> "pt"
+        l == "fr" || l == "fre" || l == "fra" || l.startsWith("french") -> "fr"
+        l == "id" || l == "ind" || l == "in" || l.startsWith("indonesian") -> "id"
+        l == "ms" || l == "msa" || l == "may" || l.startsWith("malay") -> "ms"
+        l == "de" || l == "deu" || l == "ger" || l.startsWith("german") -> "de"
+        l == "it" || l == "ita" || l.startsWith("italian") -> "it"
+        l == "ar" || l == "ara" || l.startsWith("arabic") -> "ar"
+        l == "ja" || l == "jpn" || l == "jap" || l.startsWith("japanese") -> "ja"
+        l == "ko" || l == "kor" || l.startsWith("korean") -> "ko"
+        l == "zh" || l == "zho" || l == "chi" || l == "zht" || l.startsWith("chinese") -> "zh"
+        l == "vi" || l == "vie" || l.startsWith("vietnamese") -> "vi"
+        l == "th" || l == "tha" || l.startsWith("thai") -> "th"
+        l == "ru" || l == "rus" || l.startsWith("russian") -> "ru"
+        l == "tr" || l == "tur" || l.startsWith("turkish") -> "tr"
+        l == "pl" || l == "pol" || l.startsWith("polish") -> "pl"
+        l == "nl" || l == "nld" || l == "dut" || l.startsWith("dutch") -> "nl"
+        l == "tl" || l == "tgl" || l == "fil" || l.startsWith("filipino") || l.startsWith("tagalog") -> "tl"
+        l == "ro" || l == "ron" || l == "rum" || l.startsWith("romanian") -> "ro"
+        l == "fi" || l == "fin" || l.startsWith("finnish") -> "fi"
+        l == "fa" || l == "per" || l == "fas" || l.startsWith("persian") || l.startsWith("farsi") -> "fa"
+        l == "bn" || l == "ben" || l.startsWith("bengali") -> "bn"
+        l == "el" || l == "ell" || l == "gre" || l.startsWith("greek") -> "el"
+        l == "ca" || l == "cat" || l.startsWith("catalan") -> "ca"
+        l == "hu" || l == "hun" || l.startsWith("hungarian") -> "hu"
+        l == "cs" || l == "ces" || l == "cze" || l.startsWith("czech") -> "cs"
+        l == "sv" || l == "swe" || l.startsWith("swedish") -> "sv"
+        l == "da" || l == "dan" || l.startsWith("danish") -> "da"
+        l == "no" || l == "nor" || l.startsWith("norwegian") -> "no"
+        l == "he" || l == "heb" || l.startsWith("hebrew") -> "he"
+        l == "uk" || l == "ukr" || l.startsWith("ukrainian") -> "uk"
+        l == "hi" || l == "hin" || l.startsWith("hindi") -> "hi"
+        l == "hr" || l == "hrv" || l.startsWith("croatian") -> "hr"
+        l == "sr" || l == "srp" || l.startsWith("serbian") -> "sr"
+        l == "bg" || l == "bul" || l.startsWith("bulgarian") -> "bg"
+        l == "sk" || l == "slk" || l == "slo" || l.startsWith("slovak") -> "sk"
         else -> l.take(3).ifBlank { "en" }
+    }
+}
+
+internal fun pickPreferredSubtitleLabel(
+    externalSubtitles: List<PluginSubtitle>,
+    embeddedLabels: List<String>
+): String? {
+    return externalSubtitles.firstOrNull { it.isDefault }?.lang
+        ?: externalSubtitles.firstOrNull { subtitleLanguageCode(it.lang, it.langCode) == "en" }?.lang
+        ?: externalSubtitles.firstOrNull()?.lang
+        ?: embeddedLabels.firstOrNull { it.contains("English", ignoreCase = true) }
+        ?: embeddedLabels.firstOrNull()
+}
+
+private fun buildRoutedMediaDataSourceFactory(
+    context: Context,
+    streamReferer: String?
+): DataSource.Factory {
+    val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+    val streamHttpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(ua)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(15000)
+        .setReadTimeoutMs(15000)
+        .setDefaultRequestProperties(
+            mapOf(
+                "Referer" to (streamReferer ?: "https://anikototv.bz/"),
+                "Origin" to (streamReferer?.trimEnd('/') ?: "https://anikototv.bz")
+            )
+        )
+    val cleanSubHttpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(ua)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(12000)
+        .setReadTimeoutMs(12000)
+    val streamDataFactory = DefaultDataSource.Factory(context, streamHttpFactory)
+    val cleanDataFactory = DefaultDataSource.Factory(context, cleanSubHttpFactory)
+
+    return DataSource.Factory {
+        val streamDs = streamDataFactory.createDataSource()
+        val cleanDs = cleanDataFactory.createDataSource()
+        object : DataSource {
+            private var activeDs: DataSource = streamDs
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                streamDs.addTransferListener(transferListener)
+                cleanDs.addTransferListener(transferListener)
+            }
+
+            override fun open(dataSpec: DataSpec): Long {
+                val url = dataSpec.uri.toString()
+                val scheme = dataSpec.uri.scheme?.lowercase(Locale.ROOT)
+                activeDs = if (scheme == "http" || scheme == "https") {
+                    if (SubtitleOffsetHelper.shouldAttachStreamReferer(url)) streamDs else cleanDs
+                } else {
+                    streamDs
+                }
+                return activeDs.open(dataSpec)
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                activeDs.read(buffer, offset, length)
+
+            override fun getUri(): Uri? = activeDs.uri
+
+            override fun getResponseHeaders(): Map<String, List<String>> = activeDs.responseHeaders
+
+            override fun close() {
+                activeDs.close()
+            }
+        }
+    }
+}
+
+private fun applySubtitleTrackSelection(
+    exoPlayer: ExoPlayer,
+    enabled: Boolean,
+    selectedTrackLabel: String
+) {
+    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+    if (!enabled || selectedTrackLabel == "Off") {
+        builder
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .setIgnoredTextSelectionFlags(
+                C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT
+            )
+    } else {
+        builder
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setIgnoredTextSelectionFlags(0)
+        val targetLang = subtitleLanguageCode(selectedTrackLabel)
+        builder.setPreferredTextLanguage(targetLang)
+        builder.setSelectUndeterminedTextLanguage(true)
+
+        var exactMatch: Pair<TrackGroup, Int>? = null
+        var fallbackMatch: Pair<TrackGroup, Int>? = null
+        var langMatch: Pair<TrackGroup, Int>? = null
+        for (group in exoPlayer.currentTracks.groups) {
+            if (group.type == C.TRACK_TYPE_TEXT) {
+                val trackGroup = group.mediaTrackGroup
+                for (i in 0 until trackGroup.length) {
+                    val format = trackGroup.getFormat(i)
+                    val label = format.label ?: format.language ?: "Embedded Subtitles"
+                    if (label.equals(selectedTrackLabel, ignoreCase = true)) {
+                        exactMatch = trackGroup to i
+                        break
+                    }
+                    if (fallbackMatch == null && (
+                            (selectedTrackLabel.length >= 3 && label.contains(selectedTrackLabel, ignoreCase = true)) ||
+                                selectedTrackLabel.equals("Embedded Subtitles", ignoreCase = true)
+                            )
+                    ) {
+                        fallbackMatch = trackGroup to i
+                    }
+                    if (langMatch == null && format.language != null &&
+                        subtitleLanguageCode(format.language.orEmpty(), format.language) == targetLang
+                    ) {
+                        langMatch = trackGroup to i
+                    }
+                }
+                if (exactMatch != null) break
+            }
+        }
+        (exactMatch ?: fallbackMatch ?: langMatch)?.let { (tg, idx) ->
+            builder.setOverrideForType(TrackSelectionOverride(tg, idx))
+        }
+    }
+    val nextParams = builder.build()
+    if (nextParams != exoPlayer.trackSelectionParameters) {
+        exoPlayer.trackSelectionParameters = nextParams
     }
 }
 
@@ -302,6 +532,10 @@ fun PlayerDialog(
     var embeddedAudioTracks by remember { mutableStateOf<List<EmbeddedAudioTrack>>(emptyList()) }
     var selectedEmbeddedAudioKey by remember { mutableStateOf<String?>(null) }
     var pendingAudioTrackSelection by remember { mutableStateOf<EmbeddedAudioTrack?>(null) }
+    var embeddedVideoTracks by remember { mutableStateOf<List<EmbeddedVideoTrack>>(emptyList()) }
+    var selectedVideoTrackKey by remember { mutableStateOf<String?>(null) }
+    var pendingVideoTrackSelection by remember { mutableStateOf<EmbeddedVideoTrack?>(null) }
+    var videoTrackSelectionNonce by remember { mutableIntStateOf(0) }
     var pendingAudioResumePosMs by remember(anime.id, episode.episodeNumber) { mutableLongStateOf(0L) }
 
     // Bottom sheets state
@@ -324,6 +558,7 @@ fun PlayerDialog(
     var selectedSubtitleTrack by remember { mutableStateOf("English [CC]") }
     var embeddedTextTrackLabels by remember(anime.id, episode.episodeNumber) { mutableStateOf<List<String>>(emptyList()) }
     val latestSubtitlesEnabled by rememberUpdatedState(subtitlesEnabled)
+    val latestSelectedSubtitleTrack by rememberUpdatedState(selectedSubtitleTrack)
     var useOpenSubtitle by remember { mutableStateOf(PluginManager.isUseOpenSubtitleInPlayer(context)) }
     var openSubtitleTracks by remember(anime.id, episode.episodeNumber) { mutableStateOf<List<PluginSubtitle>>(emptyList()) }
     var isLoadingOpenSubtitles by remember(anime.id, episode.episodeNumber) { mutableStateOf(false) }
@@ -352,13 +587,20 @@ fun PlayerDialog(
     val lineSharpeningEnabled by CatalogConfig.animeLineSharpeningFlow.collectAsStateWithLifecycle()
     val animeUpscaleQuality by CatalogConfig.animeUpscaleQualityFlow.collectAsStateWithLifecycle()
     val animeSharpenStrength by CatalogConfig.animeSharpenStrengthFlow.collectAsStateWithLifecycle()
+    val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
+    val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
     var animeEnhancementStatus by remember { mutableStateOf<AnimeEnhancementStatus?>(null) }
+    val activeVideoTrack = remember(embeddedVideoTracks, selectedVideoTrackKey) {
+        embeddedVideoTracks.firstOrNull { it.key == selectedVideoTrackKey }
+            ?: embeddedVideoTracks.firstOrNull { it.isSelected }
+    }
+    val activeVideoResolutionLabel = activeVideoTrack?.shortLabel ?: "Auto"
     val isVideoEnhanced = animeUpscaleEnabled || lineSharpeningEnabled
     val qualityBadgeText = animeEnhancementStatus?.badgeLabel() ?: when {
-        animeUpscaleEnabled && lineSharpeningEnabled -> "A4K 2x ${animeUpscaleQuality.shortLabel} • SHARP"
-        animeUpscaleEnabled -> "A4K 2x ${animeUpscaleQuality.shortLabel}"
+        animeUpscaleEnabled && lineSharpeningEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel} • SHARP"
+        animeUpscaleEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel}"
         lineSharpeningEnabled -> "A4K SHARP"
-        else -> "1080p"
+        else -> activeVideoResolutionLabel
     }
 
     // Double-tap seek feedback state (-10s left / +10s right, accumulates on rapid taps)
@@ -469,8 +711,10 @@ fun PlayerDialog(
     // "Sync to line": aligns nearest subtitle cue to current playback position
     fun syncSubtitleToLine() {
         val stream = (resolutionState as? StreamResolutionState.Success)?.stream
+        val playableSourceSubs = filterPlayableSourceSubtitles(stream?.subtitles.orEmpty())
         val track = openSubtitleTracks.firstOrNull { it.lang.equals(selectedSubtitleTrack, ignoreCase = true) }
-            ?: stream?.subtitles?.firstOrNull { it.lang.equals(selectedSubtitleTrack, ignoreCase = true) }
+            ?: playableSourceSubs.firstOrNull { it.lang.equals(selectedSubtitleTrack, ignoreCase = true) }
+            ?: if (useOpenSubtitle) null else playableSourceSubs.firstOrNull { it.isDefault } ?: playableSourceSubs.firstOrNull()
         if (track == null) {
             aspectRatioToastMessage = "Select an external subtitle track first"
             return
@@ -683,6 +927,7 @@ fun PlayerDialog(
 
                 val sortedServers = servers.sortedWith(
                     compareByDescending<PluginServer> { it.type.equals(selectedAudioType, ignoreCase = true) }
+                        .thenByDescending { serverQualityRank(it) }
                         .thenByDescending { !it.sourceId.startsWith("kiwi") }
                 )
 
@@ -766,7 +1011,7 @@ fun PlayerDialog(
                 mediaType = anime.type,
                 episodeTitle = episode.title,
                 episodeAired = episode.aired,
-                runtimeMin = Regex("""\d+""").find(episode.duration.ifBlank { anime.duration })?.value?.toIntOrNull() ?: 0,
+                runtimeMin = parseDurationMinutes(episode.duration.ifBlank { anime.duration }),
                 authority = subPlugin.providerAuthority
             )
             openSubtitleTracks = fetched
@@ -776,6 +1021,36 @@ fun PlayerDialog(
             }
         } finally {
             isLoadingOpenSubtitles = false
+        }
+    }
+
+    // Keep selectedSubtitleTrack synchronized with actual resolved external/embedded tracks
+    LaunchedEffect(
+        resolutionState,
+        useOpenSubtitle,
+        activeSubtitlePlugin,
+        openSubtitleTracks,
+        embeddedTextTrackLabels,
+        subtitlesEnabled
+    ) {
+        if (!subtitlesEnabled || selectedSubtitleTrack == "Off") return@LaunchedEffect
+        val sourceValid = filterPlayableSourceSubtitles(
+            (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+        )
+        val openActive = useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()
+        val activeExternal = if (openActive) {
+            (openSubtitleTracks + sourceValid).distinctBy { it.url }
+        } else {
+            sourceValid
+        }
+        val availableLabels = buildList<String> {
+            activeExternal.forEach { if (none { l -> l.equals(it.lang, ignoreCase = true) }) add(it.lang) }
+            embeddedTextTrackLabels.forEach { if (none { l -> l.equals(it, ignoreCase = true) }) add(it) }
+        }
+        if (availableLabels.isNotEmpty() && availableLabels.none { it.equals(selectedSubtitleTrack, ignoreCase = true) }) {
+            pickPreferredSubtitleLabel(activeExternal, embeddedTextTrackLabels)?.let {
+                selectedSubtitleTrack = it
+            }
         }
     }
 
@@ -1020,58 +1295,58 @@ fun PlayerDialog(
                     }
 
                     val exoPlayer = remember(streamUrl, animeRebuildGeneration, videoEffectsDisabledByError) {
-                        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-                            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
-                            .setAllowCrossProtocolRedirects(true)
-                            .setConnectTimeoutMs(15000)
-                            .setReadTimeoutMs(15000)
-                            .setDefaultRequestProperties(
-                                mapOf(
-                                    "Referer" to (stream.referer ?: "https://anikototv.bz/"),
-                                    "Origin" to (stream.referer?.trimEnd('/') ?: "https://anikototv.bz")
-                                )
-                            )
-
-                        val validSourceSubtitles = stream.subtitles.filter { sub ->
-                            sub.url.isNotBlank() &&
-                                !sub.url.contains("thumbnails", ignoreCase = true) &&
-                                !sub.lang.contains("thumbnail", ignoreCase = true) &&
-                                !sub.lang.contains("unknown", ignoreCase = true)
-                        }
+                        val validSourceSubtitles = filterPlayableSourceSubtitles(stream.subtitles)
                         val initialSubtitles = if (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) {
                             (openSubtitleTracks + validSourceSubtitles).distinctBy { it.url }
                         } else {
                             validSourceSubtitles
                         }
+                        val initialDefaultSub = initialSubtitles.firstOrNull {
+                            it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
+                        } ?: initialSubtitles.firstOrNull { it.isDefault }
+                            ?: initialSubtitles.firstOrNull { subtitleLanguageCode(it.lang, it.langCode) == "en" }
+                            ?: initialSubtitles.firstOrNull()
 
                         val subtitleConfigs = initialSubtitles.map { sub ->
-                            val langCode = subtitleLanguageCode(sub.lang)
+                            val langCode = subtitleLanguageCode(sub.lang, sub.langCode)
                             MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
                                 .setMimeType(detectSubtitleMimeType(sub.url))
                                 .setLanguage(langCode)
                                 .setLabel(sub.lang)
-                                .setSelectionFlags(if (sub.isDefault || langCode == "en") C.SELECTION_FLAG_DEFAULT else 0)
+                                .setSelectionFlags(if (sub == initialDefaultSub) C.SELECTION_FLAG_DEFAULT else 0)
                                 .build()
                         }
 
-                        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+                        val dataSourceFactory = buildRoutedMediaDataSourceFactory(context, stream.referer)
                         val mediaSourceFactory = DefaultMediaSourceFactory(context)
                             .setDataSourceFactory(dataSourceFactory)
 
+                        val initialTextLang = if (subtitlesEnabled && selectedSubtitleTrack != "Off") {
+                            subtitleLanguageCode(selectedSubtitleTrack)
+                        } else {
+                            "en"
+                        }
                         val trackSelector = DefaultTrackSelector(context).apply {
                             setParameters(
                                 buildUponParameters()
-                                    .setPreferredTextLanguage("en")
+                                    .setPreferredTextLanguage(initialTextLang)
                                     .setPreferredTextRoleFlags(C.ROLE_FLAG_SUBTITLE or C.ROLE_FLAG_CAPTION)
                                     .setSelectUndeterminedTextLanguage(true)
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+                                    .setMaxVideoSize(3840, 2160)
+                                    .setMaxVideoBitrate(Int.MAX_VALUE)
                             )
                         }
+                        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+                            .setInitialBitrateEstimate(20_000_000L)
+                            .build()
 
                         val upscaleForBuild = CatalogConfig.animeUpscaleEnabled
                         val sharpenForBuild = CatalogConfig.animeLineSharpening
                         val qualityForBuild = CatalogConfig.animeUpscaleQuality
                         val strengthForBuild = CatalogConfig.animeSharpenStrength
+                        val debandForBuild = CatalogConfig.animeDebandEnabled
+                        val target4kForBuild = CatalogConfig.animeTarget4kEnabled
                         val animeVideoEffects = if (videoEffectsDisabledByError) {
                             emptyList()
                         } else {
@@ -1081,19 +1356,18 @@ fun PlayerDialog(
                                 lineSharpenEnabled = sharpenForBuild,
                                 quality = qualityForBuild,
                                 sharpenStrength = strengthForBuild,
+                                debandEnabled = debandForBuild,
+                                target4kEnabled = target4kForBuild,
                                 statusTracker = animeStatusTracker,
                             )
                         }
 
                         ExoPlayer.Builder(context)
+                            .setBandwidthMeter(bandwidthMeter)
                             .setTrackSelector(trackSelector)
                             .setMediaSourceFactory(mediaSourceFactory)
                             .build().apply {
-                                val streamMimeType = when {
-                                    streamUrl.contains(".m3u8") || stream.type.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-                                    stream.type.equals("mp4", ignoreCase = true) || streamUrl.contains(".mp4") || streamUrl.contains("googlevideo.com") -> MimeTypes.VIDEO_MP4
-                                    else -> null
-                                }
+                                val streamMimeType = detectStreamMimeType(streamUrl, stream.type)
 
                                 val mediaItem = MediaItem.Builder()
                                     .setUri(Uri.parse(streamUrl))
@@ -1118,6 +1392,8 @@ fun PlayerDialog(
                                     lineSharpenEnabled = sharpenForBuild,
                                     quality = qualityForBuild,
                                     sharpenStrength = strengthForBuild,
+                                    debandEnabled = debandForBuild,
+                                    target4kEnabled = target4kForBuild,
                                 )
 
                                 setMediaItem(mediaItem)
@@ -1141,6 +1417,10 @@ fun PlayerDialog(
                                             selectedEmbeddedAudioKey = active.key
                                         }
 
+                                        val videoTracks = extractEmbeddedVideoTracks(tracks)
+                                        embeddedVideoTracks = videoTracks
+                                        selectedVideoTrackKey = videoTracks.firstOrNull { it.isSelected }?.key
+
                                         val textLabels = mutableListOf<String>()
                                         for (group in tracks.groups) {
                                             if (group.type == C.TRACK_TYPE_TEXT) {
@@ -1156,18 +1436,11 @@ fun PlayerDialog(
                                         }
                                         embeddedTextTrackLabels = textLabels
 
-                                        if (!latestSubtitlesEnabled) {
-                                            val p = trackSelectionParameters.buildUpon()
-                                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                                .setIgnoredTextSelectionFlags(
-                                                    C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT
-                                                )
-                                                .build()
-                                            if (trackSelectionParameters != p) {
-                                                trackSelectionParameters = p
-                                            }
-                                        }
+                                        applySubtitleTrackSelection(
+                                            exoPlayer = this@apply,
+                                            enabled = latestSubtitlesEnabled,
+                                            selectedTrackLabel = latestSelectedSubtitleTrack
+                                        )
                                     }
 
                                     override fun onPlayerError(error: PlaybackException) {
@@ -1199,60 +1472,87 @@ fun PlayerDialog(
                     }
 
                     val effectiveOpenSubsActive = useOpenSubtitle && activeSubtitlePlugin != null
-                    val hasSubShift = subtitleDelayMs != 0L || subtitleScale != 1.0
-                    val activeDelayTrackKey = if (hasSubShift) selectedSubtitleTrack else ""
-                    val currentSubSignature = remember(effectiveOpenSubsActive, openSubtitleTracks, subtitleDelayMs, subtitleScale, activeDelayTrackKey) {
+                    val validSourceSubtitlesMemo = remember(stream.subtitles) {
+                        filterPlayableSourceSubtitles(stream.subtitles)
+                    }
+                    val mergedSubtitlesMemo = remember(effectiveOpenSubsActive, openSubtitleTracks, validSourceSubtitlesMemo) {
+                        if (effectiveOpenSubsActive && openSubtitleTracks.isNotEmpty()) {
+                            (openSubtitleTracks + validSourceSubtitlesMemo).distinctBy { it.url }
+                        } else {
+                            validSourceSubtitlesMemo
+                        }
+                    }
+                    val targetSubForPrep = remember(mergedSubtitlesMemo, selectedSubtitleTrack) {
+                        mergedSubtitlesMemo.firstOrNull {
+                            it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
+                        } ?: mergedSubtitlesMemo.firstOrNull { it.isDefault } ?: mergedSubtitlesMemo.firstOrNull()
+                    }
+                    val prepSignature = remember(mergedSubtitlesMemo, targetSubForPrep, subtitleDelayMs, subtitleScale) {
+                        mergedSubtitlesMemo.mapNotNull { sub ->
+                            val isTarget = sub == targetSubForPrep
+                            if (needsLocalSubtitlePreparation(sub, isTarget, subtitleDelayMs, subtitleScale)) {
+                                val off = if (isTarget) subtitleDelayMs else 0L
+                                val scl = if (isTarget) subtitleScale else 1.0
+                                "${sub.url}@$off@$scl"
+                            } else {
+                                null
+                            }
+                        }.joinToString("|")
+                    }
+                    val currentSubSignature = remember(effectiveOpenSubsActive, openSubtitleTracks, prepSignature, selectedSubtitleTrack) {
                         val urls = if (effectiveOpenSubsActive) openSubtitleTracks.joinToString("|") { it.url } else ""
-                        "$effectiveOpenSubsActive::$urls::$subtitleDelayMs::$activeDelayTrackKey" +
-                            if (subtitleScale != 1.0) "::s$subtitleScale" else ""
+                        val selKey = if (subtitleDelayMs != 0L || subtitleScale != 1.0) selectedSubtitleTrack else ""
+                        "$effectiveOpenSubsActive::$urls::$prepSignature::$selKey"
                     }
                     val appliedSubSignatureRef = remember(exoPlayer) {
                         val initUrls = if (effectiveOpenSubsActive) openSubtitleTracks.joinToString("|") { it.url } else ""
-                        mutableStateOf("$effectiveOpenSubsActive::$initUrls::0::")
+                        mutableStateOf("$effectiveOpenSubsActive::$initUrls::::")
                     }
+                    val preparedSubsCache = remember(streamUrl) { mutableMapOf<String, com.kanime.app.ui.player.PreparedSubtitle>() }
 
                     LaunchedEffect(exoPlayer, streamUrl, currentSubSignature) {
                         if (currentSubSignature == appliedSubSignatureRef.value) return@LaunchedEffect
-                        delay(350L)
-                        val validSourceSubtitles = stream.subtitles.filter { sub ->
-                            sub.url.isNotBlank() &&
-                                !sub.url.contains("thumbnails", ignoreCase = true) &&
-                                !sub.lang.contains("thumbnail", ignoreCase = true) &&
-                                !sub.lang.contains("unknown", ignoreCase = true)
-                        }
-                        val mergedSubtitles = if (effectiveOpenSubsActive && openSubtitleTracks.isNotEmpty()) {
-                            (openSubtitleTracks + validSourceSubtitles).distinctBy { it.url }
-                        } else {
-                            validSourceSubtitles
-                        }
-                        val targetShiftTrack = mergedSubtitles.firstOrNull {
+                        delay(250L)
+                        val mergedSubtitles = mergedSubtitlesMemo
+                        val targetShiftTrack = targetSubForPrep
+                        val defaultTrack = mergedSubtitles.firstOrNull {
                             it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
-                        } ?: mergedSubtitles.firstOrNull { it.isDefault } ?: mergedSubtitles.firstOrNull()
+                        } ?: mergedSubtitles.firstOrNull { it.isDefault }
+                            ?: mergedSubtitles.firstOrNull { subtitleLanguageCode(it.lang, it.langCode) == "en" }
+                            ?: mergedSubtitles.firstOrNull()
 
                         val updatedConfigs = mergedSubtitles.map { sub ->
-                            val langCode = subtitleLanguageCode(sub.lang)
-                            val subUri = if ((subtitleDelayMs != 0L || subtitleScale != 1.0) && sub == targetShiftTrack) {
-                                SubtitleOffsetHelper.resolveOffsetSubtitleUri(
+                            val langCode = subtitleLanguageCode(sub.lang, sub.langCode)
+                            val isTarget = sub == targetShiftTrack
+                            val needsPrep = needsLocalSubtitlePreparation(sub, isTarget, subtitleDelayMs, subtitleScale)
+                            val prepared = if (needsPrep) {
+                                val off = if (isTarget) subtitleDelayMs else 0L
+                                val scl = if (isTarget) subtitleScale else 1.0
+                                val cacheKey = "${sub.url}::$off::$scl"
+                                preparedSubsCache[cacheKey] ?: SubtitleOffsetHelper.preparePlaybackSubtitle(
                                     context = context,
                                     url = sub.url,
                                     referer = stream.referer,
-                                    offsetMs = subtitleDelayMs,
-                                    scale = subtitleScale
-                                )
+                                    offsetMs = off,
+                                    scale = scl
+                                )?.also { preparedSubsCache[cacheKey] = it }
                             } else {
-                                Uri.parse(sub.url)
+                                null
                             }
+
+                            val subUri = prepared?.uri ?: Uri.parse(sub.url)
+                            val subMime = prepared?.mimeType ?: detectSubtitleMimeType(sub.url)
                             MediaItem.SubtitleConfiguration.Builder(subUri)
-                                .setMimeType(detectSubtitleMimeType(sub.url))
+                                .setMimeType(subMime)
                                 .setLanguage(langCode)
                                 .setLabel(sub.lang)
-                                .setSelectionFlags(if (sub.isDefault || langCode == "en") C.SELECTION_FLAG_DEFAULT else 0)
+                                .setSelectionFlags(if (sub == defaultTrack) C.SELECTION_FLAG_DEFAULT else 0)
                                 .build()
                         }
 
                         val updatedMediaItem = MediaItem.Builder()
                             .setUri(Uri.parse(streamUrl))
-                            .setMimeType(if (streamUrl.contains(".m3u8")) MimeTypes.APPLICATION_M3U8 else null)
+                            .setMimeType(detectStreamMimeType(streamUrl, stream.type))
                             .setSubtitleConfigurations(updatedConfigs)
                             .build()
 
@@ -1265,12 +1565,37 @@ fun PlayerDialog(
                     }
 
                     // Debounced clean ExoPlayer rebuild when Anime4K toggles change
-                    LaunchedEffect(exoPlayer, animeUpscaleEnabled, lineSharpeningEnabled, animeUpscaleQuality, animeSharpenStrength) {
-                        if (exoVideoEffectsHolder.matches(animeUpscaleEnabled, lineSharpeningEnabled, animeUpscaleQuality, animeSharpenStrength)) {
+                    LaunchedEffect(
+                        exoPlayer,
+                        animeUpscaleEnabled,
+                        lineSharpeningEnabled,
+                        animeUpscaleQuality,
+                        animeSharpenStrength,
+                        animeDebandEnabled,
+                        animeTarget4kEnabled,
+                    ) {
+                        if (
+                            exoVideoEffectsHolder.matches(
+                                animeUpscaleEnabled,
+                                lineSharpeningEnabled,
+                                animeUpscaleQuality,
+                                animeSharpenStrength,
+                                animeDebandEnabled,
+                                animeTarget4kEnabled,
+                            )
+                        ) {
                             return@LaunchedEffect
                         }
                         if (!exoVideoEffectsHolder.pipelineConfigured && !animeUpscaleEnabled && !lineSharpeningEnabled) {
-                            exoVideoEffectsHolder.update(false, false, false, animeUpscaleQuality, animeSharpenStrength)
+                            exoVideoEffectsHolder.update(
+                                false,
+                                false,
+                                false,
+                                animeUpscaleQuality,
+                                animeSharpenStrength,
+                                animeDebandEnabled,
+                                animeTarget4kEnabled,
+                            )
                             return@LaunchedEffect
                         }
                         delay(700L)
@@ -1500,52 +1825,30 @@ fun PlayerDialog(
                         pendingAudioTrackSelection = null
                     }
 
-                    LaunchedEffect(exoPlayer, subtitlesEnabled, selectedSubtitleTrack, embeddedTextTrackLabels) {
+                    LaunchedEffect(exoPlayer, videoTrackSelectionNonce) {
+                        if (videoTrackSelectionNonce <= 0) return@LaunchedEffect
+                        val target = pendingVideoTrackSelection
                         val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        if (!subtitlesEnabled || selectedSubtitleTrack == "Off") {
-                            builder
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .setIgnoredTextSelectionFlags(
-                                    C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_AUTOSELECT
-                                )
+                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        if (target != null) {
+                            builder.setOverrideForType(TrackSelectionOverride(target.trackGroup, target.trackIndex))
+                            selectedVideoTrackKey = target.key
+                            embeddedVideoTracks = embeddedVideoTracks.map { it.copy(isSelected = it.key == target.key) }
                         } else {
-                            builder
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setIgnoredTextSelectionFlags(0)
-                            val targetLang = subtitleLanguageCode(selectedSubtitleTrack)
-                            builder.setPreferredTextLanguage(targetLang)
-                            builder.setSelectUndeterminedTextLanguage(true)
-
-                            var exactMatch: Pair<TrackGroup, Int>? = null
-                            var fallbackMatch: Pair<TrackGroup, Int>? = null
-                            for (group in exoPlayer.currentTracks.groups) {
-                                if (group.type == C.TRACK_TYPE_TEXT) {
-                                    val trackGroup = group.mediaTrackGroup
-                                    for (i in 0 until trackGroup.length) {
-                                        val format = trackGroup.getFormat(i)
-                                        val label = format.label ?: format.language ?: "Embedded Subtitles"
-                                        if (label.equals(selectedSubtitleTrack, ignoreCase = true)) {
-                                            exactMatch = trackGroup to i
-                                            break
-                                        }
-                                        if (fallbackMatch == null && (
-                                                label.contains(selectedSubtitleTrack, ignoreCase = true) ||
-                                                    selectedSubtitleTrack.equals("Embedded Subtitles", ignoreCase = true) ||
-                                                    (selectedSubtitleTrack.startsWith("Eng", ignoreCase = true) && (format.language == "en" || format.language == "eng"))
-                                                )
-                                        ) {
-                                            fallbackMatch = trackGroup to i
-                                        }
-                                    }
-                                    if (exactMatch != null) break
-                                }
-                            }
-                            (exactMatch ?: fallbackMatch)?.let { (tg, idx) ->
-                                builder.setOverrideForType(TrackSelectionOverride(tg, idx))
-                            }
+                            builder.setMaxVideoSize(3840, 2160)
+                                .setMaxVideoBitrate(Int.MAX_VALUE)
+                            selectedVideoTrackKey = null
+                            embeddedVideoTracks = embeddedVideoTracks.map { it.copy(isSelected = false) }
                         }
                         exoPlayer.trackSelectionParameters = builder.build()
+                    }
+
+                    LaunchedEffect(exoPlayer, subtitlesEnabled, selectedSubtitleTrack, embeddedTextTrackLabels) {
+                        applySubtitleTrackSelection(
+                            exoPlayer = exoPlayer,
+                            enabled = subtitlesEnabled,
+                            selectedTrackLabel = selectedSubtitleTrack
+                        )
                     }
 
                     LaunchedEffect(exoPlayer) {
@@ -1844,7 +2147,14 @@ fun PlayerDialog(
                         // ──────────────────────────────────────────────────────────
                         // LANDSCAPE MODE — Wired to KanimeLandscapePlayerScreen
                         // ──────────────────────────────────────────────────────────
-                        val landscapeQualityOptions = remember(availableServers, selectedServer, autoSelectStream, selectedAudioType) {
+                        val landscapeQualityOptions = remember(
+                            embeddedVideoTracks,
+                            selectedVideoTrackKey,
+                            availableServers,
+                            selectedServer,
+                            autoSelectStream,
+                            selectedAudioType
+                        ) {
                             val matchingServers = availableServers
                                 .filter { it.type.equals(selectedAudioType, ignoreCase = true) }
                                 .ifEmpty { availableServers }
@@ -1852,15 +2162,24 @@ fun PlayerDialog(
                                 .take(4)
 
                             val list = mutableListOf<LandscapePillOption>()
-                            list.add(
-                                LandscapePillOption(
-                                    id = "auto",
-                                    label = "Auto",
-                                    isSelected = autoSelectStream && selectedServer == null
+                            if (embeddedVideoTracks.size >= 2) {
+                                list.add(
+                                    LandscapePillOption(
+                                        id = "vid:auto",
+                                        label = "Auto (Max)",
+                                        isSelected = selectedVideoTrackKey == null
+                                    )
                                 )
-                            )
-                            if (matchingServers.isNotEmpty()) {
-                                matchingServers.forEach { srv ->
+                                embeddedVideoTracks.take(4).forEach { vt ->
+                                    list.add(
+                                        LandscapePillOption(
+                                            id = "vid:${vt.key}",
+                                            label = vt.shortLabel,
+                                            isSelected = selectedVideoTrackKey == vt.key
+                                        )
+                                    )
+                                }
+                                matchingServers.take(3).forEach { srv ->
                                     list.add(
                                         LandscapePillOption(
                                             id = "srv:${srv.sourceId}",
@@ -1872,11 +2191,20 @@ fun PlayerDialog(
                             } else {
                                 list.add(
                                     LandscapePillOption(
-                                        id = "preset:1080p",
-                                        label = "1080p",
-                                        isSelected = !autoSelectStream
+                                        id = "auto",
+                                        label = "Auto",
+                                        isSelected = autoSelectStream && selectedServer == null
                                     )
                                 )
+                                matchingServers.forEach { srv ->
+                                    list.add(
+                                        LandscapePillOption(
+                                            id = "srv:${srv.sourceId}",
+                                            label = srv.name,
+                                            isSelected = selectedServer?.sourceId == srv.sourceId
+                                        )
+                                    )
+                                }
                             }
                             list
                         }
@@ -1890,14 +2218,9 @@ fun PlayerDialog(
                             subtitlesEnabled,
                             selectedSubtitleTrack
                         ) {
-                            val sourceSubs = (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles
-                                ?.filter { sub ->
-                                    sub.url.isNotBlank() &&
-                                        !sub.url.contains("thumbnails", ignoreCase = true) &&
-                                        !sub.lang.contains("thumbnail", ignoreCase = true) &&
-                                        !sub.lang.contains("unknown", ignoreCase = true)
-                                }
-                                ?: emptyList()
+                            val sourceSubs = filterPlayableSourceSubtitles(
+                                (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                            )
 
                             val trackLabels = mutableListOf<String>()
                             if (useOpenSubtitle && activeSubtitlePlugin != null) {
@@ -1921,6 +2244,7 @@ fun PlayerDialog(
                                 trackLabels.add("English [CC]")
                             }
 
+                            val seenShort = mutableMapOf<String, Int>()
                             buildList {
                                 add(
                                     LandscapePillOption(
@@ -1929,17 +2253,15 @@ fun PlayerDialog(
                                         isSelected = !subtitlesEnabled
                                     )
                                 )
-                                trackLabels.take(5).forEach { rawLabel ->
-                                    val shortLabel = rawLabel
-                                        .substringBefore(" (")
-                                        .substringBefore(" [")
-                                        .substringBefore(" -")
-                                        .trim()
-                                        .ifBlank { rawLabel }
+                                trackLabels.take(10).forEach { rawLabel ->
+                                    val baseShort = formatShortSubtitleLabel(rawLabel)
+                                    val count = seenShort[baseShort.lowercase(Locale.ROOT)] ?: 0
+                                    seenShort[baseShort.lowercase(Locale.ROOT)] = count + 1
+                                    val displayLabel = if (count == 0) baseShort else "$baseShort #${count + 1}"
                                     add(
                                         LandscapePillOption(
                                             id = rawLabel,
-                                            label = shortLabel,
+                                            label = displayLabel,
                                             isSelected = subtitlesEnabled && selectedSubtitleTrack.equals(rawLabel, ignoreCase = true)
                                         )
                                     )
@@ -1974,14 +2296,24 @@ fun PlayerDialog(
                             }
                         }
 
-                        val landscapeQualityChipLabel = remember(selectedServer, isVideoEnhanced) {
+                        val landscapeQualityChipLabel = remember(
+                            selectedServer,
+                            activeVideoTrack,
+                            selectedVideoTrackKey,
+                            isVideoEnhanced,
+                            animeTarget4kEnabled
+                        ) {
                             when {
+                                isVideoEnhanced -> if (animeTarget4kEnabled) "4K" else "A4K"
+                                selectedVideoTrackKey != null && activeVideoTrack != null -> activeVideoTrack.shortLabel
+                                selectedServer != null && activeVideoTrack != null -> "${selectedServer!!.name} • ${activeVideoTrack.shortLabel}"
                                 selectedServer != null -> selectedServer!!.name
-                                isVideoEnhanced -> "4K"
                                 else -> "Quality"
                             }
                         }
 
+                        val hasExternalSubsForSync = (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) ||
+                            filterPlayableSourceSubtitles(stream.subtitles).isNotEmpty()
                         val landscapeUiState = KanimeLandscapeUiState(
                             episodeHeading = formattedEpisodeHeading,
                             animeTitle = anime.title,
@@ -2001,7 +2333,7 @@ fun PlayerDialog(
                             hasPreviousEpisode = onPreviousEpisode != null,
                             hasNextEpisode = onNextEpisode != null,
                             isSubtitlesEnabled = subtitlesEnabled,
-                            showSyncSubtitlePill = useOpenSubtitle && subtitlesEnabled && openSubtitleTracks.isNotEmpty(),
+                            showSyncSubtitlePill = subtitlesEnabled && hasExternalSubsForSync,
                             syncSubtitleLabel = stringResource(R.string.player_subtitle_sync_line),
                             isAspectRatioModified = pictureMode != VideoPictureMode.FIT || videoZoom > 1.01f,
                             qualityOptions = landscapeQualityOptions,
@@ -2147,9 +2479,24 @@ fun PlayerDialog(
                             },
                             onSelectQualityOption = { opt ->
                                 when {
+                                    opt.id == "vid:auto" -> {
+                                        pendingVideoTrackSelection = null
+                                        videoTrackSelectionNonce += 1
+                                        aspectRatioToastMessage = "Video Quality: Auto (Max)"
+                                    }
+                                    opt.id.startsWith("vid:") -> {
+                                        val key = opt.id.removePrefix("vid:")
+                                        embeddedVideoTracks.firstOrNull { it.key == key }?.let { vt ->
+                                            pendingVideoTrackSelection = vt
+                                            videoTrackSelectionNonce += 1
+                                            aspectRatioToastMessage = "Video Quality: ${vt.shortLabel}"
+                                        }
+                                    }
                                     opt.id == "auto" -> {
                                         autoSelectStream = true
                                         pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
+                                        selectedVideoTrackKey = null
+                                        embeddedVideoTracks = emptyList()
                                         selectedServer = null
                                         resolveStream()
                                         aspectRatioToastMessage = "Video Quality: Auto"
@@ -2162,6 +2509,8 @@ fun PlayerDialog(
                                             pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
                                             selectedEmbeddedAudioKey = null
                                             embeddedAudioTracks = emptyList()
+                                            selectedVideoTrackKey = null
+                                            embeddedVideoTracks = emptyList()
                                             selectedServer = srv
                                             resolveStream(srv)
                                             aspectRatioToastMessage = "Switching server to ${srv.name}"
@@ -2202,6 +2551,8 @@ fun PlayerDialog(
                                             pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
                                             selectedEmbeddedAudioKey = null
                                             embeddedAudioTracks = emptyList()
+                                            selectedVideoTrackKey = null
+                                            embeddedVideoTracks = emptyList()
                                             selectedAudioType = typeKey
                                             aspectRatioToastMessage = "Switching audio to ${opt.label}"
                                         }
@@ -2210,13 +2561,11 @@ fun PlayerDialog(
                             },
                             onToggleEnhancementSwitch = { enabled ->
                                 CatalogConfig.setAnimeUpscaleEnabled(enabled)
-                                if (!enabled) {
-                                    CatalogConfig.setAnimeLineSharpening(false)
-                                }
+                                CatalogConfig.setAnimeLineSharpening(enabled)
                                 aspectRatioToastMessage = if (enabled) {
-                                    "Anime4K 2x (${animeUpscaleQuality.shortLabel}): ON"
+                                    "Anime4K (${animeUpscaleQuality.shortLabel} + Sharpen): ON"
                                 } else {
-                                    "Video Enhancement: OFF"
+                                    "Anime4K Enhancement: OFF"
                                 }
                             }
                         )
@@ -2562,6 +2911,8 @@ fun PlayerDialog(
                                             pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
                                             selectedEmbeddedAudioKey = null
                                             embeddedAudioTracks = emptyList()
+                                            selectedVideoTrackKey = null
+                                            embeddedVideoTracks = emptyList()
                                             selectedServer = srv
                                             showStreamsSheet = false
                                             resolveStream(srv)
@@ -2583,8 +2934,14 @@ fun PlayerDialog(
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(12.dp))
+                                                val serverAudioTag = srv.type.replaceFirstChar { it.uppercase() }
+                                                val streamTag = if (isSelected && activeVideoTrack != null) {
+                                                    " • ${activeVideoTrack.shortLabel}"
+                                                } else {
+                                                    ""
+                                                }
                                                 Text(
-                                                    text = "${srv.name} - ${srv.type.replaceFirstChar { it.uppercase() }} - 1080p",
+                                                    text = "${srv.name} - $serverAudioTag$streamTag",
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
@@ -2812,15 +3169,13 @@ fun PlayerDialog(
                                             if (enabled) {
                                                 subtitlesEnabled = true
                                             } else {
-                                                val sourceSub = (resolutionState as? StreamResolutionState.Success)
-                                                    ?.stream?.subtitles
-                                                    ?.firstOrNull { sub ->
-                                                        sub.url.isNotBlank() &&
-                                                            !sub.url.contains("thumbnails", ignoreCase = true) &&
-                                                            !sub.lang.contains("thumbnail", ignoreCase = true) &&
-                                                            !sub.lang.contains("unknown", ignoreCase = true)
-                                                    }
-                                                if (selectedSubtitleTrack.contains("OpenSubtitles", ignoreCase = true)) {
+                                                val sourceSub = filterPlayableSourceSubtitles(
+                                                    (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                                                ).firstOrNull()
+                                                val isSelectedFromOpenSubs = openSubtitleTracks.any {
+                                                    it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
+                                                } || selectedSubtitleTrack.contains("OpenSubtitles", ignoreCase = true)
+                                                if (isSelectedFromOpenSubs) {
                                                     selectedSubtitleTrack = sourceSub?.lang ?: embeddedTextTrackLabels.firstOrNull() ?: "English [CC]"
                                                 }
                                                 subtitleDelayMs = 0L
@@ -2836,14 +3191,9 @@ fun PlayerDialog(
                             }
 
                             val sourceValidSubtitles = remember(resolutionState) {
-                                (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles
-                                    ?.filter { sub ->
-                                        sub.url.isNotBlank() &&
-                                            !sub.url.contains("thumbnails", ignoreCase = true) &&
-                                            !sub.lang.contains("thumbnail", ignoreCase = true) &&
-                                            !sub.lang.contains("unknown", ignoreCase = true)
-                                    }
-                                    ?: emptyList()
+                                filterPlayableSourceSubtitles(
+                                    (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                                )
                             }
                             val hasExternalSubtitles = sourceValidSubtitles.isNotEmpty() ||
                                 (canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty())
@@ -2989,7 +3339,8 @@ fun PlayerDialog(
                                 }
                             }
 
-                            if (sourceValidSubtitles.isEmpty() && embeddedTextTrackLabels.isEmpty()) {
+                            val hasOpenSubTracks = canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty()
+                            if (sourceValidSubtitles.isEmpty() && embeddedTextTrackLabels.isEmpty() && !hasOpenSubTracks) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = stringResource(R.string.player_hardsub_notice),
@@ -4326,6 +4677,62 @@ fun PlayerDialog(
                             }
                         }
 
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pre-Deband & Gradient Smooth",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Removes 8-bit sky banding & compression blocks pre-upscale",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Switch(
+                                checked = animeDebandEnabled,
+                                onCheckedChange = {
+                                    CatalogConfig.setAnimeDebandEnabled(it)
+                                    aspectRatioToastMessage = if (it) "Pre-Deband: ON" else "Pre-Deband: OFF"
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "4K Super-Sampling Target (2160p)",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Preserves full 3840×2160 output on mid/flagship GPUs",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Switch(
+                                checked = animeTarget4kEnabled,
+                                onCheckedChange = {
+                                    CatalogConfig.setAnimeTarget4kEnabled(it)
+                                    aspectRatioToastMessage = if (it) "4K Target (2160p): ON" else "1440p Target: Default"
+                                }
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
@@ -4405,6 +4812,10 @@ private class ExoVideoEffectsHolder {
     private var quality = AnimeUpscaleQuality.AUTO
     @Volatile
     private var sharpenStrength = AnimeSharpenStrength.BALANCED
+    @Volatile
+    private var debandEnabled = true
+    @Volatile
+    private var target4kEnabled = false
 
     fun update(
         pipelineConfigured: Boolean,
@@ -4412,12 +4823,16 @@ private class ExoVideoEffectsHolder {
         lineSharpenEnabled: Boolean,
         quality: AnimeUpscaleQuality,
         sharpenStrength: AnimeSharpenStrength,
+        debandEnabled: Boolean,
+        target4kEnabled: Boolean,
     ) {
         this.pipelineConfigured = pipelineConfigured
         this.upscaleEnabled = upscaleEnabled
         this.lineSharpenEnabled = lineSharpenEnabled
         this.quality = quality
         this.sharpenStrength = sharpenStrength
+        this.debandEnabled = debandEnabled
+        this.target4kEnabled = target4kEnabled
     }
 
     fun matches(
@@ -4425,11 +4840,15 @@ private class ExoVideoEffectsHolder {
         lineSharpenEnabled: Boolean,
         quality: AnimeUpscaleQuality,
         sharpenStrength: AnimeSharpenStrength,
+        debandEnabled: Boolean,
+        target4kEnabled: Boolean,
     ): Boolean =
         this.upscaleEnabled == upscaleEnabled &&
             this.lineSharpenEnabled == lineSharpenEnabled &&
             this.quality == quality &&
-            this.sharpenStrength == sharpenStrength
+            this.sharpenStrength == sharpenStrength &&
+            this.debandEnabled == debandEnabled &&
+            this.target4kEnabled == target4kEnabled
 }
 
 @Composable
@@ -4534,6 +4953,80 @@ private data class EmbeddedAudioTrack(
     val isSelected: Boolean,
     val trackGroup: TrackGroup
 )
+
+private data class EmbeddedVideoTrack(
+    val key: String,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int,
+    val shortLabel: String,
+    val isSelected: Boolean,
+    val trackGroup: TrackGroup
+)
+
+private fun serverQualityRank(srv: PluginServer): Int {
+    val label = "${srv.name} ${srv.sourceId}".lowercase()
+    return when {
+        Regex("""\b(2160p?|4k)\b|::2160""").containsMatchIn(label) -> 100
+        Regex("""\b1080p?\b|::1080|full\s*hd|\bfhd\b""").containsMatchIn(label) -> 90
+        label.contains("vidstream") || label.contains("megacloud") ||
+            label.contains("hd-2") || label.contains("hd-1") ||
+            label.contains("ok.ru") || label.contains("okru::") ||
+            label.contains("google drive") || label.contains("gdrive::") ||
+            label.contains("archive") || label.contains("blogger") -> 78
+        Regex("""\b720p?\b|::720""").containsMatchIn(label) -> 68
+        Regex("""\b480p?\b|\bsd\b""").containsMatchIn(label) -> 50
+        label.contains("kiwi") -> 45
+        Regex("""\b360p?\b|::360""").containsMatchIn(label) -> 30
+        else -> 70
+    }
+}
+
+private fun extractEmbeddedVideoTracks(tracks: Tracks): List<EmbeddedVideoTrack> {
+    val candidates = mutableListOf<EmbeddedVideoTrack>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type != C.TRACK_TYPE_VIDEO) return@forEachIndexed
+        val mediaGroup = group.mediaTrackGroup
+        for (trackIdx in 0 until mediaGroup.length) {
+            if (!group.isTrackSupported(trackIdx)) continue
+            val fmt = mediaGroup.getFormat(trackIdx)
+            val h = fmt.height.coerceAtLeast(0)
+            val w = fmt.width.coerceAtLeast(0)
+            if (h <= 0 && w <= 0) continue
+            val shortLabel = when {
+                h >= 2160 -> "4K"
+                h > 0 -> "${h}p"
+                w >= 3840 -> "4K"
+                w >= 1920 -> "1080p"
+                w >= 1280 -> "720p"
+                else -> "${w}w"
+            }
+            candidates.add(
+                EmbeddedVideoTrack(
+                    key = "${groupIdx}_${trackIdx}_${h}_${fmt.bitrate}",
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    width = w,
+                    height = h,
+                    bitrate = fmt.bitrate.coerceAtLeast(0),
+                    shortLabel = shortLabel,
+                    isSelected = group.isTrackSelected(trackIdx),
+                    trackGroup = mediaGroup,
+                )
+            )
+        }
+    }
+    return candidates
+        .sortedWith(
+            compareByDescending<EmbeddedVideoTrack> { it.height }
+                .thenByDescending { it.width }
+                .thenByDescending { it.bitrate }
+                .thenByDescending { it.isSelected }
+        )
+        .distinctBy { it.shortLabel }
+}
 
 private data class ServerAudioOption(
     val typeKey: String,

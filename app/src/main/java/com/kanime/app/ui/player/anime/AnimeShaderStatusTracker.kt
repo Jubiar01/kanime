@@ -11,9 +11,11 @@ data class AnimeEnhancementStatus(
 ) {
     fun badgeLabel(): String {
         val tierSuffix = if (tierLabel.isNotBlank()) " $tierLabel" else ""
+        val is4kOut = kotlin.math.max(outputWidth, outputHeight) >= 3600
+        val scaleTag = if (is4kOut) "4K" else "2x"
         return when {
-            upscale && lineSharpen -> "A4K 2x$tierSuffix • SHARP"
-            upscale -> "A4K 2x$tierSuffix"
+            upscale && lineSharpen -> "A4K $scaleTag$tierSuffix • SHARP"
+            upscale -> "A4K $scaleTag$tierSuffix"
             lineSharpen -> "A4K SHARP$tierSuffix"
             else -> "1080p"
         }

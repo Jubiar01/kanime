@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -121,6 +122,8 @@ fun SettingsScreen(
     val lineSharpeningEnabled by CatalogConfig.animeLineSharpeningFlow.collectAsStateWithLifecycle()
     val animeUpscaleQuality by CatalogConfig.animeUpscaleQualityFlow.collectAsStateWithLifecycle()
     val animeSharpenStrength by CatalogConfig.animeSharpenStrengthFlow.collectAsStateWithLifecycle()
+    val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
+    val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
     val (episodeAlertsEnabled, setEpisodeAlertsEnabled) = rememberEpisodeAlertsToggle()
 
     val activePluginCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
@@ -144,6 +147,8 @@ fun SettingsScreen(
         animeUpscaleQuality = animeUpscaleQuality,
         lineSharpeningEnabled = lineSharpeningEnabled,
         animeSharpenStrength = animeSharpenStrength,
+        animeDebandEnabled = animeDebandEnabled,
+        animeTarget4kEnabled = animeTarget4kEnabled,
         tmdbApiKey = tmdbApiKey,
         onThemeModeChange = { ThemePreferences.setThemeMode(context, it) },
         onDynamicColorChange = { ThemePreferences.setDynamicColor(context, it) },
@@ -155,6 +160,8 @@ fun SettingsScreen(
         onUpscaleQualityChange = { viewModel.setAnimeUpscaleQuality(it) },
         onLineSharpeningChange = { viewModel.setAnimeLineSharpening(it) },
         onSharpenStrengthChange = { viewModel.setAnimeSharpenStrength(it) },
+        onDebandChange = { viewModel.setAnimeDebandEnabled(it) },
+        onTarget4kChange = { viewModel.setAnimeTarget4kEnabled(it) },
         onSaveTmdbKey = { viewModel.saveTmdbApiKey(it) },
         onClearCache = { viewModel.clearCatalogCache() },
         topContentPadding = topContentPadding,
@@ -191,7 +198,11 @@ internal fun SettingsScreenContent(
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance,
     episodeAlertsEnabled: Boolean = false,
-    onEpisodeAlertsChange: (Boolean) -> Unit = {}
+    onEpisodeAlertsChange: (Boolean) -> Unit = {},
+    animeDebandEnabled: Boolean = true,
+    onDebandChange: (Boolean) -> Unit = {},
+    animeTarget4kEnabled: Boolean = false,
+    onTarget4kChange: (Boolean) -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
     val horizontalPad = when (windowSize.widthSizeClass) {
@@ -547,6 +558,24 @@ internal fun SettingsScreenContent(
                                             )
                                         }
                                     }
+                                }
+
+                                if (animeUpscaleEnabled || lineSharpeningEnabled) {
+                                    SettingsSwitchRow(
+                                        icon = Icons.Default.AutoAwesome,
+                                        title = stringResource(R.string.settings_deband),
+                                        checked = animeDebandEnabled,
+                                        onCheckedChange = onDebandChange
+                                    )
+                                }
+
+                                if (animeUpscaleEnabled) {
+                                    SettingsSwitchRow(
+                                        icon = Icons.Default.HighQuality,
+                                        title = stringResource(R.string.settings_target_4k),
+                                        checked = animeTarget4kEnabled,
+                                        onCheckedChange = onTarget4kChange
+                                    )
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

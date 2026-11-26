@@ -24,7 +24,8 @@ data class PluginServer(
 data class PluginSubtitle(
     val lang: String,
     val url: String,
-    val isDefault: Boolean = false
+    val isDefault: Boolean = false,
+    val langCode: String? = null
 )
 
 data class SubtitleSyncResult(
@@ -161,7 +162,8 @@ object PluginBridge {
                         PluginSubtitle(
                             lang = so.optString("lang"),
                             url = so.optString("url"),
-                            isDefault = so.optBoolean("default", false)
+                            isDefault = so.optBoolean("default", false),
+                            langCode = so.optString("langCode", "").trim().takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -269,7 +271,8 @@ object PluginBridge {
                     PluginSubtitle(
                         lang = so.optString("lang", "English"),
                         url = url,
-                        isDefault = so.optBoolean("default", false)
+                        isDefault = so.optBoolean("default", false),
+                        langCode = so.optString("langCode", "").trim().takeIf { it.isNotBlank() }
                     )
                 )
             }
