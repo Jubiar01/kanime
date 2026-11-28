@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +43,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.kanime.app.R
+import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.theme.GeistFontFamily
 import kotlinx.coroutines.launch
 
@@ -65,7 +68,8 @@ data class PlayerEpisodeUiItem(
     val title: String,
     val durationLabel: String,
     val airDateLabel: String,
-    val thumbnailUrl: String
+    val thumbnailUrl: String,
+    val hidden: Boolean = false
 )
 
 data class KanimePlayerUiState(
@@ -81,7 +85,8 @@ data class KanimePlayerUiState(
     val currentQualityLabel: String = "Quality",
     val currentSubtitleLabel: String = "Subtitles",
     val playbackSpeed: Float = 1.0f,
-    val hasNextEpisode: Boolean = true
+    val hasNextEpisode: Boolean = true,
+    val animeId: String = ""
 )
 
 /**
@@ -345,6 +350,7 @@ fun KanimePortraitPlayerScreen(
                         ) { episode ->
                             EpisodeRowCard(
                                 episode = episode,
+                                animeId = state.animeId,
                                 isPlaying = episode.number == state.currentEpisode.number,
                                 metrics = metrics,
                                 onClick = { onEpisodeSelect(episode) }
@@ -431,6 +437,7 @@ fun KanimePortraitPlayerScreen(
                         ) { episode ->
                             EpisodeRowCard(
                                 episode = episode,
+                                animeId = state.animeId,
                                 isPlaying = episode.number == state.currentEpisode.number,
                                 metrics = metrics,
                                 onClick = { onEpisodeSelect(episode) }
@@ -971,6 +978,7 @@ private fun PrimaryActionButtonsRow(
 @Composable
 private fun EpisodeRowCard(
     episode: PlayerEpisodeUiItem,
+    animeId: String,
     isPlaying: Boolean,
     metrics: PlayerResponsiveMetrics,
     onClick: () -> Unit
@@ -1011,37 +1019,45 @@ private fun EpisodeRowCard(
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AsyncImage(
-            model = episode.thumbnailUrl,
-            contentDescription = "Episode ${episode.number}",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .width(metrics.episodeThumbWidth)
-                .height(metrics.episodeThumbHeight)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black.copy(alpha = 0.4f))
-        )
+        Box(
+            modifier = Modifier.size(metrics.episodeThumbWidth, metrics.episodeThumbHeight)
+                .clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.4f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (episode.hidden) {
+                RevealEpisodeButton(animeId, episode.number)
+            } else {
+                AsyncImage(
+                    model = episode.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.width(if (metrics.isCompactWidth) 10.dp else 12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Ep ${episode.number}",
+                text = stringResource(if (episode.hidden) R.string.episode_number else R.string.episode_label, episode.number),
                 color = PlayerPalette.AccentPeach,
                 fontFamily = GeistFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = episode.title.ifBlank { "Episode ${episode.number}" },
-                color = PlayerPalette.TextPrimary,
-                fontFamily = GeistFontFamily,
-                fontSize = if (metrics.isCompactWidth) 13.sp else 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!episode.hidden) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = episode.title.ifBlank { "Episode ${episode.number}" },
+                    color = PlayerPalette.TextPrimary,
+                    fontFamily = GeistFontFamily,
+                    fontSize = if (metrics.isCompactWidth) 13.sp else 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (metaLine.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(

@@ -87,7 +87,7 @@ fun kanimeGlassTokensFor(
             borderEnd = colorScheme.onSurface.copy(alpha = 0.05f),
             topHighlight = colorScheme.onSurface.copy(alpha = 0.20f),
             shadowColor = colorScheme.scrim.copy(alpha = 0.34f),
-            shadowElevation = 10.dp,
+            shadowElevation = 5.dp,
             shadowOffsetY = 4.dp,
             blurRadius = 28.dp,
             ambientTop = colorScheme.background,
@@ -115,7 +115,7 @@ fun kanimeGlassTokensFor(
             topHighlight = colorScheme.surfaceContainerLowest.copy(alpha = 0.92f),
             // Warm coffee-tinted shadow — never gray or black
             shadowColor = colorScheme.primary.copy(alpha = 0.13f),
-            shadowElevation = 14.dp,
+            shadowElevation = 6.dp,
             shadowOffsetY = 5.dp,
             blurRadius = 32.dp,
             ambientTop = colorScheme.background,

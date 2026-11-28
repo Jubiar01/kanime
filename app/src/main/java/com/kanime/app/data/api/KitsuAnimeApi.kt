@@ -36,7 +36,8 @@ object KitsuAnimeApi {
         val title: String?,
         val titleJapanese: String?,
         val aired: String?,
-        val thumbnail: String?
+        val thumbnail: String?,
+        val synopsis: String? = null
     )
 
     private suspend fun getJson(urlString: String): JSONObject? = withContext(Dispatchers.IO) {
@@ -187,7 +188,8 @@ object KitsuAnimeApi {
             title = title,
             titleJapanese = titleJapanese,
             aired = aired,
-            thumbnail = thumbnail
+            thumbnail = thumbnail,
+            synopsis = attrs.optString("synopsis").takeIf { it.isNotBlank() && it != "null" }
         )
     }
 

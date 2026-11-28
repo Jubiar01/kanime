@@ -14,6 +14,7 @@ import com.kanime.app.data.model.MalPicture
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -64,6 +65,8 @@ class AnimeViewModel : ViewModel() {
     val uiState: StateFlow<AnimeUiState> = _uiState.asStateFlow()
 
     private val knownAnimeMap = LinkedHashMap<String, Anime>()
+    private val _allAnime = MutableStateFlow<List<Anime>>(emptyList())
+    val allAnimeFlow: StateFlow<List<Anime>> = _allAnime.asStateFlow()
     private var searchJob: Job? = null
     private var browseJob: Job? = null
     private var detailJob: Job? = null
@@ -76,6 +79,7 @@ class AnimeViewModel : ViewModel() {
     init {
         // Seed local offline fallback anime
         AnimeRepository.sampleAnimes.forEach { knownAnimeMap[it.id] = it }
+        _allAnime.value = knownAnimeMap.values.toList()
 
         // Sync persisted Watchlist & Watch History (starts empty — no auto-favorited defaults)
         viewModelScope.launch {
@@ -95,37 +99,38 @@ class AnimeViewModel : ViewModel() {
         // (AniList GraphQL primary -> Kitsu fallback -> sample fallback)
         viewModelScope.launch {
             try {
-                val trendingDef = async { AnimeRepository.getTrending() }
-                val airingDef = async { AnimeRepository.getTopAiring() }
-                val seasonalDef = async { AnimeRepository.getSeasonal() }
+                val liveTrending = async { AnimeRepository.getTrending() }.await()
+                rememberAnimeAll(liveTrending)
+                _uiState.update { current -> current.copy(trendingAnime = liveTrending.ifEmpty { current.trendingAnime }) }
 
-                val liveTrending = trendingDef.await()
-                val liveAiring = airingDef.await()
-                val liveSeasonal = seasonalDef.await()
+                val liveAiring = async { AnimeRepository.getTopAiring() }.await()
+                rememberAnimeAll(liveAiring)
+                _uiState.update { current -> current.copy(topAiringAnime = liveAiring.ifEmpty { current.topAiringAnime }) }
 
-                liveTrending.forEach { knownAnimeMap[it.id] = it }
-                liveAiring.forEach { knownAnimeMap[it.id] = it }
-                liveSeasonal.forEach { knownAnimeMap[it.id] = it }
-
-                val combinedExplore = (liveTrending + liveSeasonal + liveAiring)
-                    .distinctBy { it.id }
-
-                _uiState.update { current ->
-                    current.copy(
-                        trendingAnime = if (liveTrending.isNotEmpty()) liveTrending else current.trendingAnime,
-                        topAiringAnime = if (liveAiring.isNotEmpty()) liveAiring else current.topAiringAnime,
-                        seasonalAnime = if (liveSeasonal.isNotEmpty()) liveSeasonal else current.seasonalAnime,
-                        exploreCatalog = if (combinedExplore.isNotEmpty()) combinedExplore else current.exploreCatalog
-                    )
-                }
+                val liveSeasonal = async { AnimeRepository.getSeasonal() }.await()
+                rememberAnimeAll(liveSeasonal)
+                val combinedExplore = (liveTrending + liveSeasonal + liveAiring).distinctBy { it.id }
+                _uiState.update { current -> current.copy(seasonalAnime = liveSeasonal.ifEmpty { current.seasonalAnime }, exploreCatalog = combinedExplore.ifEmpty { current.exploreCatalog }) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }
     }
 
+    private fun rememberAnime(anime: Anime) {
+        knownAnimeMap[anime.id] = anime
+        _allAnime.value = knownAnimeMap.values.toList()
+    }
+
+    private fun rememberAnimeAll(items: Iterable<Anime>) {
+        items.forEach { knownAnimeMap[it.id] = it }
+        _allAnime.value = knownAnimeMap.values.toList()
+    }
+
     val allAnime: List<Anime>
-        get() = knownAnimeMap.values.toList()
+        get() = _allAnime.value
 
     fun selectTab(tab: NavTab) {
         _uiState.update {
@@ -213,6 +218,8 @@ class AnimeViewModel : ViewModel() {
                         } else current
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
                 _uiState.update { current ->
@@ -463,11 +470,14 @@ class AnimeViewModel : ViewModel() {
 
     fun saveWatchProgress(anime: Anime, episode: Episode, positionMs: Long, durationMs: Long) {
         if (positionMs <= 0L && durationMs <= 0L) return
+        val playing = _uiState.value.playingEpisode
         WatchHistoryStore.recordProgress(
             anime = anime,
             episode = episode,
             positionMs = positionMs,
             durationMs = durationMs,
+            updateRecentHistory = playing == null ||
+                (playing.first.id == anime.id && playing.second.episodeNumber == episode.episodeNumber),
         )
     }
 

@@ -83,6 +83,19 @@ android {
         compose = true
         buildConfig = true
     }
+
+    testOptions.unitTests.isIncludeAndroidResources = true
+}
+
+composeCompiler {
+    // Treat immutable-by-convention types (e.g. kotlin.collections.List) as stable so
+    // list-holding composables can skip recomposition.
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_stability.conf"))
+    // Opt-in reports: ./gradlew :app:assembleRelease -PcomposeReports=true
+    if (project.findProperty("composeReports") == "true") {
+        reportsDestination = layout.buildDirectory.dir("compose_compiler")
+        metricsDestination = layout.buildDirectory.dir("compose_compiler")
+    }
 }
 
 kotlin {
@@ -111,6 +124,9 @@ dependencies {
     implementation(libs.coil.network.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.work.runtime)
+    // Installs bundled baseline profiles (Compose, Media3, app) on sideloaded installs
+    // so first scrolls/navigations run AOT-compiled instead of interpreted.
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.okhttp)
     implementation(libs.jsoup)
     implementation(libs.androidx.media3.exoplayer)
@@ -121,6 +137,9 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
 }

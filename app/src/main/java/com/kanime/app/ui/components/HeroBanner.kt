@@ -128,7 +128,7 @@ fun HeroBannerCarousel(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = horizontalPadding),
             pageSpacing = KanimeSpacing.md,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = 0,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
                 snapPositionalThreshold = 0.35f
@@ -168,11 +168,7 @@ fun HeroBannerCarousel(
             ) {
                 repeat(items.size) { idx ->
                     val isSelected = activePage == idx
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (isSelected) 22.dp else 6.dp,
-                        animationSpec = KanimeMotion.dotSpring(),
-                        label = "BannerDotWidth"
-                    )
+                    val dotWidth = if (isSelected) 22.dp else 6.dp
                     Box(
                         modifier = Modifier
                             .height(5.dp)

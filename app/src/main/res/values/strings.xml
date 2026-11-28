@@ -97,6 +97,11 @@
     <string name="card_cd_released">released %1$s</string>
     <string name="card_cd_airing">airing</string>
     <string name="episode_label">Ep %1$d</string>
+    <string name="episode_number">Episode %1$d</string>
+    <string name="episode_reveal">Reveal</string>
+    <string name="episode_reveal_details">Reveal episode %1$d details</string>
+    <string name="settings_spoiler_free">Spoiler-free mode</string>
+    <string name="settings_spoiler_free_hint">Hide titles, thumbnails, and summaries until you finish an episode or tap Reveal.</string>
     <string name="episode_minutes_left">%1$dm left</string>
     <string name="episode_watched">Watched</string>
     <string name="detail_continue_ep">Continue Ep %1$d</string>
@@ -270,6 +275,12 @@
     <string name="player_unavailable">Stream unavailable</string>
     <string name="player_servers">Servers</string>
     <string name="player_audio">Audio</string>
+    <string name="player_audio_language">Language</string>
+    <string name="player_audio_options">%1$s · Sound booster</string>
+    <string name="player_sound_booster">Sound booster</string>
+    <string name="player_boost_off">Off</string>
+    <string name="player_boost_decibels">+%1$d dB</string>
+    <string name="player_boost_unavailable">Sound booster is unavailable on this audio output.</string>
     <string name="player_subtitles">Subtitles</string>
     <string name="player_speed">Speed</string>
     <string name="player_picture">Picture</string>

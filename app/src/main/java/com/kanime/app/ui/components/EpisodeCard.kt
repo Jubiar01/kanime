@@ -68,8 +68,10 @@ fun EpisodeCard(
     episode: Episode,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    progress: EpisodeProgress? = null
+    progress: EpisodeProgress? = null,
+    animeId: String = ""
 ) {
+    val hidden = LocalEpisodeSpoilers.current.hides(animeId, episode.episodeNumber)
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) {
         configuration.locales[0] ?: Locale.getDefault()
@@ -83,12 +85,6 @@ fun EpisodeCard(
         targetValue = if (isPressed) 0.985f else 1f,
         animationSpec = KanimeMotion.pressSpring(),
         label = "EpisodeCardScale"
-    )
-
-    val thumbRequest = rememberBoundedImageRequest(
-        url = episode.thumbnail,
-        widthDp = 120.dp,
-        heightDp = 68.dp
     )
 
     val isWatched = progress?.isWatched == true
@@ -157,12 +153,16 @@ fun EpisodeCard(
                     .clip(MaterialTheme.shapes.small)
                     .background(colorScheme.surfaceContainerHighest)
             ) {
-                AsyncImage(
-                    model = thumbRequest,
-                    contentDescription = episode.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
+                if (hidden) {
+                    RevealEpisodeButton(animeId, episode.episodeNumber, Modifier.align(Alignment.Center))
+                } else {
+                    AsyncImage(
+                        model = rememberBoundedImageRequest(episode.thumbnail, widthDp = 120.dp, heightDp = 68.dp),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
                 // Watched episodes are dimmed and get a check badge
                 if (isWatched) {
                     Box(
@@ -187,7 +187,7 @@ fun EpisodeCard(
                     }
                 }
                 // Runtime badge (bottom-end)
-                if (durationBadge != null) {
+                if (durationBadge != null && !hidden) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -234,12 +234,12 @@ fun EpisodeCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.episode_label, episode.episodeNumber),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = stringResource(if (hidden) R.string.episode_number else R.string.episode_label, episode.episodeNumber),
+                        style = if (hidden) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium,
                         color = colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (episode.isFiller) {
+                    if (!hidden && episode.isFiller) {
                         Surface(
                             color = colorScheme.tertiaryContainer,
                             shape = PillShape
@@ -252,7 +252,7 @@ fun EpisodeCard(
                             )
                         }
                     }
-                    if (episode.isRecap) {
+                    if (!hidden && episode.isRecap) {
                         Surface(
                             color = colorScheme.secondaryContainer,
                             shape = PillShape
@@ -267,14 +267,25 @@ fun EpisodeCard(
                     }
                 }
 
-                Text(
-                    text = episode.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isWatched) colorScheme.onSurfaceVariant else colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!hidden) {
+                    Text(
+                        text = episode.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isWatched) colorScheme.onSurfaceVariant else colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!episode.summary.isNullOrBlank()) {
+                        Text(
+                            text = episode.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
                 if (metaText.isNotBlank()) {
                     Row(

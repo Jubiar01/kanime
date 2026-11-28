@@ -31,9 +31,10 @@
 -dontwarn org.jsoup.**
 
 # Media3 / ExoPlayer & GLSL effects
--keep class androidx.media3.** { *; }
+# Media3 ships its own consumer rules (covering reflectively-loaded extensions);
+# a blanket -keep blocked R8 from optimizing/shrinking the whole player stack.
 -dontwarn androidx.media3.**
 
 # Coil 3
--keep class coil3.** { *; }
+# Coil ships consumer rules; the blanket -keep only inflated dex size.
 -dontwarn coil3.**

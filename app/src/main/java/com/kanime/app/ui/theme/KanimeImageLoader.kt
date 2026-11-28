@@ -41,7 +41,7 @@ object KanimeImageLoader {
                             .maxSizeBytes(100L * 1024L * 1024L)
                             .build()
                     }
-                    .crossfade(200)
+                    .crossfade(120)
                     .build()
             }
             initialized = true
@@ -68,7 +68,7 @@ fun rememberBoundedImageRequest(
             .data(url)
             .size(widthPx, heightPx)
             .memoryCacheKey(url?.takeIf { it.isNotBlank() }?.let { "${it}_${widthPx}x${heightPx}" })
-            .crossfade(180)
+            .crossfade(120)
             .build()
     }
 }

@@ -58,7 +58,8 @@ data class Episode(
     val isFiller: Boolean = false,
     val isRecap: Boolean = false,
     val infoSource: String? = null,
-    val thumbnailSource: String? = null
+    val thumbnailSource: String? = null,
+    val summary: String? = null
 )
 
 @Immutable

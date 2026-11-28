@@ -109,6 +109,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -137,6 +138,8 @@ import com.kanime.app.ui.player.CaptionTextSize
 import com.kanime.app.ui.player.PlayerIconButton
 import com.kanime.app.ui.player.PlayerScrims
 import com.kanime.app.ui.player.PlayerSeekBar
+import com.kanime.app.ui.player.PlayerSoundBoostEffect
+import com.kanime.app.ui.player.SoundBoosterControls
 import com.kanime.app.ui.player.SubtitleOffsetHelper
 import com.kanime.app.ui.player.applyCaptionStyle
 import com.kanime.app.ui.player.anime.AnimeEnhancementStatus
@@ -145,6 +148,8 @@ import com.kanime.app.ui.player.anime.AnimeShaders
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.components.GlassSurface
+import com.kanime.app.ui.components.EpisodeSpoilers
+import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.PillShape
@@ -525,7 +530,9 @@ fun PlayerDialog(
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
     val activeSourceId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
 
-    var resolutionState by remember { mutableStateOf<StreamResolutionState>(StreamResolutionState.Loading("Resolving stream via KAnikoto plugin...")) }
+    var resolutionState by remember(anime.id, episode.episodeNumber) {
+        mutableStateOf<StreamResolutionState>(StreamResolutionState.Loading("Loading episode ${episode.episodeNumber}..."))
+    }
     var availableServers by remember { mutableStateOf<List<PluginServer>>(emptyList()) }
     var selectedServer by remember { mutableStateOf<PluginServer?>(null) }
     var selectedAudioType by remember { mutableStateOf("sub") } // e.g. "sub", "dub", "raw", "id"
@@ -548,6 +555,8 @@ fun PlayerDialog(
     var showPictureSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showPlaybackSettingsModal by remember { mutableStateOf(false) }
+    val soundBoostLevel by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
+    var soundBoostUnavailable by remember { mutableStateOf(false) }
 
     val activeAudioShortLabel = remember(embeddedAudioTracks, selectedEmbeddedAudioKey, selectedAudioType) {
         val activeEmbedded = embeddedAudioTracks.firstOrNull { it.key == selectedEmbeddedAudioKey }
@@ -631,8 +640,11 @@ fun PlayerDialog(
     // Reference for PiP action triggered from the Settings bottom sheet
     var enterPipTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val formattedEpisodeHeading = remember(episode.episodeNumber, episode.title) {
-        formatEpisodeHeading(episode.episodeNumber, episode.title)
+    val spoilers = LocalEpisodeSpoilers.current
+    val formattedEpisodeHeading = if (spoilers.hides(anime.id, episode.episodeNumber)) {
+        stringResource(R.string.episode_number, episode.episodeNumber)
+    } else {
+        remember(episode.episodeNumber, episode.title) { formatEpisodeHeading(episode.episodeNumber, episode.title) }
     }
     val picturePillLabel = remember(pictureMode, videoZoom) {
         val zoomSuffix = if (videoZoom > 1.01f) " ${(videoZoom * 100).toInt()}%" else ""
@@ -643,7 +655,8 @@ fun PlayerDialog(
     val autoPlayTriggered = remember(anime.id, episode.episodeNumber) { mutableStateOf(false) }
     val latestAutoPlayNext by rememberUpdatedState(autoPlayNext)
     val latestOnNextEpisode by rememberUpdatedState(onNextEpisode)
-    val latestOnSaveProgress by rememberUpdatedState(onSaveProgress)
+    // The outgoing player can save once more after autoplay selects the next episode.
+    val latestOnSaveProgress by key(anime.id, episode.episodeNumber) { rememberUpdatedState(onSaveProgress) }
 
     // AniSkip Intro / Recap / Outro timestamps matched to the exact stream duration
     var skipTimes by remember(anime.id, episode.episodeNumber) { mutableStateOf(EpisodeSkipTimes()) }
@@ -973,10 +986,6 @@ fun PlayerDialog(
                 resolutionState = StreamResolutionState.Error("${activePlugin.name} stream extraction error: ${e.message}")
             }
         }
-    }
-
-    LaunchedEffect(anime.id, episode.episodeNumber) {
-        resolutionState = StreamResolutionState.Loading("Loading episode ${episode.episodeNumber}...")
     }
 
     LaunchedEffect(anime.id, episode.episodeNumber, selectedAudioType, activeSourceId) {
@@ -1333,12 +1342,12 @@ fun PlayerDialog(
                                     .setPreferredTextRoleFlags(C.ROLE_FLAG_SUBTITLE or C.ROLE_FLAG_CAPTION)
                                     .setSelectUndeterminedTextLanguage(true)
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-                                    .setMaxVideoSize(3840, 2160)
-                                    .setMaxVideoBitrate(Int.MAX_VALUE)
+                                    .setMaxVideoSize(1280, 720)
+                                    .setMaxVideoBitrate(6_000_000)
                             )
                         }
                         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-                            .setInitialBitrateEstimate(20_000_000L)
+                            .setInitialBitrateEstimate(5_000_000L)
                             .build()
 
                         val upscaleForBuild = CatalogConfig.animeUpscaleEnabled
@@ -1459,6 +1468,7 @@ fun PlayerDialog(
 
                                     override fun onPlaybackStateChanged(playbackState: Int) {
                                         if (playbackState == Player.STATE_ENDED) {
+                                            if (duration > 0L) latestOnSaveProgress?.invoke(duration, duration)
                                             if (latestAutoPlayNext && latestOnNextEpisode != null && !autoPlayTriggered.value) {
                                                 autoPlayTriggered.value = true
                                                 latestOnNextEpisode?.invoke()
@@ -1944,6 +1954,8 @@ fun PlayerDialog(
                         }
                     }
 
+                    PlayerSoundBoostEffect(exoPlayer, soundBoostLevel) { soundBoostUnavailable = it }
+
                     @Composable
                     fun VideoSurface(modifier: Modifier = Modifier) {
                         val baseScaleX = when {
@@ -2016,33 +2028,14 @@ fun PlayerDialog(
                         // ──────────────────────────────────────────────────────────
                         // PORTRAIT MODE — Wired to KanimePortraitPlayerScreen
                         // ──────────────────────────────────────────────────────────
-                        val portraitEpisodes = remember(anime.episodeList, anime.coverUrl, anime.duration, durationMs) {
-                            val fallbackDuration = anime.duration.ifBlank {
-                                if (durationMs > 0L) formatTime(durationMs) else "24:00"
-                            }
-                            anime.episodeList.map { ep ->
-                                PlayerEpisodeUiItem(
-                                    id = "${ep.episodeNumber}_${ep.id}",
-                                    number = ep.episodeNumber,
-                                    title = ep.title.ifBlank { "Episode ${ep.episodeNumber}" },
-                                    durationLabel = ep.duration.ifBlank { fallbackDuration },
-                                    airDateLabel = ep.aired.orEmpty(),
-                                    thumbnailUrl = ep.thumbnail.ifBlank { anime.coverUrl }
-                                )
-                            }
+                        val fallbackDuration = anime.duration.ifBlank { if (durationMs > 0L) formatTime(durationMs) else "24:00" }
+                        val portraitEpisodes = remember(anime, fallbackDuration, spoilers) {
+                            anime.episodeList.map { it.toPlayerEpisode(anime, fallbackDuration, spoilers) }
                         }
-
-                        val currentPortraitEpisode = remember(portraitEpisodes, episode, anime.coverUrl, anime.duration, durationMs) {
+                        val currentPortraitEpisode = remember(portraitEpisodes, episode, anime, durationMs, spoilers) {
                             portraitEpisodes.firstOrNull { it.number == episode.episodeNumber }
-                                ?: PlayerEpisodeUiItem(
-                                    id = "${episode.episodeNumber}_${episode.id}",
-                                    number = episode.episodeNumber,
-                                    title = episode.title.ifBlank { "Episode ${episode.episodeNumber}" },
-                                    durationLabel = episode.duration.ifBlank {
-                                        if (durationMs > 0L) formatTime(durationMs) else anime.duration.ifBlank { "24:00" }
-                                    },
-                                    airDateLabel = episode.aired.orEmpty(),
-                                    thumbnailUrl = episode.thumbnail.ifBlank { anime.coverUrl }
+                                ?: episode.toPlayerEpisode(
+                                    anime, if (durationMs > 0L) formatTime(durationMs) else fallbackDuration, spoilers
                                 )
                         }
 
@@ -2065,11 +2058,12 @@ fun PlayerDialog(
                         // Tip: If your Anime data class has a rating/score field (e.g. anime.rating),
                         // replace qualityBadgeText below with anime.rating.ifBlank { qualityBadgeText }
                         val portraitUiState = KanimePlayerUiState(
+                            animeId = anime.id,
                             animeTitle = anime.title,
                             animePosterUrl = anime.coverUrl,
                             rating = qualityBadgeText,
                             currentEpisode = currentPortraitEpisode,
-                            episodes = portraitEpisodes,
+                            episodes = portraitEpisodes.ifEmpty { listOf(currentPortraitEpisode) },
                             isPlaying = isPlaying,
                             showControls = showControls,
                             currentPositionMs = currentPositionMs,
@@ -2698,8 +2692,8 @@ fun PlayerDialog(
 
                         PlayerSettingsRow(
                             icon = Icons.Default.Headphones,
-                            title = "Audio Track",
-                            subtitle = activeAudioShortLabel,
+                            title = stringResource(R.string.player_audio),
+                            subtitle = stringResource(R.string.player_audio_options, activeAudioShortLabel),
                             onClick = {
                                 showSettingsSheet = false
                                 showAudioSheet = true
@@ -3799,13 +3793,6 @@ fun PlayerDialog(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Choose an available audio language for this episode",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
                         Spacer(modifier = Modifier.height(14.dp))
 
                         LazyColumn(
@@ -3814,6 +3801,9 @@ fun PlayerDialog(
                                 .fillMaxSize()
                                 .padding(bottom = 16.dp)
                         ) {
+                            item(key = "sound_booster") {
+                                SoundBoosterControls(soundBoostLevel, soundBoostUnavailable, CatalogConfig::setSoundBoostLevel)
+                            }
                             if (embeddedAudioTracks.size > 1) {
                                 item(key = "embedded_audio_header") {
                                     Text(
@@ -5231,6 +5221,19 @@ private enum class VideoPictureMode(
         subtitle = "Retro 4:3 framing for classic anime",
         toastLabel = "Picture: Classic 4:3",
         exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    )
+}
+
+internal fun Episode.toPlayerEpisode(anime: Anime, fallbackDuration: String, spoilers: EpisodeSpoilers): PlayerEpisodeUiItem {
+    val hidden = spoilers.hides(anime.id, episodeNumber)
+    return PlayerEpisodeUiItem(
+        id = "${episodeNumber}_$id",
+        number = episodeNumber,
+        title = if (hidden) "" else title.ifBlank { "Episode $episodeNumber" },
+        durationLabel = duration.ifBlank { fallbackDuration },
+        airDateLabel = aired.orEmpty(),
+        thumbnailUrl = if (hidden) "" else thumbnail.ifBlank { anime.coverUrl },
+        hidden = hidden
     )
 }
 

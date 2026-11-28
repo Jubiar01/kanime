@@ -10,12 +10,15 @@ import com.kanime.app.ui.player.CaptionFont
 import com.kanime.app.ui.player.CaptionPosition
 import com.kanime.app.ui.player.CaptionStyleSettings
 import com.kanime.app.ui.player.CaptionTextSize
+import com.kanime.app.ui.player.SoundBoostLevel
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
+import okhttp3.Cache
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,6 +29,8 @@ object CatalogConfig {
     private const val PREFS_NAME = "kanime_catalog_prefs"
     private const val KEY_TMDB_API_KEY = "tmdb_api_key"
     private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
+    private const val KEY_SPOILER_FREE = "spoiler_free"
+    private const val KEY_SOUND_BOOST_DB = "sound_boost_db"
     private const val KEY_ANIME4K_UPSCALE = "anime4k_upscale_enabled"
     private const val KEY_LINE_SHARPENING = "anime_line_sharpening"
     private const val KEY_ANIME4K_QUALITY = "anime4k_upscale_quality"
@@ -48,6 +53,7 @@ object CatalogConfig {
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
 
     private var prefs: SharedPreferences? = null
+    private var appCacheDir: File? = null
 
     private val _tmdbApiKey = MutableStateFlow(BuildConfig.TMDB_API_KEY.trim())
     val tmdbApiKeyFlow: StateFlow<String> = _tmdbApiKey.asStateFlow()
@@ -60,6 +66,12 @@ object CatalogConfig {
 
     val autoPlayNext: Boolean
         get() = _autoPlayNext.value
+
+    private val _spoilerFree = MutableStateFlow(false)
+    val spoilerFreeFlow = _spoilerFree.asStateFlow()
+
+    private val _soundBoostLevel = MutableStateFlow(SoundBoostLevel.OFF)
+    internal val soundBoostLevelFlow = _soundBoostLevel.asStateFlow()
 
     private val _animeUpscaleEnabled = MutableStateFlow(false)
     val animeUpscaleEnabledFlow: StateFlow<Boolean> = _animeUpscaleEnabled.asStateFlow()
@@ -105,7 +117,7 @@ object CatalogConfig {
 
     val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
+            .cache(Cache(File(requireNotNull(appCacheDir), "http_cache"), 50L * 1024L * 1024L))            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -114,6 +126,7 @@ object CatalogConfig {
 
     fun init(context: Context) {
         if (prefs != null) return
+        appCacheDir = context.applicationContext.cacheDir
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
         val saved = sp.getString(KEY_TMDB_API_KEY, null)?.trim()
@@ -130,6 +143,9 @@ object CatalogConfig {
                 .apply()
         }
         _autoPlayNext.value = sp.getBoolean(KEY_AUTO_PLAY_NEXT, true)
+        _spoilerFree.value = sp.getBoolean(KEY_SPOILER_FREE, false)
+        val boostDb = sp.getInt(KEY_SOUND_BOOST_DB, 0)
+        _soundBoostLevel.value = SoundBoostLevel.entries.firstOrNull { it.decibels == boostDb } ?: SoundBoostLevel.OFF
         _animeUpscaleEnabled.value = sp.getBoolean(KEY_ANIME4K_UPSCALE, false)
         _animeLineSharpening.value = sp.getBoolean(KEY_LINE_SHARPENING, false)
         _animeUpscaleQuality.value = AnimeUpscaleQuality.fromId(sp.getString(KEY_ANIME4K_QUALITY, null))
@@ -168,6 +184,16 @@ object CatalogConfig {
     fun setAutoPlayNext(enabled: Boolean) {
         _autoPlayNext.value = enabled
         prefs?.edit()?.putBoolean(KEY_AUTO_PLAY_NEXT, enabled)?.apply()
+    }
+
+    fun setSpoilerFree(enabled: Boolean) {
+        _spoilerFree.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SPOILER_FREE, enabled)?.apply()
+    }
+
+    internal fun setSoundBoostLevel(level: SoundBoostLevel) {
+        _soundBoostLevel.value = level
+        prefs?.edit()?.putInt(KEY_SOUND_BOOST_DB, level.decibels)?.apply()
     }
 
     fun setAnimeUpscaleEnabled(enabled: Boolean) {

@@ -181,7 +181,7 @@ fun ScheduleScreen(
             contentPadding = PaddingValues(horizontal = horizontalPad),
             horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
         ) {
-            itemsIndexed(days) { index, day ->
+            itemsIndexed(days, key = { _, day -> day.startMs }) { index, day ->
                 val label = if (index == 0) {
                     stringResource(R.string.schedule_today)
                 } else {

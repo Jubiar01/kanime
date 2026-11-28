@@ -28,7 +28,7 @@ enum class CaptionTextSize(
     val previewSp: Float
 ) {
     SMALL("small", "Small", 0.042f, 12f),
-    MEDIUM("medium", "Medium", 0.054f, 15f),
+    MEDIUM("medium", "Medium", 0.060f, 16f),
     LARGE("large", "Large", 0.068f, 18f),
     EXTRA_LARGE("xl", "XL", 0.084f, 21f);
 
@@ -72,7 +72,7 @@ enum class CaptionBackground(val id: String, val label: String, val argb: Int) {
 
 enum class CaptionPosition(val id: String, val label: String, val bottomPaddingFraction: Float) {
     LOW("low", "Low", 0.045f),
-    NORMAL("normal", "Normal", 0.08f),
+    NORMAL("normal", "Normal", 0.09f),
     HIGH("high", "High", 0.145f);
 
     companion object {
@@ -84,8 +84,8 @@ data class CaptionStyleSettings(
     val font: CaptionFont = CaptionFont.GEIST,
     val textSize: CaptionTextSize = CaptionTextSize.MEDIUM,
     val textColor: CaptionColor = CaptionColor.WHITE,
-    val edgeStyle: CaptionEdgeStyle = CaptionEdgeStyle.OUTLINE,
-    val background: CaptionBackground = CaptionBackground.NONE,
+    val edgeStyle: CaptionEdgeStyle = CaptionEdgeStyle.DROP_SHADOW,
+    val background: CaptionBackground = CaptionBackground.TRANSLUCENT,
     val position: CaptionPosition = CaptionPosition.NORMAL,
     val isBold: Boolean = true
 )

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -118,6 +119,7 @@ fun SettingsScreen(
     val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
     val tmdbApiKey by CatalogConfig.tmdbApiKeyFlow.collectAsStateWithLifecycle()
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
+    val spoilerFree by CatalogConfig.spoilerFreeFlow.collectAsStateWithLifecycle()
     val animeUpscaleEnabled by CatalogConfig.animeUpscaleEnabledFlow.collectAsStateWithLifecycle()
     val lineSharpeningEnabled by CatalogConfig.animeLineSharpeningFlow.collectAsStateWithLifecycle()
     val animeUpscaleQuality by CatalogConfig.animeUpscaleQualityFlow.collectAsStateWithLifecycle()
@@ -143,6 +145,8 @@ fun SettingsScreen(
         pluginUpdateCount = pluginUpdateCount,
         pluginFolderName = pluginFolderName,
         autoPlayNext = autoPlayNext,
+        spoilerFree = spoilerFree,
+        onSpoilerFreeChange = CatalogConfig::setSpoilerFree,
         animeUpscaleEnabled = animeUpscaleEnabled,
         animeUpscaleQuality = animeUpscaleQuality,
         lineSharpeningEnabled = lineSharpeningEnabled,
@@ -203,6 +207,8 @@ internal fun SettingsScreenContent(
     onDebandChange: (Boolean) -> Unit = {},
     animeTarget4kEnabled: Boolean = false,
     onTarget4kChange: (Boolean) -> Unit = {},
+    spoilerFree: Boolean = false,
+    onSpoilerFreeChange: (Boolean) -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
     val horizontalPad = when (windowSize.widthSizeClass) {
@@ -279,6 +285,15 @@ internal fun SettingsScreenContent(
                                 onCheckedChange = onDynamicColorChange
                             )
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.VisibilityOff,
+                            title = stringResource(R.string.settings_spoiler_free),
+                            subtitle = stringResource(R.string.settings_spoiler_free_hint),
+                            checked = spoilerFree,
+                            onCheckedChange = onSpoilerFreeChange
+                        )
                     }
                 }
             }
