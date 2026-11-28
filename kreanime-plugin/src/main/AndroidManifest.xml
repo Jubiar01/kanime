@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_plugin"
+        android:label="KReanime Plugin"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Minimal info activity (not in app launcher) for Play Protect transparency & dynamic discovery -->
+        <activity
+            android:name="com.kanime.plugin.kreanime.PluginInfoActivity"
+            android:exported="true"
+            android:label="KReanime Plugin">
+            <intent-filter>
+                <action android:name="com.kanime.plugin.SOURCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- KReanime Source ContentProvider for inter-process streaming -->
+        <provider
+            android:name="com.kanime.plugin.kreanime.KReanimeContentProvider"
+            android:authorities="com.kanime.plugin.kreanime.provider"
+            android:exported="true">
+            <meta-data
+                android:name="kanime.plugin.id"
+                android:value="kreanime" />
+            <meta-data
+                android:name="kanime.plugin.name"
+                android:value="KReanime Extractor" />
+            <meta-data
+                android:name="kanime.plugin.version"
+                android:value="1.0.0" />
+            <meta-data
+                android:name="kanime.plugin.lang"
+                android:value="EN" />
+        </provider>
+    </application>
+
+</manifest>
