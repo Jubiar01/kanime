@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_plugin"
+        android:label="KAnime Revival Plugin"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Minimal info activity (not in app launcher) for Play Protect transparency & dynamic discovery -->
+        <activity
+            android:name="com.kanime.plugin.kanimarevival.PluginInfoActivity"
+            android:exported="true"
+            android:label="KAnime Revival Plugin">
+            <intent-filter>
+                <action android:name="com.kanime.plugin.SOURCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- KAnimeRevival Source ContentProvider for inter-process streaming -->
+        <provider
+            android:name="com.kanime.plugin.kanimarevival.KAnimeRevivalContentProvider"
+            android:authorities="com.kanime.plugin.kanimarevival.provider"
+            android:exported="true">
+            <meta-data
+                android:name="kanime.plugin.id"
+                android:value="kanimarevival" />
+            <meta-data
+                android:name="kanime.plugin.name"
+                android:value="Anime Revival Extractor" />
+            <meta-data
+                android:name="kanime.plugin.version"
+                android:value="1.0.0" />
+            <meta-data
+                android:name="kanime.plugin.lang"
+                android:value="TL" />
+            <meta-data
+                android:name="kanime.plugin.author"
+                android:value="Anime Revival" />
+            <meta-data
+                android:name="kanime.plugin.description"
+                android:value="Tagalog-dubbed anime series, movies, and episodes from Anime Revival" />
+        </provider>
+    </application>
+
+</manifest>

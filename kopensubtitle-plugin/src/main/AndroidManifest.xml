@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_plugin"
+        android:label="KOpenSubtitle Plugin"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Minimal info activity (not in launcher) for transparency & dynamic discovery -->
+        <activity
+            android:name="com.kanime.plugin.kopensubtitle.PluginInfoActivity"
+            android:exported="true"
+            android:label="KOpenSubtitle Plugin">
+            <intent-filter>
+                <action android:name="com.kanime.plugin.SOURCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- KOpenSubtitle ContentProvider for online subtitle resolution -->
+        <provider
+            android:name="com.kanime.plugin.kopensubtitle.KOpenSubtitleContentProvider"
+            android:authorities="com.kanime.plugin.kopensubtitle.provider"
+            android:exported="true">
+            <meta-data
+                android:name="kanime.plugin.id"
+                android:value="kopensubtitle" />
+            <meta-data
+                android:name="kanime.plugin.name"
+                android:value="OpenSubtitles" />
+            <meta-data
+                android:name="kanime.plugin.type"
+                android:value="subtitle" />
+            <meta-data
+                android:name="kanime.plugin.version"
+                android:value="1.0.3" />
+            <meta-data
+                android:name="kanime.plugin.lang"
+                android:value="MULTI" />
+        </provider>
+    </application>
+
+</manifest>

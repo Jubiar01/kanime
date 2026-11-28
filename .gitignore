@@ -16,20 +16,8 @@ document_6055573492705796769.mp4
 pub.txt
 scratch
 
-# Private plugin modules (excluded from public repo)
-/kanikoto-plugin/
-kanikoto-plugin/
-/kanimeheaven-plugin/
-kanimeheaven-plugin/
-/kopensubtitle-plugin/
-kopensubtitle-plugin/
-/kreanime-plugin/
-kreanime-plugin/
-kanimarevival-plugin
-/kanimarevival-plugin/
-
-
-
+# Local-only decoder source
+/kanikoto-plugin/src/local/
 
 # Signing keys & credentials (keep private!)
 *.jks
