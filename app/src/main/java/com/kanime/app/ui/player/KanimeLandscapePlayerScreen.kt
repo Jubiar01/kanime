@@ -39,12 +39,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kanime.app.R
 import com.kanime.app.ui.theme.GeistFontFamily
 
 private object LandscapePalette {
@@ -804,8 +806,8 @@ private fun PlaybackSettingsGlassModal(
                 // 4. Audio Track
                 SettingsOptionRow(
                     icon = Icons.Rounded.MusicNote,
-                    title = "Audio Track",
-                    subtitle = "Choose audio language",
+                    title = stringResource(R.string.player_audio),
+                    subtitle = stringResource(R.string.player_audio_options, stringResource(R.string.player_audio_language)),
                     stacked = metrics.stackModalRows,
                     compact = metrics.isCompact,
                     onLabelClick = onOpenAudioSheet

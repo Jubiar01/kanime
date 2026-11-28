@@ -440,6 +440,7 @@ object AnimeCatalogService {
                     duration = anime.duration,
                     thumbnail = epThumb,
                     titleJapanese = kitsuEp?.titleJapanese,
+                    summary = tmdbEp?.overview ?: kitsuEp?.synopsis,
                     aired = tmdbEp?.aired ?: kitsuEp?.aired,
                     infoSource = infoSrc,
                     thumbnailSource = thumbSrc
@@ -540,6 +541,7 @@ object AnimeCatalogService {
                         duration = anime.duration,
                         thumbnail = thumbnail ?: fallbackThumb,
                         description = if (aired != null) "Aired: $aired" else "",
+                        summary = tmdbEp?.overview ?: kitsuBatchMap[epNum]?.synopsis,
                         titleJapanese = titleJapanese,
                         aired = aired,
                         isFiller = malEp?.filler ?: false,

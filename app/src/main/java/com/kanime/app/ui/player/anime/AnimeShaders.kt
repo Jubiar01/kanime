@@ -129,8 +129,8 @@ internal object AnimeShaders {
     private const val UPSCALE_DENOISE_M_SHADER = "Anime4K_Upscale_Denoise_CNN_x2_M.glsl"
     private const val FINAL_SHARPEN_SHADER = "Nuvio_Line_Sharpen.glsl"
     private const val UPSCALE_CONDITION = "//!WHEN OUTPUT.w MAIN.w / 1.200 > OUTPUT.h MAIN.h / 1.200 > *"
-    const val MINIMUM_UPSCALE_LONG_SIDE = 2560
-    const val MINIMUM_UPSCALE_SHORT_SIDE = 1440
+    const val MINIMUM_UPSCALE_LONG_SIDE = 1920
+    const val MINIMUM_UPSCALE_SHORT_SIDE = 1080
     const val ULTRA_4K_LONG_SIDE = 3840
     const val ULTRA_4K_SHORT_SIDE = 2160
 
@@ -257,9 +257,9 @@ internal object AnimeShaders {
                 EffectiveShaderTier.ULTRA_LIGHT,
             )
         }
-        AnimeUpscaleQuality.FAST -> listOf(EffectiveShaderTier.FAST)
-        AnimeUpscaleQuality.HIGH -> listOf(EffectiveShaderTier.HIGH)
-        AnimeUpscaleQuality.ULTRA -> listOf(EffectiveShaderTier.ULTRA)
+        AnimeUpscaleQuality.FAST -> listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+        AnimeUpscaleQuality.HIGH -> listOf(EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+        AnimeUpscaleQuality.ULTRA -> listOf(EffectiveShaderTier.ULTRA, EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
     }
 
     internal fun buildCandidates(

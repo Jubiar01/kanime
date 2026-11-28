@@ -384,6 +384,7 @@ fun DetailScreen(
                 pEp.copy(
                     title = meta.title.ifBlank { pEp.title },
                     thumbnail = meta.thumbnail.ifBlank { pEp.thumbnail },
+                    summary = meta.summary ?: pEp.summary,
                     titleJapanese = meta.titleJapanese,
                     aired = meta.aired,
                     isFiller = meta.isFiller,
@@ -1279,6 +1280,7 @@ private fun LazyListScope.detailTabItems(
                     Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 5.dp)) {
                         EpisodeCard(
                             episode = episode,
+                            animeId = anime.id,
                             onClick = { onPlayEpisode(episode) },
                             progress = episodeProgress[episode.episodeNumber]
                         )

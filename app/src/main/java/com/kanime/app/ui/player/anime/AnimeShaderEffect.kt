@@ -298,7 +298,10 @@ internal class AnimeShaderProgram(
             fixedOutputSize = rawPlan.outputSize
             rawPlan.outputSize
         } else {
-            fixedOutputSize
+            // Re-plan at the fallback tier's output size instead of rendering a
+            // 4K intermediate after quality has stepped down.
+            fixedOutputSize = rawPlan.outputSize
+            rawPlan.outputSize
         }
         val finalPlan = rawPlan.copy(outputSize = effectiveOutput)
         finalPlan.passes.forEach { planned ->

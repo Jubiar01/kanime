@@ -74,7 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -167,55 +167,49 @@ fun GlassSurface(
             }
             .then(shadowMod)
             .clip(shape)
-            .drawBehind {
-                // 1. frosted base
-                drawRect(color = baseFill)
-                // 2. body tint (top -> bottom)
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(tintColor, tintColor.copy(alpha = tintColor.alpha * 0.25f))
-                    )
+            .drawWithCache {
+                // Build gradients once per size/color change, not for every draw.
+                val bodyBrush = Brush.verticalGradient(
+                    colors = listOf(tintColor, tintColor.copy(alpha = tintColor.alpha * 0.25f))
                 )
-                // 3. diagonal sheen: light catching the top-left of the pane
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.0f to sheenColor,
-                            0.45f to sheenColor.copy(alpha = sheenColor.alpha * 0.25f),
-                            1.0f to Color.Transparent
-                        ),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height)
-                    )
-                )
-                // 4. inner bottom shade gives the pane thickness
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            1.0f to depthShade
-                        )
-                    )
-                )
-            }
-            .drawWithContent {
-                drawContent()
-                // 5. specular rim: fades out at both ends instead of a hard line
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.5f to glass.topHighlight,
-                            1.0f to Color.Transparent
-                        ),
-                        startX = size.width * 0.08f,
-                        endX = size.width * 0.92f
+                val sheenBrush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to sheenColor,
+                        0.45f to sheenColor.copy(alpha = sheenColor.alpha * 0.25f),
+                        1.0f to Color.Transparent
                     ),
-                    start = Offset(size.width * 0.08f, 1.dp.toPx()),
-                    end = Offset(size.width * 0.92f, 1.dp.toPx()),
-                    strokeWidth = 1.5.dp.toPx()
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
                 )
+                val shadeBrush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        1.0f to depthShade
+                    )
+                )
+                val rimBrush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.5f to glass.topHighlight,
+                        1.0f to Color.Transparent
+                    ),
+                    startX = size.width * 0.08f,
+                    endX = size.width * 0.92f
+                )
+                onDrawWithContent {
+                    drawRect(color = baseFill)
+                    drawRect(brush = bodyBrush)
+                    drawRect(brush = sheenBrush)
+                    drawRect(brush = shadeBrush)
+                    drawContent()
+                    drawLine(
+                        brush = rimBrush,
+                        start = Offset(size.width * 0.08f, 1.dp.toPx()),
+                        end = Offset(size.width * 0.92f, 1.dp.toPx()),
+                        strokeWidth = 1.5.dp.toPx()
+                    )
+                }
             }
             .border(
                 border = BorderStroke(1.dp, glass.borderBrush),

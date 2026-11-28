@@ -319,8 +319,7 @@ internal fun ExploreScreenContent(
                         AnimeCard(
                             anime = anime,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem(),
+                                .fillMaxWidth(),
                             onClick = { onOpenAnime(anime) }
                         )
                     }

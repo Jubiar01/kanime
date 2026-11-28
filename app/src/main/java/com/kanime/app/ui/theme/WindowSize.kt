@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 
 enum class KanimeWindowWidthSizeClass {
@@ -38,18 +39,20 @@ val LocalWindowSizeClass = compositionLocalOf {
 @Composable
 fun rememberKanimeWindowSize(): KanimeWindowSize {
     val config = LocalConfiguration.current
-    val widthDp = config.screenWidthDp
-    val heightDp = config.screenHeightDp
-    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || widthDp > heightDp
-    val widthClass = when {
-        widthDp < 600 -> KanimeWindowWidthSizeClass.Compact
-        widthDp < 840 -> KanimeWindowWidthSizeClass.Medium
-        else -> KanimeWindowWidthSizeClass.Expanded
+    return remember(config.screenWidthDp, config.screenHeightDp, config.orientation) {
+        val widthDp = config.screenWidthDp
+        val heightDp = config.screenHeightDp
+        val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || widthDp > heightDp
+        val widthClass = when {
+            widthDp < 600 -> KanimeWindowWidthSizeClass.Compact
+            widthDp < 840 -> KanimeWindowWidthSizeClass.Medium
+            else -> KanimeWindowWidthSizeClass.Expanded
+        }
+        KanimeWindowSize(
+            widthSizeClass = widthClass,
+            screenWidthDp = widthDp,
+            screenHeightDp = heightDp,
+            isLandscape = isLandscape
+        )
     }
-    return KanimeWindowSize(
-        widthSizeClass = widthClass,
-        screenWidthDp = widthDp,
-        screenHeightDp = heightDp,
-        isLandscape = isLandscape
-    )
 }

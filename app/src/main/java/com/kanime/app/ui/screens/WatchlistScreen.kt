@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.WatchHistoryEntry
+import com.kanime.app.ui.components.LocalEpisodeSpoilers
+import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeCard
@@ -328,32 +330,34 @@ private fun WatchHistoryCard(
                     .clip(MaterialTheme.shapes.small)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
-                val thumbRequest = rememberBoundedImageRequest(
-                    url = entry.episodeThumbnail.ifBlank { entry.anime.bannerUrl.ifBlank { entry.anime.coverUrl } },
-                    widthDp = 128.dp,
-                    heightDp = 72.dp
-                )
-                AsyncImage(
-                    model = thumbRequest,
-                    contentDescription = entry.anime.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                GlassSurface(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(34.dp),
-                    shape = CircleShape,
-                    overMedia = true,
-                    showShadow = false
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.action_resume),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
+                if (LocalEpisodeSpoilers.current.hides(entry.anime.id, entry.episodeNumber)) {
+                    RevealEpisodeButton(entry.anime.id, entry.episodeNumber, Modifier.align(Alignment.Center))
+                } else {
+                    val thumbRequest = rememberBoundedImageRequest(
+                        url = entry.episodeThumbnail.ifBlank { entry.anime.bannerUrl.ifBlank { entry.anime.coverUrl } },
+                        widthDp = 128.dp,
+                        heightDp = 72.dp
                     )
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    GlassSurface(
+                        modifier = Modifier.align(Alignment.Center).size(34.dp),
+                        shape = CircleShape,
+                        overMedia = true,
+                        showShadow = false
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.action_resume),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 GlassSurface(

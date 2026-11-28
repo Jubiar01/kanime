@@ -73,7 +73,8 @@ object TmdbApi {
         val aired: String?,
         val stillPath: String?,
         val thumbnail: String?,
-        val thumbnailOriginal: String?
+        val thumbnailOriginal: String?,
+        val overview: String? = null
     )
 
     private data class TmdbMatch(
@@ -454,7 +455,8 @@ object TmdbApi {
                     aired = airDate,
                     stillPath = still,
                     thumbnail = still?.let { "https://image.tmdb.org/t/p/w780$it" },
-                    thumbnailOriginal = still?.let { "https://image.tmdb.org/t/p/original$it" }
+                    thumbnailOriginal = still?.let { "https://image.tmdb.org/t/p/original$it" },
+                    overview = epRes.optString("overview").takeIf { it.isNotBlank() && it != "null" }
                 )
                 CatalogCache.set(cacheKey, result, CatalogCache.Bucket.EPISODES)
                 return result
@@ -498,7 +500,8 @@ object TmdbApi {
                     aired = airDate,
                     stillPath = still,
                     thumbnail = still?.let { "https://image.tmdb.org/t/p/w780$it" },
-                    thumbnailOriginal = still?.let { "https://image.tmdb.org/t/p/original$it" }
+                    thumbnailOriginal = still?.let { "https://image.tmdb.org/t/p/original$it" },
+                    overview = epObj.optString("overview").takeIf { it.isNotBlank() && it != "null" }
                 )
             }
         }

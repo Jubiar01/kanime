@@ -67,6 +67,7 @@ import com.kanime.app.ui.components.GlassBottomBar
 import com.kanime.app.ui.components.GlassNavItem
 import com.kanime.app.ui.components.GlassNavigationRail
 import com.kanime.app.ui.components.GlassTopBar
+import com.kanime.app.ui.components.ProvideEpisodeSpoilers
 import com.kanime.app.ui.screens.DetailScreen
 import com.kanime.app.ui.screens.ExploreScreen
 import com.kanime.app.ui.screens.HomeScreen
@@ -170,13 +171,15 @@ class MainActivity : ComponentActivity() {
                         onFinished = { OnboardingPreferences.markCompleted(applicationContext) }
                     )
                 } else {
-                    KAnimeApp(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        isDarkTheme = resolvedDarkTheme,
-                        dynamicColor = dynamicColor,
-                        isInPipMode = isInPipMode
-                    )
+                    ProvideEpisodeSpoilers {
+                        KAnimeApp(
+                            viewModel = viewModel,
+                            uiState = uiState,
+                            isDarkTheme = resolvedDarkTheme,
+                            dynamicColor = dynamicColor,
+                            isInPipMode = isInPipMode
+                        )
+                    }
                 }
             }
         }
@@ -250,7 +253,7 @@ fun KAnimeApp(
     if (playing != null) {
         val anime = playing.first
         val currentEp = playing.second
-        val sortedEps = anime.episodeList.sortedBy { it.episodeNumber }
+        val sortedEps = remember(anime.episodeList) { anime.episodeList.sortedBy { it.episodeNumber } }
         val nextEp = sortedEps.firstOrNull { it.episodeNumber > currentEp.episodeNumber }
         val prevEp = sortedEps.lastOrNull { it.episodeNumber < currentEp.episodeNumber }
 
