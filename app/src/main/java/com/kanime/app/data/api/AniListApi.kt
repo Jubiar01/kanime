@@ -24,6 +24,11 @@ object AniListApi {
     private const val GRAPHQL_URL = "https://graphql.anilist.co"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+    data class AniListNextAiring(
+        val episode: Int,
+        val airingAtSec: Long
+    )
+
     data class AniListMedia(
         val id: Int,
         val idMal: Int?,
@@ -42,7 +47,8 @@ object AniListApi {
         val status: String?,
         val season: String?,
         val seasonYear: Int?,
-        val studio: String?
+        val studio: String?,
+        val nextAiringEpisode: AniListNextAiring? = null
     )
 
     /** One anime in a prequel/sequel chain (keyless AniList relations graph). */
@@ -122,6 +128,7 @@ object AniListApi {
         season
         seasonYear
         studios(isMain: true) { nodes { name } }
+        nextAiringEpisode { episode airingAt }
     """
 
     private suspend fun executeGraphQl(query: String, variables: JSONObject = JSONObject()): JSONObject? =
@@ -179,6 +186,13 @@ object AniListApi {
             ?.replace("&#39;", "'")
             ?.trim()
 
+        val nextAiringObj = obj.optJSONObject("nextAiringEpisode")
+        val nextAiring = nextAiringObj?.let { na ->
+            val ep = na.optInt("episode", 0)
+            val at = na.optLong("airingAt", 0L)
+            if (ep > 0 && at > 0L) AniListNextAiring(episode = ep, airingAtSec = at) else null
+        }
+
         return AniListMedia(
             id = obj.optInt("id", 0),
             idMal = if (obj.isNull("idMal")) null else obj.optInt("idMal").takeIf { it > 0 },
@@ -197,7 +211,8 @@ object AniListApi {
             status = obj.optString("status").takeIf { it.isNotBlank() && it != "null" },
             season = obj.optString("season").takeIf { it.isNotBlank() && it != "null" },
             seasonYear = if (obj.isNull("seasonYear")) null else obj.optInt("seasonYear").takeIf { it > 0 },
-            studio = studioName
+            studio = studioName,
+            nextAiringEpisode = nextAiring
         )
     }
 
@@ -427,6 +442,61 @@ object AniListApi {
         val media = mediaObj?.let { parseMedia(it) }?.takeIf { it.id > 0 }
         CatalogCache.set(cacheKey, media, CatalogCache.Bucket.MAPPING)
         return media
+    }
+
+    /**
+     * Fetches the live next airing episode timestamp from AniList by AniList ID or MAL ID.
+     * Cached briefly (20 min) and auto-invalidated once [airingAtSec] has passed.
+     */
+    suspend fun getNextAiringEpisode(
+        anilistId: Int? = null,
+        malId: Int? = null,
+        forceRefresh: Boolean = false
+    ): AniListNextAiring? {
+        val validAl = anilistId?.takeIf { it > 0 }
+        val validMal = malId?.takeIf { it > 0 }
+        if (validAl == null && validMal == null) return null
+
+        val cacheKey = "anilist:nextAiring:v1:${validAl ?: "mal_$validMal"}"
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (!forceRefresh) {
+            when (val cached = CatalogCache.lookup<AniListNextAiring>(cacheKey)) {
+                is CatalogCache.CacheLookup.Hit -> {
+                    val value = cached.value
+                    if (value == null || value.airingAtSec > nowSec) return value
+                    CatalogCache.remove(cacheKey)
+                }
+                CatalogCache.CacheLookup.Miss -> Unit
+            }
+        }
+
+        val (query, vars) = if (validAl != null) {
+            """
+                query (${'$'}id: Int) {
+                  Media(id: ${'$'}id, type: ANIME) {
+                    nextAiringEpisode { episode airingAt }
+                  }
+                }
+            """.trimIndent() to JSONObject().apply { put("id", validAl) }
+        } else {
+            """
+                query (${'$'}malId: Int) {
+                  Media(idMal: ${'$'}malId, type: ANIME) {
+                    nextAiringEpisode { episode airingAt }
+                  }
+                }
+            """.trimIndent() to JSONObject().apply { put("malId", validMal) }
+        }
+
+        val data = executeGraphQl(query, vars) ?: return null
+        val na = data.optJSONObject("Media")?.optJSONObject("nextAiringEpisode")
+        val nextAiring = na?.let {
+            val ep = it.optInt("episode", 0)
+            val at = it.optLong("airingAt", 0L)
+            if (ep > 0 && at > nowSec) AniListNextAiring(episode = ep, airingAtSec = at) else null
+        }
+        CatalogCache.set(cacheKey, nextAiring, CatalogCache.Bucket.SCHEDULE)
+        return nextAiring
     }
 
     // ── Airing schedule (release calendar + new-episode alerts) ──────────────

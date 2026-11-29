@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -42,7 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
+import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.RevealEpisodeButton
+import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
@@ -72,7 +75,16 @@ data class KanimePlayerUiState(
     val currentSubtitleLabel: String = "Subtitles",
     val playbackSpeed: Float = 1.0f,
     val hasNextEpisode: Boolean = true,
-    val animeId: String = ""
+    val animeId: String = "",
+    val nextAiringEpisode: Int? = null,
+    val nextAiringAtSec: Long? = null,
+    val nextAiringTitle: String? = null,
+    val nextAiringSummary: String? = null,
+    val nextAiringThumbnailUrl: String = "",
+    val totalEpisodes: Int? = null,
+    val animeDuration: String = "",
+    val animeStudio: String = "",
+    val isUpcomingSeries: Boolean = false
 )
 
 /**
@@ -170,6 +182,7 @@ fun KanimePortraitPlayerScreen(
     onDoubleTapLeft: () -> Unit = onRewind10,
     onDoubleTapRight: () -> Unit = onForward10,
     onRatingBadgeClick: () -> Unit = {},
+    onCountdownElapsed: () -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -282,6 +295,8 @@ fun KanimePortraitPlayerScreen(
                             episodeTitle = state.currentEpisode.title,
                             animeTitle = state.animeTitle,
                             rating = state.rating,
+                            nextAiringEpisode = state.nextAiringEpisode,
+                            nextAiringAtSec = state.nextAiringAtSec,
                             metrics = metrics,
                             onRatingBadgeClick = onRatingBadgeClick
                         )
@@ -322,6 +337,11 @@ fun KanimePortraitPlayerScreen(
                         item(key = "episodes_header") {
                             EpisodesSectionHeader(count = state.episodes.size)
                         }
+
+                        portraitUpcomingCountdownItem(
+                            state = state,
+                            onCountdownElapsed = onCountdownElapsed
+                        )
 
                         items(
                             items = state.episodes,
@@ -370,6 +390,8 @@ fun KanimePortraitPlayerScreen(
                                 episodeTitle = state.currentEpisode.title,
                                 animeTitle = state.animeTitle,
                                 rating = state.rating,
+                                nextAiringEpisode = state.nextAiringEpisode,
+                                nextAiringAtSec = state.nextAiringAtSec,
                                 metrics = metrics,
                                 onRatingBadgeClick = onRatingBadgeClick
                             )
@@ -409,6 +431,11 @@ fun KanimePortraitPlayerScreen(
                             )
                         }
 
+                        portraitUpcomingCountdownItem(
+                            state = state,
+                            onCountdownElapsed = onCountdownElapsed
+                        )
+
                         items(
                             items = state.episodes,
                             key = { it.id },
@@ -425,6 +452,32 @@ fun KanimePortraitPlayerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun LazyListScope.portraitUpcomingCountdownItem(
+    state: KanimePlayerUiState,
+    onCountdownElapsed: () -> Unit
+) {
+    val nextEp = state.nextAiringEpisode
+    val nextAtSec = state.nextAiringAtSec
+    if (nextEp != null && nextAtSec != null) {
+        item(key = "player_upcoming_countdown_${nextEp}_${nextAtSec}", contentType = "upcoming_countdown") {
+            UpcomingEpisodeCountdownCard(
+                episodeNumber = nextEp,
+                airingAtSec = nextAtSec,
+                animeTitle = state.animeTitle,
+                thumbnailUrl = state.nextAiringThumbnailUrl.ifBlank { state.animePosterUrl },
+                coverUrl = state.animePosterUrl,
+                episodeTitle = state.nextAiringTitle,
+                episodeSummary = state.nextAiringSummary,
+                totalEpisodes = state.totalEpisodes,
+                duration = state.animeDuration,
+                studio = state.animeStudio,
+                isUpcomingSeries = state.isUpcomingSeries,
+                onCountdownElapsed = onCountdownElapsed
+            )
         }
     }
 }
@@ -648,6 +701,8 @@ private fun EpisodeHeaderSection(
     episodeTitle: String,
     animeTitle: String,
     rating: String,
+    nextAiringEpisode: Int?,
+    nextAiringAtSec: Long?,
     metrics: PlayerResponsiveMetrics,
     onRatingBadgeClick: () -> Unit
 ) {
@@ -675,6 +730,13 @@ private fun EpisodeHeaderSection(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (nextAiringEpisode != null && nextAiringAtSec != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                EpisodeCountdownChip(
+                    episodeNumber = nextAiringEpisode,
+                    airingAtSec = nextAiringAtSec
+                )
+            }
         }
 
         if (rating.isNotBlank()) {

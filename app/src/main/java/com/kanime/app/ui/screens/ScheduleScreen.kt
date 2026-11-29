@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
@@ -45,7 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -61,6 +66,7 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.AniListApi
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
@@ -69,11 +75,11 @@ import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
+import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import com.kanime.app.ui.viewmodel.ScheduleViewModel
 import kotlinx.coroutines.delay
-import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -120,8 +126,8 @@ fun ScheduleScreen(
     var selectedDay by rememberSaveable { mutableIntStateOf(0) }
 
     val days = remember(state.windowStartMs) { buildScheduleDays(state.windowStartMs) }
-    val locale = Locale.getDefault()
-    val timeFormat = remember(locale) { DateFormat.getTimeInstance(DateFormat.SHORT, locale) }
+    val configuration = LocalConfiguration.current
+    val locale = remember(configuration) { configuration.locales[0] ?: Locale.getDefault() }
     val weekdayFormat = remember(locale) { SimpleDateFormat("EEE", locale) }
     val dayNumberFormat = remember(locale) { SimpleDateFormat("d", locale) }
 
@@ -249,10 +255,10 @@ fun ScheduleScreen(
 
             Spacer(modifier = Modifier.height(KanimeSpacing.md))
 
-            val columns = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact) {
-                GridCells.Fixed(1)
-            } else {
-                GridCells.Adaptive(minSize = 310.dp)
+            val columns = when {
+                windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact -> GridCells.Fixed(1)
+                windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Medium -> GridCells.Adaptive(minSize = 300.dp)
+                else -> GridCells.Adaptive(minSize = 340.dp)
             }
 
             when {
@@ -330,7 +336,7 @@ fun ScheduleScreen(
                                 entry = entry,
                                 inWatchlist = entry.malId in watchlistMalIds,
                                 nowMs = nowMs,
-                                timeFormat = timeFormat,
+                                locale = locale,
                                 onClick = { animeViewModel.openAnimeByMalId(entry.malId, entry.title, entry.cover) }
                             )
                         }
@@ -398,21 +404,30 @@ private fun ScheduleItemCard(
     entry: AniListApi.AniListAiringEntry,
     inWatchlist: Boolean,
     nowMs: Long,
-    timeFormat: DateFormat,
+    locale: Locale,
     onClick: () -> Unit
 ) {
+    val windowSize = LocalWindowSizeClass.current
     val colorScheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
     val airingMs = entry.airingAtMs()
     val hasAired = airingMs <= nowMs
-    val minutesUntil = ((airingMs - nowMs) / 60_000L).toInt()
-    val timeText = remember(airingMs, timeFormat) { timeFormat.format(Date(airingMs)) }
+    val fullScheduleDate = remember(entry.airingAtSec, locale) {
+        EpisodeCountdownFormatter.formatScheduleDateTime(entry.airingAtSec, locale)
+    }
 
-    val request = rememberBoundedImageRequest(url = entry.cover, widthDp = 64.dp, heightDp = 92.dp)
+    val coverWidth = when {
+        windowSize.isCompactWidth -> 58.dp
+        windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact -> 66.dp
+        else -> 74.dp
+    }
+    val coverHeight = (coverWidth * 1.5f)
+    val request = rememberBoundedImageRequest(url = entry.cover, widthDp = coverWidth, heightDp = coverHeight)
 
     val episodeText = entry.totalEpisodes
         ?.let { stringResource(R.string.schedule_episode_total, entry.episode, it) }
         ?: stringResource(R.string.episode_label, entry.episode)
+    val horizontalGap = if (windowSize.isCompactWidth) KanimeSpacing.sm else KanimeSpacing.md
 
     Surface(
         shape = shape,
@@ -430,8 +445,8 @@ private fun ScheduleItemCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(64.dp)
-                    .height(92.dp)
+                    .width(coverWidth)
+                    .aspectRatio(2f / 3f)
                     .clip(MaterialTheme.shapes.small)
                     .background(colorScheme.surfaceContainerHighest)
             ) {
@@ -441,9 +456,28 @@ private fun ScheduleItemCard(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.5f to Color.Transparent,
+                                1.0f to colorScheme.scrim.copy(alpha = 0.72f)
+                            )
+                        )
+                )
+                Text(
+                    text = "EP ${entry.episode}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
             }
 
-            Spacer(modifier = Modifier.width(KanimeSpacing.md))
+            Spacer(modifier = Modifier.width(horizontalGap))
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -462,11 +496,11 @@ private fun ScheduleItemCard(
                     horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)
                 ) {
                     Text(
-                        text = "$episodeText · $timeText",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = episodeText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.primary,
+                        maxLines = 1
                     )
                     if (hasAired) {
                         Icon(
@@ -477,23 +511,42 @@ private fun ScheduleItemCard(
                         )
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarToday,
+                        contentDescription = null,
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(13.dp)
+                    )
+                    Text(
+                        text = fullScheduleDate,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant,
+                        softWrap = true
+                    )
+                }
 
-                if (!hasAired && minutesUntil in 1 until 24 * 60) {
-                    val countdown = if (minutesUntil >= 60) {
-                        stringResource(R.string.schedule_in_hours_minutes, minutesUntil / 60, minutesUntil % 60)
-                    } else {
-                        stringResource(R.string.schedule_in_minutes, minutesUntil)
-                    }
+                val compactCountdown = if (!hasAired) {
+                    EpisodeCountdownFormatter.formatCompactCountdown(entry.airingAtSec, nowMs)
+                } else {
+                    null
+                }
+                if (compactCountdown != null) {
                     Surface(
-                        shape = MaterialTheme.shapes.small,
+                        shape = PillShape,
                         color = colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = countdown,
-                            style = MaterialTheme.typography.labelMedium,
+                            text = stringResource(R.string.schedule_in_days_hours, compactCountdown),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold,
                             color = colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                         )
                     }
                 }

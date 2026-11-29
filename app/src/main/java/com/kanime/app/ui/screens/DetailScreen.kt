@@ -18,6 +18,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -120,8 +122,11 @@ import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.PluginBridge
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.repository.AnimeRepository
+import com.kanime.app.ui.components.AnimeDateFormatter
 import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeCard
+import com.kanime.app.ui.components.EpisodeCountdownChip
+import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.KanimeBottomSheet
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
@@ -130,8 +135,10 @@ import com.kanime.app.ui.components.KanimeMediaIconButton
 import com.kanime.app.ui.components.MoviesSection
 import com.kanime.app.ui.components.SeasonsSection
 import com.kanime.app.ui.components.ShimmerBox
+import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.KanimeWindowHeightSizeClass
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
@@ -454,7 +461,11 @@ fun DetailScreen(
             }
         },
         episodeProgress = episodeProgress,
-        resumeTarget = resumeTarget
+        resumeTarget = resumeTarget,
+        onCountdownElapsed = {
+            viewModel.refreshNextAiringForSelected()
+            coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
+        }
     )
 }
 
@@ -489,7 +500,8 @@ internal fun DetailScreenContent(
     onOpenExternalUrl: (String) -> Unit,
     onShare: () -> Unit = {},
     episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
-    resumeTarget: ResumeTarget? = null
+    resumeTarget: ResumeTarget? = null,
+    onCountdownElapsed: () -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
     var isSynopsisExpanded by remember(anime.id) { mutableStateOf(false) }
@@ -572,13 +584,17 @@ internal fun DetailScreenContent(
                             onOpenAnimeByMalId = onOpenAnimeByMalId,
                             onOpenExternalUrl = onOpenExternalUrl,
                             episodeProgress = episodeProgress,
+                            onCountdownElapsed = onCountdownElapsed,
                             horizontalPadding = 0.dp
                         )
                     }
                 }
             }
         } else {
-            // Single-column Compact phone layout
+            // Single-column Compact phone or short-landscape layout
+            val compactHorizontalPad = windowSize.horizontalPadding
+            val compactBackdropHeight = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 220.dp else 320.dp
+            val compactHeroTop = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 116.dp else 196.dp
             LazyColumn(
                 state = compactListState,
                 modifier = Modifier.fillMaxSize(),
@@ -589,13 +605,14 @@ internal fun DetailScreenContent(
                     Box(modifier = Modifier.fillMaxWidth()) {
                         DetailFullBleedBackdrop(
                             anime = anime,
+                            height = compactBackdropHeight,
                             modifier = Modifier.align(Alignment.TopCenter)
                         )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 196.dp)
-                                .padding(horizontal = KanimeSpacing.lg),
+                                .padding(top = compactHeroTop)
+                                .padding(horizontal = compactHorizontalPad),
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
                         ) {
                             DetailCompactHero(
@@ -639,7 +656,8 @@ internal fun DetailScreenContent(
                     onOpenAnimeByMalId = onOpenAnimeByMalId,
                     onOpenExternalUrl = onOpenExternalUrl,
                     episodeProgress = episodeProgress,
-                    horizontalPadding = KanimeSpacing.lg
+                    onCountdownElapsed = onCountdownElapsed,
+                    horizontalPadding = compactHorizontalPad
                 )
             }
         }
@@ -713,17 +731,21 @@ internal fun DetailScreenContent(
 }
 
 @Composable
-private fun DetailFullBleedBackdrop(anime: Anime, modifier: Modifier = Modifier) {
+private fun DetailFullBleedBackdrop(
+    anime: Anime,
+    height: androidx.compose.ui.unit.Dp = 320.dp,
+    modifier: Modifier = Modifier
+) {
     val bg = MaterialTheme.colorScheme.background
     val request = rememberBoundedImageRequest(
         url = anime.bannerUrl.ifBlank { anime.coverUrl },
         widthDp = 440.dp,
-        heightDp = 320.dp
+        heightDp = height
     )
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(320.dp)
+            .height(height)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         AsyncImage(
@@ -773,6 +795,7 @@ private fun DetailBackdropCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailMetaChips(
     anime: Anime,
@@ -781,13 +804,11 @@ private fun DetailMetaChips(
     activeSourceShortName: String,
     onOpenSourceSheet: () -> Unit
 ) {
-    // Concise 1-row metadata pills: Score (tertiary), Status, Year · Episodes, Source chip
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+    // Concise wrapping metadata pills: Score (tertiary), Status, Countdown, Year · Episodes, Source chip
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)
     ) {
         if (anime.score > 0.0) {
             Surface(
@@ -824,6 +845,17 @@ private fun DetailMetaChips(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+
+        val nextEp = anime.nextAiringEpisode
+        val nextAtSec = anime.nextAiringAtSec
+        if (nextEp != null && nextAtSec != null &&
+            EpisodeCountdownFormatter.shouldShowCountdown(anime, displayEpisodes)
+        ) {
+            EpisodeCountdownChip(
+                episodeNumber = nextEp,
+                airingAtSec = nextAtSec
             )
         }
 
@@ -1105,14 +1137,17 @@ private fun DetailCompactHero(
     onPlayFirst: () -> Unit,
     onSwitchPlugin: (AnimeSourcePlugin) -> Unit
 ) {
+    val windowSize = LocalWindowSizeClass.current
+    val coverWidth = if (windowSize.isCompactWidth) 96.dp else 112.dp
+    val coverHeight = if (windowSize.isCompactWidth) 144.dp else 168.dp
     val coverRequest = rememberBoundedImageRequest(
         url = anime.coverUrl,
-        widthDp = 112.dp,
-        heightDp = 168.dp
+        widthDp = coverWidth,
+        heightDp = coverHeight
     )
     Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
+            horizontalArrangement = Arrangement.spacedBy(if (windowSize.isCompactWidth) KanimeSpacing.md else KanimeSpacing.lg),
             verticalAlignment = Alignment.Bottom
         ) {
             AsyncImage(
@@ -1120,7 +1155,7 @@ private fun DetailCompactHero(
                 contentDescription = anime.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .width(112.dp)
+                    .width(coverWidth)
                     .aspectRatio(2f / 3f)
                     .clip(MaterialTheme.shapes.large)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -1309,6 +1344,7 @@ private fun LazyListScope.detailTabItems(
     onOpenAnimeByMalId: (Int, String, String?) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     episodeProgress: Map<Int, EpisodeProgress>,
+    onCountdownElapsed: () -> Unit,
     horizontalPadding: androidx.compose.ui.unit.Dp
 ) {
     // Tab 0: Episodes
@@ -1323,6 +1359,36 @@ private fun LazyListScope.detailTabItems(
                     onClick = onOpenSourceSheet,
                     modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)
                 )
+            }
+        }
+        val nextEp = anime.nextAiringEpisode
+        val nextAtSec = anime.nextAiringAtSec
+        if (nextEp != null && nextAtSec != null &&
+            EpisodeCountdownFormatter.shouldShowCountdown(anime, displayEpisodes)
+        ) {
+            item(key = "upcoming_episode_countdown_${nextEp}_${nextAtSec}", contentType = "upcoming_countdown") {
+                val upcomingMeta = remember(anime.episodeList, nextEp) {
+                    anime.episodeList.firstOrNull { it.episodeNumber == nextEp }
+                }
+                val fallbackThumb = remember(anime.bannerUrl, anime.coverUrl) {
+                    anime.bannerUrl.ifBlank { anime.coverUrl }
+                }
+                Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)) {
+                    UpcomingEpisodeCountdownCard(
+                        episodeNumber = nextEp,
+                        airingAtSec = nextAtSec,
+                        animeTitle = anime.title,
+                        thumbnailUrl = upcomingMeta?.thumbnail?.takeIf { it.isNotBlank() } ?: fallbackThumb,
+                        coverUrl = anime.coverUrl,
+                        episodeTitle = upcomingMeta?.title,
+                        episodeSummary = upcomingMeta?.summary,
+                        totalEpisodes = anime.episodes.takeIf { it > 0 },
+                        duration = anime.duration,
+                        studio = anime.studio,
+                        isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
+                        onCountdownElapsed = onCountdownElapsed
+                    )
+                }
             }
         }
         when (sourceAvailability) {
