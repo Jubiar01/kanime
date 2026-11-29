@@ -36,3 +36,6 @@ if (file("kreanime-plugin").exists()) {
 if (file("kanimarevival-plugin").exists()) {
     include(":kanimarevival-plugin")
 }
+if (file("kanipm-plugin").exists()) {
+    include(":kanipm-plugin")
+}
