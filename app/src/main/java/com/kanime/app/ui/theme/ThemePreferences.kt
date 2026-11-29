@@ -19,7 +19,7 @@ enum class ThemeMode(val id: String) {
 
 /**
  * Pure UI theme preferences store persisted in SharedPreferences.
- * Dynamic color defaults to OFF so the warm brown/white brand identity always shows first.
+ * Dynamic color defaults to ON (when supported on Android 12+) so the app follows the system palette automatically.
  */
 object ThemePreferences {
     private const val PREFS_NAME = "kanime_ui_theme_prefs"
@@ -31,7 +31,7 @@ object ThemePreferences {
     private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
     val themeModeFlow: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
-    private val _dynamicColor = MutableStateFlow(false)
+    private val _dynamicColor = MutableStateFlow(true)
     val dynamicColorFlow: StateFlow<Boolean> = _dynamicColor.asStateFlow()
 
     fun init(context: Context) {
@@ -39,7 +39,7 @@ object ThemePreferences {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
         _themeMode.value = ThemeMode.fromId(sp.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id))
-        _dynamicColor.value = sp.getBoolean(KEY_DYNAMIC_COLOR, false)
+        _dynamicColor.value = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {

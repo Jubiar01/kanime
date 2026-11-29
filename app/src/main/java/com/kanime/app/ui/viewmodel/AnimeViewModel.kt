@@ -1,5 +1,6 @@
 package com.kanime.app.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kanime.app.data.api.CatalogCache
@@ -8,6 +9,7 @@ import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
+import com.kanime.app.data.model.AnimeFranchiseSections
 import com.kanime.app.data.model.Episode
 import com.kanime.app.data.model.MalCharacterDetails
 import com.kanime.app.data.model.MalPicture
@@ -28,6 +30,7 @@ enum class NavTab {
     HOME, EXPLORE, SCHEDULE, WATCHLIST, SETTINGS
 }
 
+@Immutable
 data class AnimeUiState(
     val currentTab: NavTab = NavTab.HOME,
     val selectedAnime: Anime? = null,
@@ -320,7 +323,7 @@ class AnimeViewModel : ViewModel() {
         }
     }
 
-    /** Loads the prequel/sequel chain for the Seasons row. Safe to call repeatedly; runs once per opened anime. */
+    /** Loads the prequel/sequel chain and related movies for the Details tab. Safe to call repeatedly; runs once per opened anime. */
     fun loadSeasonsForSelected() {
         val anime = _uiState.value.selectedAnime ?: return
         val malId = anime.malId ?: return
@@ -328,16 +331,17 @@ class AnimeViewModel : ViewModel() {
 
         seasonsJob?.cancel()
         seasonsJob = viewModelScope.launch {
-            val seasons = try {
-                AnimeRepository.loadSeasons(malId)
+            val franchise = try {
+                AnimeRepository.loadFranchiseSections(malId)
             } catch (_: Exception) {
-                emptyList()
+                AnimeFranchiseSections()
             }
             _uiState.update { current ->
                 if (current.selectedAnime?.id == anime.id) {
                     current.copy(
                         selectedAnimeExtras = current.selectedAnimeExtras.copy(
-                            seasons = seasons,
+                            seasons = franchise.seasons,
+                            movies = franchise.movies,
                             seasonsLoaded = true
                         )
                     )

@@ -1,9 +1,7 @@
 package com.kanime.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,9 +18,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,12 +52,12 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 
 /**
- * "Seasons" row for the anime detail screen: every season / movie / OVA of the franchise as a poster card
- * (or a compact chip) so a long series can be navigated in one tap. The anime being viewed is highlighted
- * and scrolled into view; tapping another entry opens it.
+ * Seasons row for franchise navigation with poster/compact toggle.
  */
 @Composable
 fun SeasonsSection(
@@ -64,12 +66,62 @@ fun SeasonsSection(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = KanimeSpacing.lg
 ) {
+    FranchiseEntriesSection(
+        entries = seasons,
+        title = stringResource(R.string.detail_seasons),
+        compactContentDescription = stringResource(R.string.detail_seasons_compact),
+        postersContentDescription = stringResource(R.string.detail_seasons_posters),
+        scrollToCurrent = true,
+        showYearOnPoster = false,
+        onSelect = onSelect,
+        modifier = modifier,
+        horizontalPadding = horizontalPadding
+    )
+}
+
+/**
+ * Movies row for related anime movies in the franchise with poster/compact toggle.
+ */
+@Composable
+fun MoviesSection(
+    movies: List<AnimeSeasonEntry>,
+    onSelect: (AnimeSeasonEntry) -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = KanimeSpacing.lg
+) {
+    FranchiseEntriesSection(
+        entries = movies,
+        title = stringResource(R.string.detail_movies),
+        compactContentDescription = stringResource(R.string.detail_movies_compact),
+        postersContentDescription = stringResource(R.string.detail_movies_posters),
+        scrollToCurrent = false,
+        showYearOnPoster = true,
+        onSelect = onSelect,
+        modifier = modifier,
+        horizontalPadding = horizontalPadding
+    )
+}
+
+@Composable
+private fun FranchiseEntriesSection(
+    entries: List<AnimeSeasonEntry>,
+    title: String,
+    compactContentDescription: String,
+    postersContentDescription: String,
+    scrollToCurrent: Boolean,
+    showYearOnPoster: Boolean,
+    onSelect: (AnimeSeasonEntry) -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = KanimeSpacing.lg
+) {
     var showPosters by rememberSaveable { mutableStateOf(true) }
     val listState = rememberLazyListState()
-    val currentIndex = remember(seasons) { seasons.indexOfFirst { it.isCurrent }.coerceAtLeast(0) }
+    val currentIndex = remember(entries) { entries.indexOfFirst { it.isCurrent }.coerceAtLeast(0) }
 
-    LaunchedEffect(seasons) {
-        if (currentIndex > 0) listState.scrollToItem((currentIndex - 1).coerceAtLeast(0))
+    LaunchedEffect(entries, scrollToCurrent) {
+        if (scrollToCurrent && currentIndex > 0) {
+            listState.scrollToItem((currentIndex - 1).coerceAtLeast(0))
+        }
     }
 
     Column(
@@ -85,21 +137,21 @@ fun SeasonsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = stringResource(R.string.detail_seasons),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() }
             )
-            GlassChip(
-                label = stringResource(
-                    if (showPosters) R.string.detail_seasons_posters else R.string.detail_seasons_compact
-                ),
-                selected = false,
-                onClick = { showPosters = !showPosters },
-                leadingIcon = if (showPosters) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList
-            )
+            IconButton(onClick = { showPosters = !showPosters }) {
+                Icon(
+                    imageVector = if (showPosters) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                    contentDescription = if (showPosters) compactContentDescription else postersContentDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
+        Spacer(modifier = Modifier.height(KanimeSpacing.xs))
 
         LazyRow(
             state = listState,
@@ -107,14 +159,23 @@ fun SeasonsSection(
             horizontalArrangement = Arrangement.spacedBy(if (showPosters) KanimeSpacing.md else KanimeSpacing.sm),
             verticalAlignment = Alignment.Top
         ) {
-            items(seasons, key = { it.malId }, contentType = { if (showPosters) "poster" else "chip" }) { season ->
+            items(entries, key = { it.malId }, contentType = { if (showPosters) "poster" else "chip" }) { entry ->
                 if (showPosters) {
-                    SeasonPosterCard(season = season, onClick = { onSelect(season) })
+                    FranchisePosterCard(
+                        entry = entry,
+                        showYear = showYearOnPoster,
+                        onClick = { onSelect(entry) }
+                    )
                 } else {
-                    GlassChip(
-                        label = season.label,
-                        selected = season.isCurrent,
-                        onClick = { onSelect(season) }
+                    val chipText = if (showYearOnPoster && entry.year != null) {
+                        "${entry.label} (${entry.year})"
+                    } else {
+                        entry.label
+                    }
+                    KanimeFilterChip(
+                        label = chipText,
+                        selected = entry.isCurrent,
+                        onClick = { onSelect(entry) }
                     )
                 }
             }
@@ -123,39 +184,40 @@ fun SeasonsSection(
 }
 
 @Composable
-private fun SeasonPosterCard(
-    season: AnimeSeasonEntry,
+private fun FranchisePosterCard(
+    entry: AnimeSeasonEntry,
+    showYear: Boolean,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val windowSize = LocalWindowSizeClass.current
+    val posterWidth = when (windowSize.widthSizeClass) {
+        KanimeWindowWidthSizeClass.Compact -> if (windowSize.isCompactWidth) 96.dp else 108.dp
+        KanimeWindowWidthSizeClass.Medium -> 120.dp
+        KanimeWindowWidthSizeClass.Expanded -> 132.dp
+    }
     val shape = MaterialTheme.shapes.medium
-    val selected = season.isCurrent
+    val containerShape = remember {
+        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+    }
+    val selected = entry.isCurrent
 
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.55f),
-        label = "SeasonBorder"
-    )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) colorScheme.onSurface else colorScheme.onSurfaceVariant,
-        label = "SeasonLabel"
+        targetValue = if (selected) colorScheme.primary else colorScheme.onSurfaceVariant,
+        label = "FranchiseEntryLabel"
     )
     val request = rememberBoundedImageRequest(
-        url = season.coverUrl,
-        widthDp = 112.dp,
-        heightDp = 168.dp
+        url = entry.coverUrl,
+        widthDp = posterWidth,
+        heightDp = posterWidth * 1.5f
     )
-
-    val meta = listOfNotNull(
-        season.episodes?.let { stringResource(R.string.detail_season_episodes, it) },
-        season.year?.toString()
-    ).joinToString(" · ")
 
     Column(
         modifier = Modifier
-            .width(112.dp)
-            .clip(shape)
+            .width(posterWidth)
+            .clip(containerShape)
             .semantics(mergeDescendants = true) {
-                contentDescription = "${season.label}, ${season.title}"
+                contentDescription = "${entry.label}, ${entry.title}"
                 this.selected = selected
             }
             .clickable(role = Role.Button, onClick = onClick),
@@ -167,7 +229,6 @@ private fun SeasonPosterCard(
                 .aspectRatio(2f / 3f)
                 .clip(shape)
                 .background(colorScheme.surfaceContainerHigh)
-                .border(BorderStroke(if (selected) 2.dp else 1.dp, borderColor), shape)
         ) {
             AsyncImage(
                 model = request,
@@ -180,23 +241,32 @@ private fun SeasonPosterCard(
         Spacer(modifier = Modifier.height(KanimeSpacing.sm))
 
         Text(
-            text = season.label,
-            style = MaterialTheme.typography.labelLarge,
+            text = entry.label,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = labelColor,
             textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            minLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
         )
-        if (meta.isNotEmpty()) {
+
+        if (showYear && entry.year != null) {
             Text(
-                text = meta,
+                text = entry.year.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                color = colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 6.dp)
             )
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

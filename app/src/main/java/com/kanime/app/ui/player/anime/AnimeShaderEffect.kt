@@ -103,6 +103,8 @@ internal class AnimeShaderEffect(
     private val sharpenStrength: AnimeSharpenStrength,
     private val debandEnabled: Boolean = true,
     private val target4kEnabled: Boolean = false,
+    private val colorGradingEnabled: Boolean = false,
+    private val liveRenderState: AnimeLiveRenderState? = null,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
     private val statusTracker: AnimeShaderStatusTracker? = null,
@@ -117,6 +119,7 @@ internal class AnimeShaderEffect(
             sharpenStrength = sharpenStrength,
             debandEnabled = debandEnabled,
             target4kEnabled = target4kEnabled,
+            liveRenderState = liveRenderState,
             displayLongSide = displayLongSide,
             displayShortSide = displayShortSide,
             useHdr = useHdr,
@@ -124,7 +127,7 @@ internal class AnimeShaderEffect(
         )
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean =
-        !upscaleEnabled && !lineSharpenEnabled
+        !upscaleEnabled && !lineSharpenEnabled && !colorGradingEnabled
 
     companion object {
         fun planFor(
@@ -190,6 +193,7 @@ internal class AnimeShaderProgram(
     private val sharpenStrength: AnimeSharpenStrength,
     private val debandEnabled: Boolean,
     private val target4kEnabled: Boolean,
+    private val liveRenderState: AnimeLiveRenderState?,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
     private val useHdr: Boolean,
@@ -203,6 +207,17 @@ internal class AnimeShaderProgram(
         val sizeLocations: List<Int>,
         val ptLocations: List<Int>,
         val tapOffsetLocation: Int,
+    )
+
+    private class ColorCompositePass(
+        val program: Int,
+        val positionLocation: Int,
+        val enhancedSamplerLocation: Int,
+        val originalSamplerLocation: Int,
+        val colorParamsLocation: Int,
+        val warmthLocation: Int,
+        val splitRatioLocation: Int,
+        val texelWidthLocation: Int,
     )
 
     private class Target(val texId: Int, val fboId: Int, val size: MpvTextureSize)
@@ -224,6 +239,8 @@ internal class AnimeShaderProgram(
     private val pooledTargets = mutableListOf<Target>()
     private val passTargets = mutableListOf<Target?>()
     private var copyPass: CompiledPass? = null
+    private var colorCompositePass: ColorCompositePass? = null
+    private var compositeStagingTarget: Target? = null
     private var inputSize = MpvTextureSize(0, 0)
     private var disabled = false
 
@@ -275,6 +292,13 @@ internal class AnimeShaderProgram(
         if (copyPass == null) {
             copyPass = try {
                 compile(COPY_VERTEX_SHADER, RESAMPLE_FRAGMENT_SHADER, listOf(MAIN))
+            } catch (error: IllegalStateException) {
+                throw VideoFrameProcessingException(error)
+            }
+        }
+        if (colorCompositePass == null) {
+            colorCompositePass = try {
+                compileColorCompositePass()
             } catch (error: IllegalStateException) {
                 throw VideoFrameProcessingException(error)
             }
@@ -380,12 +404,23 @@ internal class AnimeShaderProgram(
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
             GLES20.glDisable(GLES20.GL_BLEND)
             val textures = mutableMapOf(MAIN to (inputTexId to inputSize))
-            var mainWrittenToOutput = false
+
+            val profile = liveRenderState?.colorProfile ?: AnimeColorProfile.NATURAL
+            val splitRatio = liveRenderState?.splitCompareRatio ?: -1f
+            val needsComposite = profile != AnimeColorProfile.NATURAL || splitRatio in 0f..1f
+            var finalPassDestTexId: Int? = null
+
             plan.passes.forEachIndexed { index, planned ->
                 val target = passTargets[index]
                 if (target == null) {
-                    GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], planned.size.width, planned.size.height)
-                    mainWrittenToOutput = true
+                    if (needsComposite) {
+                        val staging = ensureCompositeStagingTarget(planned.size)
+                        GlUtil.focusFramebufferUsingCurrentContext(staging.fboId, staging.size.width, staging.size.height)
+                        finalPassDestTexId = staging.texId
+                    } else {
+                        GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], planned.size.width, planned.size.height)
+                        finalPassDestTexId = -1
+                    }
                 } else {
                     GlUtil.focusFramebufferUsingCurrentContext(target.fboId, planned.size.width, planned.size.height)
                 }
@@ -394,7 +429,24 @@ internal class AnimeShaderProgram(
                     textures[planned.target] = target.texId to target.size
                 }
             }
-            if (!mainWrittenToOutput) {
+
+            if (needsComposite) {
+                val enhancedTexId = if (finalPassDestTexId != null && finalPassDestTexId!! > 0) {
+                    finalPassDestTexId!!
+                } else {
+                    textures.getValue(MAIN).first
+                }
+                val outSize = plan.outputSize
+                GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], outSize.width, outSize.height)
+                drawColorComposite(
+                    pass = checkNotNull(colorCompositePass),
+                    enhancedTexId = enhancedTexId,
+                    originalTexId = inputTexId,
+                    outputWidth = outSize.width,
+                    profile = profile,
+                    splitRatio = splitRatio,
+                )
+            } else if (finalPassDestTexId == null) {
                 val main = textures.getValue(MAIN)
                 val output = plan.outputSize
                 GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], output.width, output.height)
@@ -452,6 +504,8 @@ internal class AnimeShaderProgram(
             compiled.clear()
             copyPass?.let { GLES20.glDeleteProgram(it.program) }
             copyPass = null
+            colorCompositePass?.let { GLES20.glDeleteProgram(it.program) }
+            colorCompositePass = null
         } catch (error: GlUtil.GlException) {
             throw VideoFrameProcessingException(error)
         }
@@ -464,6 +518,96 @@ internal class AnimeShaderProgram(
         }
         pooledTargets.clear()
         passTargets.clear()
+        compositeStagingTarget?.let { target ->
+            GlUtil.deleteFbo(target.fboId)
+            GlUtil.deleteTexture(target.texId)
+        }
+        compositeStagingTarget = null
+    }
+
+    private fun ensureCompositeStagingTarget(size: MpvTextureSize): Target {
+        val existing = compositeStagingTarget
+        if (existing != null && existing.size == size) return existing
+        existing?.let {
+            GlUtil.deleteFbo(it.fboId)
+            GlUtil.deleteTexture(it.texId)
+        }
+        val texId = GlUtil.createTexture(size.width, size.height, false)
+        return Target(texId = texId, fboId = GlUtil.createFboForTexture(texId), size = size).also {
+            compositeStagingTarget = it
+        }
+    }
+
+    private fun drawColorComposite(
+        pass: ColorCompositePass,
+        enhancedTexId: Int,
+        originalTexId: Int,
+        outputWidth: Int,
+        profile: AnimeColorProfile,
+        splitRatio: Float,
+    ) {
+        GLES20.glUseProgram(pass.program)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, enhancedTexId)
+        GLES20.glUniform1i(pass.enhancedSamplerLocation, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, originalTexId)
+        GLES20.glUniform1i(pass.originalSamplerLocation, 1)
+        GLES20.glUniform4f(
+            pass.colorParamsLocation,
+            profile.saturation,
+            profile.contrast,
+            profile.brightness,
+            profile.shadowLift,
+        )
+        GLES20.glUniform1f(pass.warmthLocation, profile.warmth)
+        GLES20.glUniform1f(pass.splitRatioLocation, splitRatio)
+        GLES20.glUniform1f(pass.texelWidthLocation, if (outputWidth > 0) 1f / outputWidth.toFloat() else 0.001f)
+        quad.position(0)
+        GLES20.glEnableVertexAttribArray(pass.positionLocation)
+        GLES20.glVertexAttribPointer(pass.positionLocation, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(pass.positionLocation)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    private fun compileColorCompositePass(): ColorCompositePass {
+        val program = linkProgram(COPY_VERTEX_SHADER, COLOR_COMPOSITE_FRAGMENT_SHADER)
+        return ColorCompositePass(
+            program = program,
+            positionLocation = GLES20.glGetAttribLocation(program, "aPosition"),
+            enhancedSamplerLocation = GLES20.glGetUniformLocation(program, "uEnhancedTex"),
+            originalSamplerLocation = GLES20.glGetUniformLocation(program, "uOriginalTex"),
+            colorParamsLocation = GLES20.glGetUniformLocation(program, "uColorParams"),
+            warmthLocation = GLES20.glGetUniformLocation(program, "uWarmth"),
+            splitRatioLocation = GLES20.glGetUniformLocation(program, "uSplitRatio"),
+            texelWidthLocation = GLES20.glGetUniformLocation(program, "uTexelWidth"),
+        )
+    }
+
+    private fun linkProgram(vertexSource: String, fragmentSource: String): Int {
+        val vertex = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
+        val fragment = try {
+            compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+        } catch (error: Exception) {
+            GLES20.glDeleteShader(vertex)
+            throw error
+        }
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vertex)
+        GLES20.glAttachShader(program, fragment)
+        GLES20.glLinkProgram(program)
+        GLES20.glDeleteShader(vertex)
+        GLES20.glDeleteShader(fragment)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] != GLES20.GL_TRUE) {
+            val log = GLES20.glGetProgramInfoLog(program)
+            GLES20.glDeleteProgram(program)
+            throw IllegalStateException("Anime shader link failed: $log")
+        }
+        return program
     }
 
     private fun draw(
@@ -495,26 +639,7 @@ internal class AnimeShaderProgram(
     }
 
     private fun compile(vertexSource: String, fragmentSource: String, binds: List<String>): CompiledPass {
-        val vertex = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource)
-        val fragment = try {
-            compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-        } catch (error: Exception) {
-            GLES20.glDeleteShader(vertex)
-            throw error
-        }
-        val program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, vertex)
-        GLES20.glAttachShader(program, fragment)
-        GLES20.glLinkProgram(program)
-        GLES20.glDeleteShader(vertex)
-        GLES20.glDeleteShader(fragment)
-        val status = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
-        if (status[0] != GLES20.GL_TRUE) {
-            val log = GLES20.glGetProgramInfoLog(program)
-            GLES20.glDeleteProgram(program)
-            throw IllegalStateException("Anime shader link failed: $log")
-        }
+        val program = linkProgram(vertexSource, fragmentSource)
         return CompiledPass(
             program = program,
             positionLocation = GLES20.glGetAttribLocation(program, "aPosition"),
@@ -631,6 +756,40 @@ internal class AnimeShaderProgram(
             "    vec3 lo = min(c11, min(min(c10, c12), min(c01, c21)));\n" +
             "    vec3 hi = max(c11, max(max(c10, c12), max(c01, c21)));\n" +
             "    gl_FragColor = vec4(clamp(clamp(sum, lo, hi), 0.0, 1.0), 1.0);\n" +
+            "}\n"
+
+        const val COLOR_COMPOSITE_FRAGMENT_SHADER = "precision mediump float;\n" +
+            "varying vec2 vTexCoord;\n" +
+            "uniform sampler2D uEnhancedTex;\n" +
+            "uniform sampler2D uOriginalTex;\n" +
+            "uniform vec4 uColorParams;\n" +
+            "uniform float uWarmth;\n" +
+            "uniform float uSplitRatio;\n" +
+            "uniform float uTexelWidth;\n" +
+            "vec3 gradeColor(vec3 rgb) {\n" +
+            "    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "    float lift = (1.0 - luma) * (1.0 - luma);\n" +
+            "    rgb += vec3(uColorParams.w * lift);\n" +
+            "    rgb = (rgb - 0.5) * uColorParams.y + 0.5 + uColorParams.z;\n" +
+            "    float g = dot(rgb, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "    rgb = mix(vec3(g), rgb, uColorParams.x);\n" +
+            "    rgb.r *= 1.0 + uWarmth * 0.14;\n" +
+            "    rgb.b *= 1.0 - uWarmth * 0.22;\n" +
+            "    return clamp(rgb, 0.0, 1.0);\n" +
+            "}\n" +
+            "void main() {\n" +
+            "    if (uSplitRatio >= 0.0) {\n" +
+            "        if (abs(vTexCoord.x - uSplitRatio) < max(uTexelWidth * 1.5, 0.0018)) {\n" +
+            "            gl_FragColor = vec4(1.0, 1.0, 1.0, 0.95);\n" +
+            "            return;\n" +
+            "        }\n" +
+            "        if (vTexCoord.x < uSplitRatio) {\n" +
+            "            gl_FragColor = vec4(clamp(texture2D(uOriginalTex, vTexCoord).rgb, 0.0, 1.0), 1.0);\n" +
+            "            return;\n" +
+            "        }\n" +
+            "    }\n" +
+            "    vec3 enhanced = clamp(texture2D(uEnhancedTex, vTexCoord).rgb, 0.0, 1.0);\n" +
+            "    gl_FragColor = vec4(gradeColor(enhanced), 1.0);\n" +
             "}\n"
     }
 }

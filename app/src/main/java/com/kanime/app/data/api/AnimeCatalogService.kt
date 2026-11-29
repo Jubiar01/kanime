@@ -2,6 +2,7 @@ package com.kanime.app.data.api
 
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
+import com.kanime.app.data.model.AnimeFranchiseSections
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.data.model.Episode
 import com.kanime.app.data.model.MalCharacter
@@ -586,55 +587,96 @@ object AnimeCatalogService {
         }
 
     /**
+     * Franchise sections for [malId]: prequel/sequel chain for the Seasons row and related
+     * movies for the Movies row, built from a single AniList relations fetch.
+     */
+    suspend fun loadFranchiseSections(malId: Int): AnimeFranchiseSections = withContext(Dispatchers.IO) {
+        buildFranchiseSections(malId, AniListApi.getFranchiseWithMovies(malId))
+    }
+
+    internal fun buildFranchiseSections(
+        currentMalId: Int,
+        franchise: AniListApi.AniListFranchiseResult
+    ): AnimeFranchiseSections {
+        val chain = franchise.chain
+        val seasons = if (chain.size < 2) {
+            emptyList()
+        } else {
+            val movieTotal = chain.count { it.format == "MOVIE" }
+            val ovaTotal = chain.count { it.format == "OVA" }
+            val specialTotal = chain.count { it.format == "SPECIAL" }
+            var seasonNo = 0
+            var movieNo = 0
+            var ovaNo = 0
+            var specialNo = 0
+
+            val entries = chain.mapNotNull { e ->
+                val entryMalId = e.malId ?: return@mapNotNull null
+                val label = when (e.format) {
+                    "TV", "TV_SHORT", "ONA" -> {
+                        seasonNo++
+                        "Season $seasonNo"
+                    }
+                    "MOVIE" -> {
+                        movieNo++
+                        if (movieTotal > 1) "Movie $movieNo" else "Movie"
+                    }
+                    "OVA" -> {
+                        ovaNo++
+                        if (ovaTotal > 1) "OVA $ovaNo" else "OVA"
+                    }
+                    "SPECIAL" -> {
+                        specialNo++
+                        if (specialTotal > 1) "Special $specialNo" else "Special"
+                    }
+                    else -> e.title
+                }
+                AnimeSeasonEntry(
+                    malId = entryMalId,
+                    title = e.title,
+                    label = label,
+                    coverUrl = e.cover,
+                    episodes = e.episodes,
+                    year = e.year,
+                    format = e.format,
+                    isCurrent = entryMalId == currentMalId
+                )
+            }
+            if (entries.size < 2) emptyList() else entries
+        }
+
+        val distinctMovies = franchise.movies
+            .filter { (it.malId ?: 0) > 0 }
+            .distinctBy { it.malId }
+        val shouldShowMovies = distinctMovies.size >= 2 ||
+            (distinctMovies.size == 1 && distinctMovies.first().malId != currentMalId)
+        val movies = if (!shouldShowMovies) {
+            emptyList()
+        } else {
+            distinctMovies.mapNotNull { e ->
+                val entryMalId = e.malId ?: return@mapNotNull null
+                AnimeSeasonEntry(
+                    malId = entryMalId,
+                    title = e.title,
+                    label = e.title,
+                    coverUrl = e.cover,
+                    episodes = e.episodes,
+                    year = e.year,
+                    format = e.format ?: "MOVIE",
+                    isCurrent = entryMalId == currentMalId
+                )
+            }
+        }
+
+        return AnimeFranchiseSections(seasons = seasons, movies = movies)
+    }
+
+    /**
      * Seasons row data: the prequel/sequel chain of [malId] as labelled entries
      * ("Season 1", "Season 2", "Movie", "OVA" ...). Empty when the anime stands alone.
      */
-    suspend fun loadSeasons(malId: Int): List<AnimeSeasonEntry> = withContext(Dispatchers.IO) {
-        val chain = AniListApi.getFranchise(malId)
-        if (chain.size < 2) return@withContext emptyList()
-
-        val movieTotal = chain.count { it.format == "MOVIE" }
-        val ovaTotal = chain.count { it.format == "OVA" }
-        val specialTotal = chain.count { it.format == "SPECIAL" }
-        var seasonNo = 0
-        var movieNo = 0
-        var ovaNo = 0
-        var specialNo = 0
-
-        val entries = chain.mapNotNull { e ->
-            val entryMalId = e.malId ?: return@mapNotNull null
-            val label = when (e.format) {
-                "TV", "TV_SHORT", "ONA" -> {
-                    seasonNo++
-                    "Season $seasonNo"
-                }
-                "MOVIE" -> {
-                    movieNo++
-                    if (movieTotal > 1) "Movie $movieNo" else "Movie"
-                }
-                "OVA" -> {
-                    ovaNo++
-                    if (ovaTotal > 1) "OVA $ovaNo" else "OVA"
-                }
-                "SPECIAL" -> {
-                    specialNo++
-                    if (specialTotal > 1) "Special $specialNo" else "Special"
-                }
-                else -> e.title
-            }
-            AnimeSeasonEntry(
-                malId = entryMalId,
-                title = e.title,
-                label = label,
-                coverUrl = e.cover,
-                episodes = e.episodes,
-                year = e.year,
-                format = e.format,
-                isCurrent = entryMalId == malId
-            )
-        }
-        if (entries.size < 2) emptyList() else entries
-    }
+    suspend fun loadSeasons(malId: Int): List<AnimeSeasonEntry> =
+        loadFranchiseSections(malId).seasons
 
     // ── ID Resolution Helpers ────────────────────────────────────────────────
 

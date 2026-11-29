@@ -1,11 +1,10 @@
 package com.kanime.app.ui.player
 
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -26,18 +25,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -46,21 +44,9 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import kotlinx.coroutines.launch
-
-private object PlayerPalette {
-    val BgTop = Color(0xFF1E1311)
-    val BgBottom = Color(0xFF100B0A)
-    val GlassSurface = Color(0xFF281E1C).copy(alpha = 0.76f)
-    val GlassBorder = Color.White.copy(alpha = 0.14f)
-    val AccentPeach = Color(0xFFF3B58B)
-    val AccentWarmStart = Color(0xFF6B442B).copy(alpha = 0.85f)
-    val AccentWarmEnd = Color(0xFF2F1D15).copy(alpha = 0.90f)
-    val RatingBg = Color(0xFF3A271B).copy(alpha = 0.88f)
-    val TextPrimary = Color(0xFFF7F2EF)
-    val TextMuted = Color(0xFFA79992)
-    val DockBg = Color(0xFF1E1514).copy(alpha = 0.96f)
-}
 
 data class PlayerEpisodeUiItem(
     val id: String,
@@ -105,7 +91,6 @@ private data class PlayerResponsiveMetrics(
     val episodeThumbHeight: Dp,
     val episodePlayButtonSize: Dp,
     val titleFontSize: TextUnit,
-    val showNowPlayingDock: Boolean,
     val singleColumnVideoHeight: Dp
 )
 
@@ -159,8 +144,6 @@ private fun rememberResponsiveMetrics(maxWidth: Dp, maxHeight: Dp): PlayerRespon
             isExpandedTwoPane -> 23.sp
             else -> 21.sp
         },
-        // Hide bottom dock only in ultra-short split-screen where it would obscure the list
-        showNowPlayingDock = maxHeight >= 430.dp,
         singleColumnVideoHeight = boundedVideoHeight
     )
 }
@@ -192,23 +175,22 @@ fun KanimePortraitPlayerScreen(
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val reducedMotion = LocalReducedMotion.current
+    val colorScheme = MaterialTheme.colorScheme
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(PlayerPalette.BgTop, PlayerPalette.BgBottom)
-                )
-            )
+            .background(colorScheme.background)
     ) {
         val metrics = rememberResponsiveMetrics(maxWidth = maxWidth, maxHeight = maxHeight)
-        val listBottomPadding = if (metrics.showNowPlayingDock) 112.dp else 24.dp
+        val listBottomPadding = 24.dp
 
         @Composable
         fun VideoViewport(viewportModifier: Modifier) {
             Box(
-                modifier = viewportModifier.background(Color.Black)
+                modifier = viewportModifier.background(Color.Black),
+                contentAlignment = Alignment.Center
             ) {
                 videoSurface()
 
@@ -232,8 +214,8 @@ fun KanimePortraitPlayerScreen(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = state.showControls,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(160)),
+                    enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(200)),
+                    exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(160)),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     VideoControlsOverlay(
@@ -258,8 +240,8 @@ fun KanimePortraitPlayerScreen(
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
         ) {
-            // 1. Top Frosted Pill App Bar
-            PlayerTopGlassBar(
+            PlayerTopAppBar(
+                title = state.animeTitle.ifBlank { "Episode ${state.currentEpisode.number}" },
                 metrics = metrics,
                 onBack = onBack,
                 onCastClick = onCastClick,
@@ -267,12 +249,11 @@ fun KanimePortraitPlayerScreen(
                 onFullscreenClick = onFullscreenClick,
                 modifier = Modifier.padding(
                     horizontal = metrics.horizontalPadding,
-                    vertical = if (metrics.isShortHeight) 6.dp else 10.dp
+                    vertical = if (metrics.isShortHeight) 4.dp else 6.dp
                 )
             )
 
             if (metrics.isExpandedTwoPane) {
-                // 2A. Expanded Tablet / Unfolded Foldable Two-Pane Layout
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -280,12 +261,12 @@ fun KanimePortraitPlayerScreen(
                         .padding(horizontal = metrics.horizontalPadding),
                     horizontalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    // Left Pane: Video + Metadata + Quick Chips + Primary Actions
                     Column(
                         modifier = Modifier
                             .weight(0.58f)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
                             .padding(bottom = listBottomPadding),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -293,8 +274,7 @@ fun KanimePortraitPlayerScreen(
                             viewportModifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(18.dp))
-                                .border(1.dp, PlayerPalette.GlassBorder, RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
                         )
 
                         EpisodeHeaderSection(
@@ -309,7 +289,7 @@ fun KanimePortraitPlayerScreen(
                         QuickControlChipsRow(
                             qualityLabel = state.currentQualityLabel,
                             subtitleLabel = state.currentSubtitleLabel,
-                            speedLabel = "Speed ${trimSpeed(state.playbackSpeed)}x",
+                            speedLabel = "${trimSpeed(state.playbackSpeed)}x",
                             compactSpeedLabel = "${trimSpeed(state.playbackSpeed)}x",
                             metrics = metrics,
                             onQualityClick = onQualityClick,
@@ -331,7 +311,6 @@ fun KanimePortraitPlayerScreen(
                         )
                     }
 
-                    // Right Pane: Scrollable Episode List
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -346,7 +325,8 @@ fun KanimePortraitPlayerScreen(
 
                         items(
                             items = state.episodes,
-                            key = { it.id }
+                            key = { it.id },
+                            contentType = { "episode" }
                         ) { episode ->
                             EpisodeRowCard(
                                 episode = episode,
@@ -359,14 +339,12 @@ fun KanimePortraitPlayerScreen(
                     }
                 }
             } else {
-                // 2B. Phone & Medium-Width Single-Column Layout
                 VideoViewport(
                     viewportModifier = Modifier
                         .fillMaxWidth()
                         .height(metrics.singleColumnVideoHeight)
                 )
 
-                // Center scrollable column with comfortable max width on medium screens (600dp–719dp)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -401,7 +379,7 @@ fun KanimePortraitPlayerScreen(
                             QuickControlChipsRow(
                                 qualityLabel = state.currentQualityLabel,
                                 subtitleLabel = state.currentSubtitleLabel,
-                                speedLabel = "Speed ${trimSpeed(state.playbackSpeed)}x",
+                                speedLabel = "${trimSpeed(state.playbackSpeed)}x",
                                 compactSpeedLabel = "${trimSpeed(state.playbackSpeed)}x",
                                 metrics = metrics,
                                 onQualityClick = onQualityClick,
@@ -433,7 +411,8 @@ fun KanimePortraitPlayerScreen(
 
                         items(
                             items = state.episodes,
-                            key = { it.id }
+                            key = { it.id },
+                            contentType = { "episode" }
                         ) { episode ->
                             EpisodeRowCard(
                                 episode = episode,
@@ -446,22 +425,6 @@ fun KanimePortraitPlayerScreen(
                     }
                 }
             }
-        }
-
-        // 4. Sticky Bottom "Now Playing" Bar (centered & width-capped on large screens)
-        if (metrics.showNowPlayingDock) {
-            NowPlayingDock(
-                posterUrl = state.animePosterUrl,
-                episodeNumber = state.currentEpisode.number,
-                episodeTitle = state.currentEpisode.title,
-                hasNextEpisode = state.hasNextEpisode,
-                metrics = metrics,
-                onNextEpisodeClick = onNextEpisodeClick,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .widthIn(max = if (metrics.isExpandedTwoPane) 820.dp else 680.dp)
-                    .fillMaxWidth()
-            )
         }
     }
 }
@@ -478,23 +441,31 @@ private fun EpisodesSectionHeader(
     ) {
         Text(
             text = "Episodes",
-            color = PlayerPalette.TextPrimary,
+            color = MaterialTheme.colorScheme.onBackground,
             fontFamily = GeistFontFamily,
             fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = "$count ${if (count == 1) "Episode" else "Episodes"}",
-            color = PlayerPalette.AccentPeach,
-            fontFamily = GeistFontFamily,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = CircleShape
+        ) {
+            Text(
+                text = count.toString(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = GeistFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
     }
 }
 
 @Composable
-private fun PlayerTopGlassBar(
+private fun PlayerTopAppBar(
+    title: String,
     metrics: PlayerResponsiveMetrics,
     onBack: () -> Unit,
     onCastClick: () -> Unit,
@@ -502,86 +473,55 @@ private fun PlayerTopGlassBar(
     onFullscreenClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val iconSpacing = if (metrics.isCompactWidth) 6.dp else 8.dp
+    val iconSpacing = if (metrics.isCompactWidth) 2.dp else 4.dp
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(PlayerPalette.GlassSurface)
-            .border(1.dp, PlayerPalette.GlassBorder, CircleShape)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GlassIconCircle(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Back",
-            onClick = onBack,
-            size = metrics.topBarIconSize
-        )
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                tint = MaterialTheme.colorScheme.onBackground
+            )
+        }
 
-        Spacer(modifier = Modifier.width(if (metrics.isCompactWidth) 8.dp else 12.dp))
+        Spacer(modifier = Modifier.width(4.dp))
 
         Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = PlayerPalette.AccentPeach, fontWeight = FontWeight.Bold)) {
-                    append("K")
-                }
-                withStyle(SpanStyle(color = PlayerPalette.TextPrimary, fontWeight = FontWeight.SemiBold)) {
-                    append("Anime")
-                }
-            },
+            text = title,
+            color = MaterialTheme.colorScheme.onBackground,
             fontFamily = GeistFontFamily,
-            fontSize = if (metrics.isCompactWidth) 16.sp else 17.sp,
+            fontSize = if (metrics.isCompactWidth) 15.sp else 16.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(iconSpacing)) {
-            GlassIconCircle(
-                icon = Icons.Rounded.Cast,
-                contentDescription = "Cast",
-                onClick = onCastClick,
-                size = metrics.topBarIconSize
-            )
-            GlassIconCircle(
-                icon = Icons.Rounded.Settings,
-                contentDescription = "Settings",
-                onClick = onSettingsClick,
-                size = metrics.topBarIconSize
-            )
-            GlassIconCircle(
-                icon = Icons.Rounded.Fullscreen,
-                contentDescription = "Fullscreen",
-                onClick = onFullscreenClick,
-                size = metrics.topBarIconSize
-            )
+            IconButton(onClick = onCastClick) {
+                Icon(
+                    imageVector = Icons.Rounded.Cast,
+                    contentDescription = "Cast",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onSettingsClick) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onFullscreenClick) {
+                Icon(
+                    imageVector = Icons.Rounded.Fullscreen,
+                    contentDescription = "Fullscreen",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun GlassIconCircle(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    size: Dp = 40.dp
-) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = PlayerPalette.TextPrimary,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }
 
@@ -605,13 +545,7 @@ private fun VideoControlsOverlay(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.35f),
-                    0.45f to Color.Black.copy(alpha = 0.16f),
-                    1.0f to Color.Black.copy(alpha = 0.68f)
-                )
-            )
+            .background(Color.Black.copy(alpha = 0.42f))
     ) {
         val isCompactBox = maxHeight < 195.dp || maxWidth < 340.dp
         val playCircleSize = if (isCompactBox) 52.dp else 64.dp
@@ -636,21 +570,20 @@ private fun VideoControlsOverlay(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .size(playCircleSize)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    .clickable(onClick = onPlayPauseToggle),
-                contentAlignment = Alignment.Center
+            Surface(
+                onClick = onPlayPauseToggle,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(playCircleSize)
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(playIconSize)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(playIconSize)
+                    )
+                }
             }
 
             IconButton(onClick = onForward10) {
@@ -692,9 +625,9 @@ private fun VideoControlsOverlay(
                 },
                 modifier = Modifier.weight(1f),
                 colors = SliderDefaults.colors(
-                    thumbColor = PlayerPalette.AccentPeach,
-                    activeTrackColor = PlayerPalette.AccentPeach,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
                 )
             )
 
@@ -726,7 +659,7 @@ private fun EpisodeHeaderSection(
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
                 text = formatPortraitEpisodeHeading(episodeNumber, episodeTitle),
-                color = PlayerPalette.TextPrimary,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontFamily = GeistFontFamily,
                 fontSize = metrics.titleFontSize,
                 fontWeight = FontWeight.Bold,
@@ -736,7 +669,7 @@ private fun EpisodeHeaderSection(
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = animeTitle,
-                color = PlayerPalette.TextMuted,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontFamily = GeistFontFamily,
                 fontSize = if (metrics.isCompactWidth) 13.sp else 14.sp,
                 maxLines = 1,
@@ -748,8 +681,8 @@ private fun EpisodeHeaderSection(
             Surface(
                 onClick = onRatingBadgeClick,
                 shape = CircleShape,
-                color = PlayerPalette.RatingBg,
-                border = BorderStroke(1.dp, PlayerPalette.AccentPeach.copy(alpha = 0.35f))
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(
@@ -762,12 +695,10 @@ private fun EpisodeHeaderSection(
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = PlayerPalette.AccentPeach,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = rating,
-                        color = PlayerPalette.AccentPeach,
                         fontFamily = GeistFontFamily,
                         fontSize = if (metrics.isCompactWidth) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -848,40 +779,41 @@ private fun ControlDropdownChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier
-            .heightIn(min = 38.dp)
-            .clip(CircleShape)
-            .background(PlayerPalette.GlassSurface)
-            .border(1.dp, PlayerPalette.GlassBorder, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 38.dp),
+        shape = CircleShape,
+        color = colorScheme.surfaceContainerLow,
+        contentColor = colorScheme.onSurface
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = PlayerPalette.TextPrimary,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = PlayerPalette.TextPrimary,
-            fontFamily = GeistFontFamily,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.width(2.dp))
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = PlayerPalette.TextMuted,
-            modifier = Modifier.size(16.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                fontFamily = GeistFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -895,40 +827,34 @@ private fun PrimaryActionButtonsRow(
     val buttonSpacing = if (metrics.isCompactWidth) 8.dp else 12.dp
     val minHeight = if (metrics.isCompactWidth) 44.dp else 48.dp
     val labelSize = if (metrics.isCompactWidth) 13.sp else 14.sp
+    val colorScheme = MaterialTheme.colorScheme
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(buttonSpacing)
     ) {
-        // Highlighted Warm Amber Pill ("Episode List")
-        Box(
+        Surface(
+            onClick = onEpisodeListClick,
             modifier = Modifier
                 .weight(1f)
-                .heightIn(min = minHeight)
-                .clip(CircleShape)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(PlayerPalette.AccentWarmStart, PlayerPalette.AccentWarmEnd)
-                    )
-                )
-                .border(1.dp, PlayerPalette.AccentPeach.copy(alpha = 0.70f), CircleShape)
-                .clickable(onClick = onEpisodeListClick)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
+                .heightIn(min = minHeight),
+            shape = CircleShape,
+            color = colorScheme.primaryContainer,
+            contentColor = colorScheme.onPrimaryContainer
         ) {
             Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = null,
-                    tint = PlayerPalette.TextPrimary,
                     modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Episode List",
-                    color = PlayerPalette.TextPrimary,
+                    text = "Episodes",
                     fontFamily = GeistFontFamily,
                     fontSize = labelSize,
                     fontWeight = FontWeight.SemiBold,
@@ -938,32 +864,29 @@ private fun PrimaryActionButtonsRow(
             }
         }
 
-        // Frosted Dark Pill ("Next Episode")
-        val nextAlpha = if (hasNextEpisode) 1f else 0.45f
-        Box(
+        Surface(
+            onClick = onNextEpisodeClick,
+            enabled = hasNextEpisode,
             modifier = Modifier
                 .weight(1f)
-                .heightIn(min = minHeight)
-                .clip(CircleShape)
-                .background(PlayerPalette.GlassSurface)
-                .border(1.dp, PlayerPalette.GlassBorder, CircleShape)
-                .clickable(enabled = hasNextEpisode, onClick = onNextEpisodeClick)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
+                .heightIn(min = minHeight),
+            shape = CircleShape,
+            color = colorScheme.surfaceContainerHigh,
+            contentColor = if (hasNextEpisode) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.42f)
         ) {
             Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FastForward,
                     contentDescription = null,
-                    tint = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
                     modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Next Episode",
-                    color = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
+                    text = "Next",
                     fontFamily = GeistFontFamily,
                     fontSize = labelSize,
                     fontWeight = FontWeight.SemiBold,
@@ -983,428 +906,97 @@ private fun EpisodeRowCard(
     metrics: PlayerResponsiveMetrics,
     onClick: () -> Unit
 ) {
-    val cardShape = RoundedCornerShape(18.dp)
-    val cardBackground = if (isPlaying) {
-        Brush.horizontalGradient(
-            listOf(PlayerPalette.AccentWarmStart, PlayerPalette.AccentWarmEnd)
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(PlayerPalette.GlassSurface, PlayerPalette.GlassSurface)
-        )
-    }
-    val borderColor = if (isPlaying) {
-        PlayerPalette.AccentPeach.copy(alpha = 0.85f)
-    } else {
-        PlayerPalette.GlassBorder
-    }
+    val colorScheme = MaterialTheme.colorScheme
+    val cardShape = RoundedCornerShape(16.dp)
+    val thumbRequest = rememberBoundedImageRequest(
+        url = episode.thumbnailUrl,
+        widthDp = metrics.episodeThumbWidth,
+        heightDp = metrics.episodeThumbHeight
+    )
 
-    val metaLine = remember(episode.durationLabel, episode.airDateLabel) {
-        listOf(episode.durationLabel.trim(), episode.airDateLabel.trim())
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
-    }
+    val metaLine = episode.durationLabel.trim()
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(cardBackground)
-            .border(
-                width = if (isPlaying) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = cardShape
-            )
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(metrics.episodeThumbWidth, metrics.episodeThumbHeight)
-                .clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.4f)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (episode.hidden) {
-                RevealEpisodeButton(animeId, episode.number)
-            } else {
-                AsyncImage(
-                    model = episode.thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(if (metrics.isCompactWidth) 10.dp else 12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(if (episode.hidden) R.string.episode_number else R.string.episode_label, episode.number),
-                color = PlayerPalette.AccentPeach,
-                fontFamily = GeistFontFamily,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (!episode.hidden) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = episode.title.ifBlank { "Episode ${episode.number}" },
-                    color = PlayerPalette.TextPrimary,
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompactWidth) 13.sp else 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (metaLine.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = PlayerPalette.TextMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = metaLine,
-                        color = PlayerPalette.TextMuted,
-                        fontFamily = GeistFontFamily,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Box(
-            modifier = Modifier
-                .size(metrics.episodePlayButtonSize)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Play episode ${episode.number}",
-                tint = PlayerPalette.TextPrimary,
-                modifier = Modifier.size(if (metrics.isCompactWidth) 18.dp else 20.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun NowPlayingDock(
-    posterUrl: String,
-    episodeNumber: Int,
-    episodeTitle: String,
-    hasNextEpisode: Boolean,
-    metrics: PlayerResponsiveMetrics,
-    onNextEpisodeClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
     Surface(
-        modifier = modifier,
-        color = PlayerPalette.DockBg,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = cardShape,
+        color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(
-                    horizontal = if (metrics.isCompactWidth) 10.dp else 14.dp,
-                    vertical = 10.dp
-                ),
+                .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = posterUrl,
-                contentDescription = "Now playing poster",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(if (metrics.isCompactWidth) 46.dp else 56.dp)
-                    .height(if (metrics.isCompactWidth) 36.dp else 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
-
-            Spacer(modifier = Modifier.width(if (metrics.isCompactWidth) 8.dp else 12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Now Playing",
-                    color = PlayerPalette.AccentPeach,
-                    fontFamily = GeistFontFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                Text(
-                    text = formatPortraitEpisodeHeading(episodeNumber, episodeTitle),
-                    color = PlayerPalette.TextPrimary,
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompactWidth) 12.sp else 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
             Box(
                 modifier = Modifier
-                    .padding(horizontal = if (metrics.isCompactWidth) 6.dp else 10.dp)
-                    .width(1.dp)
-                    .height(28.dp)
-                    .background(Color.White.copy(alpha = 0.14f))
-            )
-
-            val nextAlpha = if (hasNextEpisode) 1f else 0.45f
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, PlayerPalette.GlassBorder, CircleShape)
-                    .clickable(enabled = hasNextEpisode, onClick = onNextEpisodeClick)
-                    .padding(
-                        horizontal = if (metrics.isCompactWidth) 10.dp else 14.dp,
-                        vertical = 8.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .size(metrics.episodeThumbWidth, metrics.episodeThumbHeight)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.FastForward,
-                    contentDescription = null,
-                    tint = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = if (metrics.isCompactWidth) "Next" else "Next Episode",
-                    color = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompactWidth) 12.sp else 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EpisodeRowCard(
-    episode: PlayerEpisodeUiItem,
-    isPlaying: Boolean,
-    onClick: () -> Unit
-) {
-    val cardShape = RoundedCornerShape(18.dp)
-    val cardBackground = if (isPlaying) {
-        Brush.horizontalGradient(
-            listOf(PlayerPalette.AccentWarmStart, PlayerPalette.AccentWarmEnd)
-        )
-    } else {
-        Brush.horizontalGradient(
-            listOf(PlayerPalette.GlassSurface, PlayerPalette.GlassSurface)
-        )
-    }
-    val borderColor = if (isPlaying) {
-        PlayerPalette.AccentPeach.copy(alpha = 0.85f)
-    } else {
-        PlayerPalette.GlassBorder
-    }
-
-    val metaLine = remember(episode.durationLabel, episode.airDateLabel) {
-        listOf(episode.durationLabel.trim(), episode.airDateLabel.trim())
-            .filter { it.isNotBlank() }
-            .joinToString(" • ")
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(cardBackground)
-            .border(
-                width = if (isPlaying) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = cardShape
-            )
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AsyncImage(
-            model = episode.thumbnailUrl,
-            contentDescription = "Episode ${episode.number}",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .width(126.dp)
-                .height(72.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black.copy(alpha = 0.4f))
-        )
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Ep ${episode.number}",
-                color = PlayerPalette.AccentPeach,
-                fontFamily = GeistFontFamily,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = episode.title.ifBlank { "Episode ${episode.number}" },
-                color = PlayerPalette.TextPrimary,
-                fontFamily = GeistFontFamily,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (metaLine.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
+                if (episode.hidden) {
+                    RevealEpisodeButton(animeId, episode.number)
+                } else {
+                    AsyncImage(
+                        model = thumbRequest,
                         contentDescription = null,
-                        tint = PlayerPalette.TextMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = metaLine,
-                        color = PlayerPalette.TextMuted,
-                        fontFamily = GeistFontFamily,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Play episode ${episode.number}",
-                tint = PlayerPalette.TextPrimary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun NowPlayingDock(
-    posterUrl: String,
-    episodeNumber: Int,
-    episodeTitle: String,
-    hasNextEpisode: Boolean,
-    onNextEpisodeClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        color = PlayerPalette.DockBg,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AsyncImage(
-                model = posterUrl,
-                contentDescription = "Now playing poster",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(56.dp)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
-
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(if (metrics.isCompactWidth) 10.dp else 12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Now Playing",
-                    color = PlayerPalette.AccentPeach,
+                    text = stringResource(if (episode.hidden) R.string.episode_number else R.string.episode_label, episode.number),
+                    color = if (isPlaying) colorScheme.onPrimaryContainer else colorScheme.primary,
                     fontFamily = GeistFontFamily,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = formatPortraitEpisodeHeading(episodeNumber, episodeTitle),
-                    color = PlayerPalette.TextPrimary,
-                    fontFamily = GeistFontFamily,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 10.dp)
-                    .width(1.dp)
-                    .height(28.dp)
-                    .background(Color.White.copy(alpha = 0.14f))
-            )
-
-            val nextAlpha = if (hasNextEpisode) 1f else 0.45f
-            Row(
-                modifier = Modifier
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, PlayerPalette.GlassBorder, CircleShape)
-                    .clickable(enabled = hasNextEpisode, onClick = onNextEpisodeClick)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FastForward,
-                    contentDescription = null,
-                    tint = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Next Episode",
-                    color = PlayerPalette.TextPrimary.copy(alpha = nextAlpha),
-                    fontFamily = GeistFontFamily,
-                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (!episode.hidden) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = episode.title.ifBlank { "Episode ${episode.number}" },
+                        color = if (isPlaying) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                        fontFamily = GeistFontFamily,
+                        fontSize = if (metrics.isCompactWidth) 13.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (metaLine.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = metaLine,
+                        color = if (isPlaying) colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else colorScheme.onSurfaceVariant,
+                        fontFamily = GeistFontFamily,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                modifier = Modifier.size(metrics.episodePlayButtonSize),
+                shape = CircleShape,
+                color = if (isPlaying) colorScheme.primary else colorScheme.surfaceContainerHigh,
+                contentColor = if (isPlaying) colorScheme.onPrimary else colorScheme.onSurface
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play episode ${episode.number}",
+                        modifier = Modifier.size(if (metrics.isCompactWidth) 18.dp else 20.dp)
+                    )
+                }
             }
         }
     }

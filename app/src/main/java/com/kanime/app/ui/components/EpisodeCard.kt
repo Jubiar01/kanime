@@ -2,12 +2,11 @@ package com.kanime.app.ui.components
 
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
@@ -39,12 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Devices 
+import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -52,16 +49,16 @@ import com.kanime.app.R
 import com.kanime.app.data.api.EpisodeProgress
 import com.kanime.app.data.model.Episode
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeGlass
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
-import java.util.Locale
 
 /**
- * Clean episode row card using M3 surfaceContainerLow with bounded-size Coil decoding,
- * lightweight play badge, and consistent locale-formatted release date.
+ * Minimalist Material 3 episode row card with bounded Coil decoding,
+ * runtime/progress badges, and spoiler-free masking support.
  */
 @Composable
 fun EpisodeCard(
@@ -72,35 +69,28 @@ fun EpisodeCard(
     animeId: String = ""
 ) {
     val hidden = LocalEpisodeSpoilers.current.hides(animeId, episode.episodeNumber)
-    val configuration = LocalConfiguration.current
-    val locale = remember(configuration) {
-        configuration.locales[0] ?: Locale.getDefault()
-    }
-    val glass = KanimeGlass.tokens
+    val reducedMotion = LocalReducedMotion.current
+    val windowSize = LocalWindowSizeClass.current
     val colorScheme = MaterialTheme.colorScheme
+    val isDark = isSystemInDarkTheme() || colorScheme.background.red < 0.3f
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.985f else 1f,
+        targetValue = if (!reducedMotion && isPressed) 0.985f else 1f,
         animationSpec = KanimeMotion.pressSpring(),
         label = "EpisodeCardScale"
     )
 
     val isWatched = progress?.isWatched == true
-    val inProgress = progress?.isInProgress == true
-    val minutesLeft = if (inProgress) ((progress?.remainingMs ?: 0L) / 60_000L).toInt().coerceAtLeast(1) else 0
-    val minutesLeftText = if (inProgress) stringResource(R.string.episode_minutes_left, minutesLeft) else null
-
-    val metaText = remember(episode.duration, episode.aired, locale, minutesLeftText) {
-        buildList {
-            if (minutesLeftText != null) add(minutesLeftText)
-            else if (episode.duration.isNotBlank()) add(episode.duration)
-            AnimeDateFormatter.formatEpisodeDate(episode.aired, locale)?.let { add(it) }
-        }.joinToString(" · ")
+    val inProgress = progress != null && progress.isInProgress
+    val minutesLeft = if (progress != null && inProgress) {
+        (progress.remainingMs / 60_000L).toInt().coerceAtLeast(1)
+    } else {
+        0
     }
 
-    // "24m" -> "24:00" so it reads as a runtime badge; anything else is shown as-is
+    // "24m" -> "24:00"
     val durationBadge = remember(episode.duration) {
         val raw = episode.duration.trim()
         val mins = Regex("^(\\d+)\\s*m(in)?$", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
@@ -111,16 +101,13 @@ fun EpisodeCard(
         }
     }
 
-    val playBadgeBg = if (glass.isDark) {
-        colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
+    val playBadgeBg = if (isDark) {
+        colorScheme.surfaceContainerLowest.copy(alpha = 0.84f)
     } else {
-        colorScheme.inverseSurface.copy(alpha = 0.80f)
+        colorScheme.inverseSurface.copy(alpha = 0.82f)
     }
-    val playBadgeFg = if (glass.isDark) {
-        colorScheme.onSurface
-    } else {
-        colorScheme.inverseOnSurface
-    }
+    val playBadgeFg = if (isDark) colorScheme.onSurface else colorScheme.inverseOnSurface
+    val thumbWidth = if (windowSize.isCompactWidth) 108.dp else 124.dp
 
     Surface(
         modifier = modifier
@@ -137,8 +124,7 @@ fun EpisodeCard(
                 onClick = onClick
             ),
         shape = MaterialTheme.shapes.medium,
-        color = colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.55f))
+        color = colorScheme.surfaceContainerLow
     ) {
         Row(
             modifier = Modifier
@@ -148,7 +134,7 @@ fun EpisodeCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(132.dp)
+                    .width(thumbWidth)
                     .aspectRatio(16f / 9f)
                     .clip(MaterialTheme.shapes.small)
                     .background(colorScheme.surfaceContainerHighest)
@@ -157,13 +143,13 @@ fun EpisodeCard(
                     RevealEpisodeButton(animeId, episode.episodeNumber, Modifier.align(Alignment.Center))
                 } else {
                     AsyncImage(
-                        model = rememberBoundedImageRequest(episode.thumbnail, widthDp = 120.dp, heightDp = 68.dp),
+                        model = rememberBoundedImageRequest(episode.thumbnail, widthDp = thumbWidth, heightDp = 70.dp),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
                 }
-                // Watched episodes are dimmed and get a check badge
+
                 if (isWatched) {
                     Box(
                         modifier = Modifier
@@ -173,20 +159,20 @@ fun EpisodeCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
-                            .background(colorScheme.primaryContainer.copy(alpha = 0.92f)),
+                            .background(colorScheme.primaryContainer.copy(alpha = 0.94f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = stringResource(R.string.episode_watched),
                             tint = colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                // Runtime badge (bottom-end)
+
                 if (durationBadge != null && !hidden) {
                     Box(
                         modifier = Modifier
@@ -204,8 +190,8 @@ fun EpisodeCard(
                         )
                     }
                 }
-                // Thin progress bar along the bottom edge of the thumbnail
-                if (inProgress && progress != null) {
+
+                if (progress != null && progress.isInProgress) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -227,7 +213,7 @@ fun EpisodeCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -239,6 +225,13 @@ fun EpisodeCard(
                         color = colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (inProgress) {
+                        Text(
+                            text = stringResource(R.string.episode_minutes_left, minutesLeft),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (!hidden && episode.isFiller) {
                         Surface(
                             color = colorScheme.tertiaryContainer,
@@ -248,7 +241,7 @@ fun EpisodeCard(
                                 text = stringResource(R.string.badge_filler),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onTertiaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -261,7 +254,7 @@ fun EpisodeCard(
                                 text = stringResource(R.string.badge_recap),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -281,28 +274,7 @@ fun EpisodeCard(
                             text = episode.summary,
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (metaText.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CalendarMonth,
-                            contentDescription = null,
-                            tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = metaText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -311,21 +283,19 @@ fun EpisodeCard(
 
             Spacer(modifier = Modifier.width(KanimeSpacing.sm))
 
-            // Trailing circular play button
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
-                    .border(BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)), CircleShape),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(38.dp),
+                shape = CircleShape,
+                color = colorScheme.surfaceContainerHigh
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = stringResource(R.string.action_play),
-                    tint = colorScheme.onSurface,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.action_play),
+                        tint = colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

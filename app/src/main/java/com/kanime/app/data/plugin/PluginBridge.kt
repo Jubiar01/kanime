@@ -5,9 +5,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 data class PluginEpisode(
     val num: Double,
@@ -66,6 +71,8 @@ object PluginBridge {
         }
     }
 
+    private val warmedAuthorities = ConcurrentHashMap.newKeySet<String>()
+
     private fun callProvider(context: Context, authority: String, method: String, arg: String? = null): Bundle? {
         if (authority.isBlank()) return null
         return try {
@@ -77,9 +84,33 @@ object PluginBridge {
         }
     }
 
+    private suspend fun ensureProviderWarmed(context: Context, authority: String) {
+        if (authority.isBlank() || !warmedAuthorities.add(authority)) return
+        val bundle = callProvider(context, authority, "ping")
+        if (bundle != null) {
+            // Brief settle for newly launched external plugin process initialization
+            delay(200L)
+        } else {
+            warmedAuthorities.remove(authority)
+        }
+    }
+
+    suspend fun warmUpAuthorities(context: Context, authorities: List<String>) = withContext(Dispatchers.IO) {
+        val unique = authorities.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty()) return@withContext
+        coroutineScope {
+            unique.map { authority ->
+                async { ensureProviderWarmed(context, authority) }
+            }.awaitAll()
+        }
+        Unit
+    }
+
     suspend fun ping(context: Context, authority: String = KANIKOTO_AUTHORITY): Boolean = withContext(Dispatchers.IO) {
         val bundle = callProvider(context, authority, "ping")
-        bundle?.getBoolean("active", false) ?: false
+        val ok = bundle?.getBoolean("active", false) ?: false
+        if (bundle != null) warmedAuthorities.add(authority)
+        ok
     }
 
     suspend fun testConnection(context: Context, authority: String = KANIKOTO_AUTHORITY): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -94,12 +125,31 @@ object PluginBridge {
     }
 
     suspend fun findSlug(context: Context, title: String, authority: String = KANIKOTO_AUTHORITY): String? = withContext(Dispatchers.IO) {
-        val bundle = callProvider(context, authority, "findSlug", title)
-        bundle?.getString("slug")
+        ensureProviderWarmed(context, authority)
+        val firstBundle = callProvider(context, authority, "findSlug", title)
+        val firstSlug = firstBundle?.getString("slug")?.takeIf { it.isNotBlank() }
+        if (firstSlug != null) return@withContext firstSlug
+
+        // If external plugin ContentProvider died/restarted or binder returned null, wake & retry once
+        if (firstBundle == null) {
+            warmedAuthorities.remove(authority)
+            ensureProviderWarmed(context, authority)
+            callProvider(context, authority, "findSlug", title)?.getString("slug")?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
     }
 
     suspend fun getEpisodes(context: Context, slug: String, authority: String = KANIKOTO_AUTHORITY): List<PluginEpisode> = withContext(Dispatchers.IO) {
-        val bundle = callProvider(context, authority, "getEpisodes", slug)
+        ensureProviderWarmed(context, authority)
+        val firstBundle = callProvider(context, authority, "getEpisodes", slug)
+        val bundle = if (firstBundle == null) {
+            warmedAuthorities.remove(authority)
+            ensureProviderWarmed(context, authority)
+            callProvider(context, authority, "getEpisodes", slug)
+        } else {
+            firstBundle
+        }
         val jsonStr = bundle?.getString("result") ?: return@withContext emptyList()
         val list = mutableListOf<PluginEpisode>()
         try {
@@ -118,6 +168,41 @@ object PluginBridge {
             Log.e(TAG, "parse episodes error", e)
         }
         list
+    }
+
+    /**
+     * Resolves non-empty episodes across candidate titles without stopping prematurely on
+     * empty-episode slugs, progressively warming & retrying if an external plugin is still initializing.
+     */
+    internal suspend fun resolvePluginEpisodesWithRetry(
+        titleCandidates: List<String>,
+        findSlug: suspend (String) -> String?,
+        getEpisodes: suspend (String) -> List<PluginEpisode>,
+        warmUp: suspend () -> Unit = {},
+        retryDelaysMs: List<Long> = listOf(450L, 900L)
+    ): List<PluginEpisode> {
+        suspend fun scanCandidates(): List<PluginEpisode> {
+            val seenSlugs = HashSet<String>(titleCandidates.size)
+            for (candidate in titleCandidates) {
+                if (candidate.isBlank()) continue
+                val slug = findSlug(candidate)?.takeIf { it.isNotBlank() } ?: continue
+                if (!seenSlugs.add(slug)) continue
+                val eps = getEpisodes(slug)
+                if (eps.isNotEmpty()) return eps
+            }
+            return emptyList()
+        }
+
+        val initial = scanCandidates()
+        if (initial.isNotEmpty() || titleCandidates.isEmpty()) return initial
+
+        for (waitMs in retryDelaysMs) {
+            warmUp()
+            if (waitMs > 0L) delay(waitMs)
+            val retried = scanCandidates()
+            if (retried.isNotEmpty()) return retried
+        }
+        return emptyList()
     }
 
     suspend fun getServers(context: Context, episodeId: String, authority: String = KANIKOTO_AUTHORITY): List<PluginServer> = withContext(Dispatchers.IO) {

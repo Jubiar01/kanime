@@ -1,8 +1,8 @@
 package com.kanime.app.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -45,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,9 +61,9 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.AniListApi
 import com.kanime.app.data.api.WatchHistoryStore
-import com.kanime.app.ui.components.GlassButton
-import com.kanime.app.ui.components.GlassButtonStyle
-import com.kanime.app.ui.components.GlassChip
+import com.kanime.app.ui.components.KanimeButton
+import com.kanime.app.ui.components.KanimeButtonStyle
+import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.ShimmerBox
 import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -88,14 +93,15 @@ private fun buildScheduleDays(windowStartMs: Long): List<ScheduleDay> {
 private fun AniListApi.AniListAiringEntry.airingAtMs(): Long = airingAtSec * 1000L
 
 /**
- * Release calendar: what airs each day this week (in the viewer's local time), with the viewer's saved
- * anime highlighted, an "only my list" filter, and a switch for new-episode alerts.
+ * Release calendar: what airs each day this week (in local time), with saved anime highlighted.
  */
 @Composable
 fun ScheduleScreen(
     animeViewModel: AnimeViewModel,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance,
+    bottomContentPadding: Dp = 16.dp,
+    showHeaderTitle: Boolean = true,
+    isTabActive: Boolean = true,
     scheduleViewModel: ScheduleViewModel = viewModel()
 ) {
     val state by scheduleViewModel.state.collectAsStateWithLifecycle()
@@ -103,14 +109,12 @@ fun ScheduleScreen(
     val watchlistMalIds = remember(watchlist) { watchlist.mapNotNull { it.malId }.toSet() }
     val (alertsEnabled, setAlertsEnabled) = rememberEpisodeAlertsToggle()
 
-    LaunchedEffect(Unit) { scheduleViewModel.refreshIfStale() }
+    LaunchedEffect(isTabActive) {
+        if (isTabActive) scheduleViewModel.refreshIfStale()
+    }
 
     val windowSize = LocalWindowSizeClass.current
-    val horizontalPad = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> KanimeSpacing.lg
-        KanimeWindowWidthSizeClass.Medium -> KanimeSpacing.xl
-        KanimeWindowWidthSizeClass.Expanded -> KanimeSpacing.xxl
-    }
+    val horizontalPad = windowSize.horizontalPadding
 
     var onlyMyList by rememberSaveable { mutableStateOf(false) }
     var selectedDay by rememberSaveable { mutableIntStateOf(0) }
@@ -121,175 +125,215 @@ fun ScheduleScreen(
     val weekdayFormat = remember(locale) { SimpleDateFormat("EEE", locale) }
     val dayNumberFormat = remember(locale) { SimpleDateFormat("d", locale) }
 
-    val nowMs by produceState(initialValue = System.currentTimeMillis()) {
+    val nowMs by produceState(initialValue = System.currentTimeMillis(), key1 = isTabActive) {
+        value = System.currentTimeMillis()
+        if (!isTabActive) return@produceState
         while (true) {
             delay(60_000L)
             value = System.currentTimeMillis()
         }
     }
 
-    val dayEntries = remember(state.entries, days, selectedDay, onlyMyList, watchlistMalIds) {
-        val day = days.getOrNull(selectedDay)
-        if (day == null) {
-            emptyList()
+    val dayMs = 86_400_000L
+    val entriesByDay = remember(state.entries, state.windowStartMs) {
+        val start = state.windowStartMs
+        if (start <= 0L || state.entries.isEmpty()) {
+            emptyMap()
         } else {
-            state.entries.filter { e ->
-                val ms = e.airingAtMs()
-                ms >= day.startMs && ms < day.endMs && (!onlyMyList || e.malId in watchlistMalIds)
-            }
+            state.entries.groupBy { ((it.airingAtMs() - start) / dayMs).toInt() }
         }
     }
-    val daysWithSaved = remember(state.entries, days, watchlistMalIds) {
-        days.indices.filter { i ->
-            val day = days[i]
-            state.entries.any { e ->
-                val ms = e.airingAtMs()
-                ms >= day.startMs && ms < day.endMs && e.malId in watchlistMalIds
-            }
-        }.toSet()
+
+    val dayEntries = remember(entriesByDay, selectedDay, onlyMyList, watchlistMalIds) {
+        val raw = entriesByDay[selectedDay].orEmpty()
+        if (onlyMyList) raw.filter { it.malId in watchlistMalIds } else raw
+    }
+    val daysWithSaved = remember(entriesByDay, watchlistMalIds) {
+        if (watchlistMalIds.isEmpty()) {
+            emptySet()
+        } else {
+            entriesByDay.entries
+                .filter { (_, list) -> list.any { it.malId in watchlistMalIds } }
+                .map { it.key }
+                .toSet()
+        }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = topContentPadding)
+    val alertsLabel = stringResource(if (alertsEnabled) R.string.schedule_alerts_on else R.string.schedule_alerts_off)
+    val alertsIcon = if (alertsEnabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .widthIn(max = KanimeSpacing.maxContentWidth)
+                .padding(top = topContentPadding)
         ) {
-            Text(
-                text = stringResource(R.string.schedule_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            GlassChip(
-                label = stringResource(if (alertsEnabled) R.string.schedule_alerts_on else R.string.schedule_alerts_off),
-                selected = alertsEnabled,
-                onClick = { setAlertsEnabled(!alertsEnabled) },
-                leadingIcon = if (alertsEnabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone
-            )
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        // Day strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-        ) {
-            itemsIndexed(days, key = { _, day -> day.startMs }) { index, day ->
-                val label = if (index == 0) {
-                    stringResource(R.string.schedule_today)
-                } else {
-                    weekdayFormat.format(Date(day.startMs))
-                }
-                ScheduleDayChip(
-                    label = label,
-                    dayNumber = dayNumberFormat.format(Date(day.startMs)),
-                    selected = index == selectedDay,
-                    hasSavedAnime = index in daysWithSaved,
-                    onClick = { selectedDay = index }
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-        ) {
-            GlassChip(
-                label = stringResource(R.string.schedule_filter_all),
-                selected = !onlyMyList,
-                onClick = { onlyMyList = false }
-            )
-            GlassChip(
-                label = stringResource(R.string.schedule_filter_my_list),
-                selected = onlyMyList,
-                onClick = { onlyMyList = true }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        when {
-            state.isLoading && state.entries.isEmpty() -> {
-                Column(
+            if (showHeaderTitle) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = horizontalPad),
-                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    repeat(4) {
-                        ShimmerBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(104.dp)
+                    Text(
+                        text = stringResource(R.string.schedule_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    KanimeFilterChip(
+                        label = alertsLabel,
+                        selected = alertsEnabled,
+                        onClick = { setAlertsEnabled(!alertsEnabled) },
+                        leadingIcon = alertsIcon
+                    )
+                }
+                Spacer(modifier = Modifier.height(KanimeSpacing.md))
+            }
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = horizontalPad),
+                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+            ) {
+                itemsIndexed(days, key = { _, day -> day.startMs }) { index, day ->
+                    val label = if (index == 0) {
+                        stringResource(R.string.schedule_today)
+                    } else {
+                        weekdayFormat.format(Date(day.startMs))
+                    }
+                    ScheduleDayChip(
+                        label = label,
+                        dayNumber = dayNumberFormat.format(Date(day.startMs)),
+                        selected = index == selectedDay,
+                        hasSavedAnime = index in daysWithSaved,
+                        onClick = { selectedDay = index }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(KanimeSpacing.md))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalPad),
+                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                KanimeFilterChip(
+                    label = stringResource(R.string.schedule_filter_all),
+                    selected = !onlyMyList,
+                    onClick = { onlyMyList = false }
+                )
+                KanimeFilterChip(
+                    label = stringResource(R.string.schedule_filter_my_list),
+                    selected = onlyMyList,
+                    onClick = { onlyMyList = true }
+                )
+                if (!showHeaderTitle) {
+                    KanimeFilterChip(
+                        label = alertsLabel,
+                        selected = alertsEnabled,
+                        onClick = { setAlertsEnabled(!alertsEnabled) },
+                        leadingIcon = alertsIcon
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(KanimeSpacing.md))
+
+            val columns = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact) {
+                GridCells.Fixed(1)
+            } else {
+                GridCells.Adaptive(minSize = 310.dp)
+            }
+
+            when {
+                state.isLoading && state.entries.isEmpty() -> {
+                    LazyVerticalGrid(
+                        columns = columns,
+                        contentPadding = PaddingValues(
+                            start = horizontalPad,
+                            end = horizontalPad,
+                            bottom = bottomContentPadding
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(6, contentType = { "skeleton" }) {
+                            ShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp)
+                            )
+                        }
+                    }
+                }
+
+                state.hasError && state.entries.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad, vertical = KanimeSpacing.xl),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.schedule_error),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        KanimeButton(
+                            text = stringResource(R.string.schedule_retry),
+                            icon = Icons.Default.Refresh,
+                            style = KanimeButtonStyle.Tonal,
+                            onClick = { scheduleViewModel.load() }
                         )
                     }
                 }
-            }
 
-            state.hasError && state.entries.isEmpty() -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPad, vertical = KanimeSpacing.xl),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                ) {
+                dayEntries.isEmpty() -> {
                     Text(
-                        text = stringResource(R.string.schedule_error),
+                        text = stringResource(if (onlyMyList) R.string.schedule_empty_my_list else R.string.schedule_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    GlassButton(
-                        text = stringResource(R.string.schedule_retry),
-                        icon = Icons.Default.Refresh,
-                        style = GlassButtonStyle.Tonal,
-                        onClick = { scheduleViewModel.load() }
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad, vertical = KanimeSpacing.xl)
                     )
                 }
-            }
 
-            dayEntries.isEmpty() -> {
-                Text(
-                    text = stringResource(if (onlyMyList) R.string.schedule_empty_my_list else R.string.schedule_empty),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPad, vertical = KanimeSpacing.xl)
-                )
-            }
-
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = horizontalPad,
-                        end = horizontalPad,
-                        bottom = bottomContentPadding
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                ) {
-                    items(dayEntries, key = { "${it.anilistId}_${it.episode}" }, contentType = { "schedule_item" }) { entry ->
-                        ScheduleItemCard(
-                            entry = entry,
-                            inWatchlist = entry.malId in watchlistMalIds,
-                            nowMs = nowMs,
-                            timeFormat = timeFormat,
-                            onClick = { animeViewModel.openAnimeByMalId(entry.malId, entry.title, entry.cover) }
-                        )
+                else -> {
+                    LazyVerticalGrid(
+                        columns = columns,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = horizontalPad,
+                            end = horizontalPad,
+                            bottom = bottomContentPadding
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                    ) {
+                        items(dayEntries, key = { "${it.anilistId}_${it.episode}" }, contentType = { "schedule_item" }) { entry ->
+                            ScheduleItemCard(
+                                entry = entry,
+                                inWatchlist = entry.malId in watchlistMalIds,
+                                nowMs = nowMs,
+                                timeFormat = timeFormat,
+                                onClick = { animeViewModel.openAnimeByMalId(entry.malId, entry.title, entry.cover) }
+                            )
+                        }
                     }
                 }
             }
@@ -310,10 +354,6 @@ private fun ScheduleDayChip(
     Surface(
         shape = shape,
         color = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            1.dp,
-            if (selected) colorScheme.primary.copy(alpha = 0.6f) else colorScheme.outlineVariant.copy(alpha = 0.55f)
-        ),
         modifier = Modifier
             .clip(shape)
             .clickable(role = Role.Tab, onClick = onClick)
@@ -377,10 +417,6 @@ private fun ScheduleItemCard(
     Surface(
         shape = shape,
         color = colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            1.dp,
-            if (inWatchlist) colorScheme.primary.copy(alpha = 0.55f) else colorScheme.outlineVariant.copy(alpha = 0.55f)
-        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
@@ -421,30 +457,28 @@ private fun ScheduleItemCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "$episodeText · $timeText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (hasAired) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)
+                ) {
+                    Text(
+                        text = "$episodeText · $timeText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasAired) {
                         Icon(
                             imageVector = Icons.Default.Check,
-                            contentDescription = null,
-                            tint = colorScheme.onSurfaceVariant,
+                            contentDescription = stringResource(R.string.schedule_aired),
+                            tint = colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.schedule_aired),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colorScheme.onSurfaceVariant
-                        )
                     }
-                } else if (minutesUntil in 1 until 24 * 60) {
+                }
+
+                if (!hasAired && minutesUntil in 1 until 24 * 60) {
                     val countdown = if (minutesUntil >= 60) {
                         stringResource(R.string.schedule_in_hours_minutes, minutesUntil / 60, minutesUntil % 60)
                     } else {

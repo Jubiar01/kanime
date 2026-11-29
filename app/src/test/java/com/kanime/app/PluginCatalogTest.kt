@@ -1,7 +1,10 @@
 package com.kanime.app
 
 import com.kanime.app.data.plugin.AnimeSourcePlugin
+import com.kanime.app.data.plugin.PluginBridge
+import com.kanime.app.data.plugin.PluginEpisode
 import com.kanime.app.data.plugin.PluginManager
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -232,5 +235,70 @@ class PluginCatalogTest {
         assertTrue(sub.isSubtitlePlugin)
         assertFalse(sub.isVideoPlugin)
         assertEquals("com.kanime.plugin.kopensubtitle.provider", sub.providerAuthority)
+    }
+
+    @Test
+    fun updatePopupGating_triggersForCatalogOrPluginUpdatesAndReopensOnNewerPluginVersion() {
+        val basePlugin = samplePlugin(version = "1.0.1", versionCode = 2).copy(hasUpdate = true)
+        val catalogAndPluginInfo = com.kanime.app.data.plugin.CatalogUpdateInfo(
+            catalogUpdateAvailable = true,
+            currentVersion = 1,
+            newVersion = 2,
+            updatedPlugins = listOf(basePlugin)
+        )
+        assertTrue(PluginManager.shouldTriggerUpdatePopup(catalogAndPluginInfo, dismissedCatalogVersion = 0, dismissedPluginSignature = ""))
+
+        // Dismissing current version + plugin signature suppresses duplicate popup
+        val sig1 = PluginManager.buildPluginUpdateSignature(catalogAndPluginInfo.updatedPlugins)
+        assertFalse(PluginManager.shouldTriggerUpdatePopup(catalogAndPluginInfo, dismissedCatalogVersion = 2, dismissedPluginSignature = sig1))
+
+        // Plugin-only update (without catalog bump) triggers popup even when catalog version was dismissed
+        val pluginOnlyNewer = catalogAndPluginInfo.copy(
+            catalogUpdateAvailable = false,
+            currentVersion = 2,
+            newVersion = 2,
+            updatedPlugins = listOf(basePlugin.copy(version = "1.0.2", versionCode = 3))
+        )
+        assertTrue(PluginManager.shouldTriggerUpdatePopup(pluginOnlyNewer, dismissedCatalogVersion = 2, dismissedPluginSignature = sig1))
+
+        // No updates means never pop up
+        val upToDate = catalogAndPluginInfo.copy(
+            catalogUpdateAvailable = false,
+            updatedPlugins = emptyList()
+        )
+        assertFalse(PluginManager.shouldTriggerUpdatePopup(upToDate, dismissedCatalogVersion = 0, dismissedPluginSignature = ""))
+    }
+
+    @Test
+    fun resolvePluginEpisodesWithRetry_recoversFromColdStartFailureAndSkipsEmptySlugs() = runBlocking {
+        var slugAttempts = 0
+        var warmedUp = 0
+        val ep = PluginEpisode(num = 1.0, id = "ep1", title = "Last Chance")
+
+        // 1) Simulate cold switched plugin needing two warmup retries before returning episodes
+        val recovered = PluginBridge.resolvePluginEpisodesWithRetry(
+            titleCandidates = listOf("Cyberpunk: Edgerunners 2"),
+            findSlug = {
+                slugAttempts++
+                if (slugAttempts <= 2) null else "cyberpunk-edgerunners-2"
+            },
+            getEpisodes = { listOf(ep) },
+            warmUp = { warmedUp++ },
+            retryDelaysMs = listOf(0L, 0L)
+        )
+        assertEquals(listOf(ep), recovered)
+        assertEquals(2, warmedUp)
+        assertEquals(3, slugAttempts)
+
+        // 2) Simulate first candidate returning an empty slug, falling back to second candidate cleanly
+        val fallback = PluginBridge.resolvePluginEpisodesWithRetry(
+            titleCandidates = listOf("Primary Alias", "Cyberpunk: Edgerunners 2"),
+            findSlug = { candidate ->
+                if (candidate == "Primary Alias") "empty-slug" else "cyberpunk-edgerunners-2"
+            },
+            getEpisodes = { slug -> if (slug == "empty-slug") emptyList() else listOf(ep) },
+            retryDelaysMs = listOf(0L)
+        )
+        assertEquals(listOf(ep), fallback)
     }
 }
