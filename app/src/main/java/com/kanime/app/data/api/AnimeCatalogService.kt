@@ -188,6 +188,23 @@ object AnimeCatalogService {
         val finalPosterSource = art.posterSource ?: if (details?.image != null) "mal" else anime.posterSource
         val finalBannerSource = art.coverSource ?: anime.bannerSource
 
+        val nowSec = System.currentTimeMillis() / 1000L
+        val (nextEp, nextAtSec) = if (isOngoingOrUpcomingStatus(status)) {
+            val existingValid = anime.nextAiringEpisode != null &&
+                anime.nextAiringAtSec != null &&
+                anime.nextAiringAtSec > nowSec
+            if (existingValid) {
+                anime.nextAiringEpisode to anime.nextAiringAtSec
+            } else {
+                val fresh = runCatching {
+                    AniListApi.getNextAiringEpisode(anilistId = anilistId, malId = resolvedMalId)
+                }.getOrNull()
+                fresh?.episode to fresh?.airingAtSec
+            }
+        } else {
+            null to null
+        }
+
         anime.copy(
             title = title,
             japaneseTitle = japaneseTitle,
@@ -219,9 +236,25 @@ object AnimeCatalogService {
             streamingPlatforms = details?.streamingPlatforms?.takeIf { it.isNotEmpty() } ?: anime.streamingPlatforms,
             posterSource = finalPosterSource,
             bannerSource = finalBannerSource,
-            isDetailsLoaded = true
+            isDetailsLoaded = true,
+            nextAiringEpisode = nextEp,
+            nextAiringAtSec = nextAtSec
         )
     }
+
+    suspend fun refreshNextAiring(anime: Anime, forceRefresh: Boolean = false): Pair<Int, Long>? = withContext(Dispatchers.IO) {
+        val malId = anime.malId ?: resolveMalId(anime)
+        val anilistId = anime.anilistId ?: malId?.let { runCatching { AniListApi.malToAnilist(it) }.getOrNull() }
+        val next = runCatching {
+            AniListApi.getNextAiringEpisode(anilistId = anilistId, malId = malId, forceRefresh = forceRefresh)
+        }.getOrNull() ?: return@withContext null
+        next.episode to next.airingAtSec
+    }
+
+    private fun isOngoingOrUpcomingStatus(status: String): Boolean =
+        status.contains("air", ignoreCase = true) ||
+            status.contains("upcom", ignoreCase = true) ||
+            status.contains("not yet", ignoreCase = true)
 
     suspend fun getAnimeByMalId(
         malId: Int,
@@ -344,7 +377,9 @@ object AnimeCatalogService {
 
         val lastMalEp = malEpisodes.lastOrNull()?.malId ?: 0
         val malStatedTotal = details?.episodes
-        val isAiring = details?.status.equals("Currently Airing", ignoreCase = true) || anime.status == "Airing"
+        val isAiring = details?.status.equals("Currently Airing", ignoreCase = true) ||
+            isOngoingOrUpcomingStatus(details?.status.orEmpty()) ||
+            isOngoingOrUpcomingStatus(anime.status)
         val malScrapeLooksIncomplete = isAiring || (malStatedTotal != null && malStatedTotal > lastMalEp)
 
         val paddedNumbers = mutableListOf<Int>()
@@ -366,6 +401,12 @@ object AnimeCatalogService {
                     paddedNumbers.add(num)
                 }
             }
+        }
+        val nextEpNum = anime.nextAiringEpisode
+        if (isAiring && nextEpNum != null && nextEpNum > lastMalEp &&
+            nextEpNum !in paddedNumbers && nextEpNum - lastMalEp <= 50
+        ) {
+            paddedNumbers.add(nextEpNum)
         }
 
         // Fetch batch art/metadata sources up front to minimize mobile latency:
@@ -408,7 +449,8 @@ object AnimeCatalogService {
                 tmdbSeasonMap.keys.maxOrNull() ?: 0,
                 kitsuBatchMap.keys.maxOrNull() ?: 0,
                 anilistEpisodes.size,
-                details?.episodes ?: anime.episodes
+                details?.episodes ?: anime.episodes,
+                anime.nextAiringEpisode ?: 0
             ).max().coerceIn(1, 50)
 
             return@withContext (1..total).map { epNum ->
@@ -533,7 +575,10 @@ object AnimeCatalogService {
                     }
 
                     // Skip empty padded rows that resolved to nothing
-                    if (malEp == null && title == null) return@async null
+                    val epOverview = tmdbEp?.overview ?: kitsuBatchMap[epNum]?.synopsis
+                    if (malEp == null && title == null && thumbnail == null && epOverview == null) {
+                        return@async null
+                    }
 
                     Episode(
                         id = "${anime.id}_ep_$epNum",
@@ -542,7 +587,7 @@ object AnimeCatalogService {
                         duration = anime.duration,
                         thumbnail = thumbnail ?: fallbackThumb,
                         description = if (aired != null) "Aired: $aired" else "",
-                        summary = tmdbEp?.overview ?: kitsuBatchMap[epNum]?.synopsis,
+                        summary = epOverview,
                         titleJapanese = titleJapanese,
                         aired = aired,
                         isFiller = malEp?.filler ?: false,
@@ -767,7 +812,9 @@ object AnimeCatalogService {
             type = format,
             studios = listOfNotNull(studio),
             posterSource = "anilist",
-            bannerSource = if (bannerImage != null) "anilist" else "anilist"
+            bannerSource = if (bannerImage != null) "anilist" else "anilist",
+            nextAiringEpisode = nextAiringEpisode?.episode,
+            nextAiringAtSec = nextAiringEpisode?.airingAtSec
         )
     }
 

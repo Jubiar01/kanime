@@ -47,8 +47,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kanime.app.R
+import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.LocalReducedMotion
+import kotlinx.coroutines.delay
 
 /** Theme-matched dark M3 tonal tokens for full-screen video player HUD overlays and modal. */
 private object LandscapeHudTokens {
@@ -130,7 +132,9 @@ data class KanimeLandscapeUiState(
     val audioOptions: List<LandscapePillOption> = emptyList(),
     val enhancementSubtitle: String = "Improve video quality (if available)",
     val gestureType: String? = null,
-    val gestureLevel: Float = 0f
+    val gestureLevel: Float = 0f,
+    val nextAiringEpisode: Int? = null,
+    val nextAiringAtSec: Long? = null
 )
 
 private data class LandscapeResponsiveMetrics(
@@ -258,6 +262,7 @@ fun KanimeLandscapePlayerScreen(
     onSelectAudioOption: (LandscapePillOption) -> Unit,
     onToggleEnhancementSwitch: (Boolean) -> Unit,
     onRotateScreenClick: () -> Unit = {},
+    onNextAiringClick: () -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -373,12 +378,15 @@ fun KanimeLandscapePlayerScreen(
                         qualityBadgeText = state.qualityBadgeText,
                         isVideoEnhanced = state.isVideoEnhanced,
                         isAspectRatioModified = state.isAspectRatioModified,
+                        nextAiringEpisode = state.nextAiringEpisode,
+                        nextAiringAtSec = state.nextAiringAtSec,
                         metrics = metrics,
                         onBack = onBack,
                         onQualityBadgeClick = onQualityBadgeClick,
                         onEnhanceIconClick = onEnhanceIconClick,
                         onPictureSheetClick = onPictureSheetClick,
                         onCycleAspectRatioClick = onCycleAspectRatioClick,
+                        onNextAiringClick = onNextAiringClick,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
@@ -490,12 +498,15 @@ private fun LandscapeTopBar(
     qualityBadgeText: String,
     isVideoEnhanced: Boolean,
     isAspectRatioModified: Boolean,
+    nextAiringEpisode: Int?,
+    nextAiringAtSec: Long?,
     metrics: LandscapeResponsiveMetrics,
     onBack: () -> Unit,
     onQualityBadgeClick: () -> Unit,
     onEnhanceIconClick: () -> Unit,
     onPictureSheetClick: () -> Unit,
     onCycleAspectRatioClick: () -> Unit,
+    onNextAiringClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     @Composable
@@ -580,15 +591,30 @@ private fun LandscapeTopBar(
                     maxLines = 1,
                     modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
-                Text(
-                    text = animeTitle,
-                    color = LandscapeHudTokens.TextMuted,
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompact) 11.sp else 13.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = animeTitle,
+                        color = LandscapeHudTokens.TextMuted,
+                        fontFamily = GeistFontFamily,
+                        fontSize = if (metrics.isCompact) 11.sp else 13.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .basicMarquee(iterations = Int.MAX_VALUE)
+                    )
+                    if (nextAiringEpisode != null && nextAiringAtSec != null) {
+                        LandscapeCountdownPill(
+                            episodeNumber = nextAiringEpisode,
+                            airingAtSec = nextAiringAtSec,
+                            compact = metrics.isCompact,
+                            onClick = onNextAiringClick
+                        )
+                    }
+                }
             }
         }
     }
@@ -620,6 +646,53 @@ private fun LandscapeTopBar(
                     .padding(end = 12.dp)
             )
             TopActionsRow()
+        }
+    }
+}
+
+@Composable
+private fun LandscapeCountdownPill(
+    episodeNumber: Int,
+    airingAtSec: Long,
+    compact: Boolean,
+    onClick: () -> Unit
+) {
+    val nowMs by produceState(initialValue = System.currentTimeMillis(), key1 = airingAtSec) {
+        value = System.currentTimeMillis()
+        while (value < airingAtSec * 1000L) {
+            val remaining = (airingAtSec * 1000L) - value
+            delay(if (remaining <= 120_000L) 1_000L else 30_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+    val compactTime = EpisodeCountdownFormatter.formatCompactCountdown(airingAtSec, nowMs) ?: return
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = LandscapeHudTokens.AccentContainer,
+        contentColor = LandscapeHudTokens.AccentContainerContent
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 9.dp,
+                vertical = if (compact) 2.dp else 3.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                modifier = Modifier.size(if (compact) 11.dp else 13.dp)
+            )
+            Text(
+                text = "Ep $episodeNumber in $compactTime",
+                fontFamily = GeistFontFamily,
+                fontSize = if (compact) 10.sp else 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1
+            )
         }
     }
 }

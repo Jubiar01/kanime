@@ -42,7 +42,9 @@ data class Anime(
     val externalLinks: List<MalLink> = emptyList(),
     val posterSource: String? = null,
     val bannerSource: String? = null,
-    val isDetailsLoaded: Boolean = false
+    val isDetailsLoaded: Boolean = false,
+    val nextAiringEpisode: Int? = null,
+    val nextAiringAtSec: Long? = null
 )
 
 @Immutable

@@ -110,7 +110,7 @@
     <string name="badge_recap">Recap</string>
 
     <!-- Explore -->
-    <string name="explore_search_hint">Search…</string>
+    <string name="explore_search_hint">Search anime, genres, studios…</string>
     <string name="explore_results_count">%1$d results</string>
     <string name="explore_catalog_count">%1$d titles</string>
     <string name="explore_loading">Loading…</string>
@@ -118,6 +118,17 @@
     <string name="explore_empty_query">No matches for \"%1$s\"</string>
     <string name="explore_empty_catalog">Try a different filter or search</string>
     <string name="explore_reset_filters">Reset</string>
+    <string name="explore_recent_searches">Recent searches</string>
+    <string name="explore_clear_recent">Clear all</string>
+    <string name="explore_remove_recent">Remove</string>
+    <string name="explore_popular_categories">Browse by category</string>
+    <string name="explore_trending_suggestions">Trending suggestions</string>
+    <string name="explore_instant_matches">Matching anime</string>
+    <string name="explore_search_instead_for">Search all results for \"%1$s\"</string>
+    <string name="explore_try_instead">Try instead:</string>
+    <string name="explore_fill_query">Fill search query</string>
+    <string name="explore_searching_suggestions">Searching catalog…</string>
+    <string name="explore_no_instant_matches">Press Search to query online sources for \"%1$s\"</string>
     <string name="filter_all">All</string>
     <string name="filter_airing">Airing</string>
     <string name="filter_completed">Completed</string>
@@ -324,9 +335,25 @@
     <string name="schedule_alerts_on">Alerts on</string>
     <string name="schedule_alerts_off">Alerts</string>
     <string name="schedule_aired">Aired</string>
+    <string name="schedule_in_days_hours">in %1$s</string>
     <string name="schedule_in_hours_minutes">in %1$dh %2$dm</string>
     <string name="schedule_in_minutes">in %1$dm</string>
     <string name="schedule_episode_total">Ep %1$d / %2$d</string>
+    <string name="detail_next_episode_badge">Next · Episode %1$d</string>
+    <string name="detail_next_episode_of">Next · Ep %1$d of %2$d</string>
+    <string name="detail_releases_at">Releases %1$s</string>
+    <string name="detail_releases_on_label">Airs on %1$s</string>
+    <string name="detail_airing_now">Airing now</string>
+    <string name="detail_airing_refreshing">Airing now · Checking sources</string>
+    <string name="detail_ep_countdown_chip">Ep %1$d in %2$s</string>
+    <string name="detail_premiere_badge">Premiere</string>
+    <string name="detail_upcoming_badge">Upcoming</string>
+    <string name="detail_airing_badge">Airing</string>
+    <string name="detail_countdown_days">DAYS</string>
+    <string name="detail_countdown_hours">HRS</string>
+    <string name="detail_countdown_minutes">MIN</string>
+    <string name="detail_countdown_seconds">SEC</string>
+    <string name="detail_upcoming_fallback_title">Upcoming release for Episode %1$d</string>
     <string name="detail_seasons">Seasons</string>
     <string name="detail_seasons_posters">Posters</string>
     <string name="detail_seasons_compact">Compact</string>

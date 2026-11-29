@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Cache
+import org.json.JSONArray
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -52,6 +53,8 @@ object CatalogConfig {
     private const val KEY_CAPTION_POSITION = "caption_position"
     private const val KEY_CAPTION_BOLD = "caption_bold"
     private const val KEY_CAPTION_PRESERVE_STYLES = "caption_preserve_styles"
+    private const val KEY_RECENT_SEARCHES = "recent_search_queries_v1"
+    private const val MAX_RECENT_SEARCHES = 8
 
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -152,6 +155,9 @@ object CatalogConfig {
     val captionStyle: CaptionStyleSettings
         get() = _captionStyle.value
 
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearchesFlow: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
     val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cache(Cache(File(requireNotNull(appCacheDir), "http_cache"), 50L * 1024L * 1024L))            .connectTimeout(12, TimeUnit.SECONDS)
@@ -204,6 +210,52 @@ object CatalogConfig {
             isBold = sp.getBoolean(KEY_CAPTION_BOLD, true),
             preserveEmbeddedStyles = sp.getBoolean(KEY_CAPTION_PRESERVE_STYLES, false)
         )
+        _recentSearches.value = decodeRecentSearches(sp.getString(KEY_RECENT_SEARCHES, null))
+    }
+
+    fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val updated = buildList {
+            add(clean)
+            for (item in _recentSearches.value) {
+                if (!item.equals(clean, ignoreCase = true) && size < MAX_RECENT_SEARCHES) {
+                    add(item)
+                }
+            }
+        }
+        persistRecentSearches(updated)
+    }
+
+    fun removeRecentSearch(query: String) {
+        val updated = _recentSearches.value.filterNot { it.equals(query, ignoreCase = true) }
+        persistRecentSearches(updated)
+    }
+
+    fun clearRecentSearches() {
+        persistRecentSearches(emptyList())
+    }
+
+    private fun persistRecentSearches(queries: List<String>) {
+        _recentSearches.value = queries
+        val json = JSONArray().apply { queries.forEach { put(it) } }.toString()
+        prefs?.edit()?.putString(KEY_RECENT_SEARCHES, json)?.apply()
+    }
+
+    private fun decodeRecentSearches(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList<String> {
+                for (i in 0 until arr.length()) {
+                    val value = arr.optString(i).trim()
+                    if (value.isNotBlank() && none { it.equals(value, ignoreCase = true) }) {
+                        add(value)
+                    }
+                    if (size >= MAX_RECENT_SEARCHES) break
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun updateCaptionStyle(transform: (CaptionStyleSettings) -> CaptionStyleSettings) {

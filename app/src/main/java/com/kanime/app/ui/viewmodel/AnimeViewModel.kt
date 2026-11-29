@@ -46,6 +46,7 @@ data class AnimeUiState(
     val playingInitialPositionMs: Long = 0L,
     val searchQuery: String = "",
     val searchSource: String = "AniList",
+    val recentSearches: List<String> = emptyList(),
     val selectedGenre: String = "All",
     val selectedStatus: String = "All",
     val watchlistIds: Set<String> = emptySet(),
@@ -95,6 +96,11 @@ class AnimeViewModel : ViewModel() {
             WatchHistoryStore.historyFlow.collect { history ->
                 history.forEach { if (it.anime.id !in knownAnimeMap) knownAnimeMap[it.anime.id] = it.anime }
                 _uiState.update { it.copy(watchHistory = history) }
+            }
+        }
+        viewModelScope.launch {
+            CatalogConfig.recentSearchesFlow.collect { recent ->
+                _uiState.update { it.copy(recentSearches = recent) }
             }
         }
 
@@ -183,10 +189,27 @@ class AnimeViewModel : ViewModel() {
         detailJob = viewModelScope.launch {
             try {
                 // 1) Enrich full MAL details + TMDB/Kitsu/AniList art fallback chain
-                val enriched = if (initial.isDetailsLoaded) {
+                val baseEnriched = if (initial.isDetailsLoaded) {
                     initial
                 } else {
                     AnimeRepository.enrichAnimeDetails(initial)
+                }
+                val nowSec = System.currentTimeMillis() / 1000L
+                val isOngoing = baseEnriched.status.contains("air", ignoreCase = true) ||
+                    baseEnriched.status.contains("upcom", ignoreCase = true) ||
+                    baseEnriched.status.contains("not yet", ignoreCase = true)
+                val needsCountdownRefresh = isOngoing && (
+                    baseEnriched.nextAiringAtSec == null || baseEnriched.nextAiringAtSec <= nowSec
+                )
+                val enriched = if (initial.isDetailsLoaded && needsCountdownRefresh) {
+                    val fresh = AnimeRepository.refreshNextAiring(baseEnriched, forceRefresh = baseEnriched.nextAiringAtSec != null)
+                    if (fresh != null) {
+                        baseEnriched.copy(nextAiringEpisode = fresh.first, nextAiringAtSec = fresh.second)
+                    } else {
+                        baseEnriched
+                    }
+                } else {
+                    baseEnriched
                 }
                 knownAnimeMap[enriched.id] = enriched
                 _uiState.update { current ->
@@ -262,9 +285,37 @@ class AnimeViewModel : ViewModel() {
 
     fun refreshSelectedAnime() {
         val current = _uiState.value.selectedAnime ?: return
-        val reset = current.copy(isDetailsLoaded = false)
+        val reset = current.copy(
+            isDetailsLoaded = false,
+            nextAiringEpisode = null,
+            nextAiringAtSec = null
+        )
         knownAnimeMap[reset.id] = reset
         openAnime(reset)
+    }
+
+    fun refreshNextAiringForSelected() {
+        val current = _uiState.value.selectedAnime ?: return
+        viewModelScope.launch {
+            val fresh = try {
+                AnimeRepository.refreshNextAiring(current, forceRefresh = true)
+            } catch (_: Exception) {
+                null
+            }
+            _uiState.update { state ->
+                val active = state.selectedAnime
+                if (active?.id != current.id) {
+                    state
+                } else {
+                    val updated = active.copy(
+                        nextAiringEpisode = fresh?.first,
+                        nextAiringAtSec = fresh?.second
+                    )
+                    knownAnimeMap[updated.id] = updated
+                    state.copy(selectedAnime = updated)
+                }
+            }
+        }
     }
 
     fun loadCharactersForSelected() {
@@ -512,27 +563,58 @@ class AnimeViewModel : ViewModel() {
         _uiState.update { it.copy(searchQuery = query) }
         searchJob?.cancel()
 
-        if (query.trim().isBlank()) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
             _uiState.update { it.copy(isSearching = false, searchResults = emptyList()) }
             return
         }
 
         searchJob = viewModelScope.launch {
-            delay(400) // Debounce typing
-            _uiState.update { it.copy(isSearching = true) }
-            try {
-                val res = AnimeRepository.searchOnlineWithSource(query.trim())
-                res.results.forEach { knownAnimeMap[it.id] = it }
-                _uiState.update {
-                    it.copy(
-                        isSearching = false,
-                        searchResults = res.results,
-                        searchSource = res.source
-                    )
-                }
-            } catch (_: Exception) {
-                _uiState.update { it.copy(isSearching = false) }
+            delay(320) // Debounce typing
+            runSearch(trimmed)
+        }
+    }
+
+    fun submitSearch(query: String) {
+        val trimmed = query.trim()
+        _uiState.update { it.copy(searchQuery = trimmed) }
+        searchJob?.cancel()
+
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(isSearching = false, searchResults = emptyList()) }
+            return
+        }
+
+        CatalogConfig.addRecentSearch(trimmed)
+        searchJob = viewModelScope.launch {
+            runSearch(trimmed)
+        }
+    }
+
+    fun removeRecentSearch(query: String) {
+        CatalogConfig.removeRecentSearch(query)
+    }
+
+    fun clearRecentSearches() {
+        CatalogConfig.clearRecentSearches()
+    }
+
+    private suspend fun runSearch(trimmedQuery: String) {
+        _uiState.update { it.copy(isSearching = true) }
+        try {
+            val res = AnimeRepository.searchOnlineWithSource(trimmedQuery)
+            rememberAnimeAll(res.results)
+            _uiState.update {
+                it.copy(
+                    isSearching = false,
+                    searchResults = res.results,
+                    searchSource = res.source
+                )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _uiState.update { it.copy(isSearching = false) }
         }
     }
 

@@ -270,6 +270,9 @@ object AnimeRepository {
     suspend fun enrichAnimeDetails(anime: Anime): Anime =
         AnimeCatalogService.enrichAnimeDetails(anime)
 
+    suspend fun refreshNextAiring(anime: Anime, forceRefresh: Boolean = false): Pair<Int, Long>? =
+        AnimeCatalogService.refreshNextAiring(anime, forceRefresh)
+
     suspend fun getAnimeByMalId(malId: Int, fallbackTitle: String, fallbackImage: String?): Anime =
         AnimeCatalogService.getAnimeByMalId(malId, fallbackTitle, fallbackImage)
 

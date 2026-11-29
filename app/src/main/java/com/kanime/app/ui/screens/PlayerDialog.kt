@@ -140,6 +140,11 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.plugin.PluginServer
 import com.kanime.app.data.plugin.PluginStream
 import com.kanime.app.data.plugin.PluginSubtitle
+import com.kanime.app.data.repository.AnimeRepository
+import com.kanime.app.ui.components.AnimeDateFormatter
+import com.kanime.app.ui.components.EpisodeCountdownChip
+import com.kanime.app.ui.components.EpisodeCountdownFormatter
+import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.player.AudioDelayControls
 import com.kanime.app.ui.player.AudioDelayProcessor
 import com.kanime.app.ui.player.CaptionBackground
@@ -580,6 +585,7 @@ fun PlayerDialog(
     var showEnhanceSheet by remember { mutableStateOf(false) }
     var showPictureSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showCountdownSheet by remember { mutableStateOf(false) }
     var showPlaybackSettingsModal by remember { mutableStateOf(false) }
     val soundBoostLevel by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
     var soundBoostUnavailable by remember { mutableStateOf(false) }
@@ -716,6 +722,57 @@ fun PlayerDialog(
         stringResource(R.string.episode_number, episode.episodeNumber)
     } else {
         remember(episode.episodeNumber, episode.title) { formatEpisodeHeading(episode.episodeNumber, episode.title) }
+    }
+
+    var resolvedNextAiring by remember(anime.id, anime.nextAiringEpisode, anime.nextAiringAtSec) {
+        val ep = anime.nextAiringEpisode
+        val at = anime.nextAiringAtSec
+        val nowSec = System.currentTimeMillis() / 1000L
+        mutableStateOf(
+            if (ep != null && ep > 0 && at != null && at > nowSec) ep to at else null
+        )
+    }
+    var countdownRefreshNonce by remember(anime.id) { mutableIntStateOf(0) }
+    LaunchedEffect(anime.id, anime.status, anime.nextAiringAtSec, countdownRefreshNonce) {
+        val isOngoing = AnimeDateFormatter.isAiringStatus(anime.status) ||
+            AnimeDateFormatter.isUpcomingStatus(anime.status)
+        if (!isOngoing) return@LaunchedEffect
+        val nowSec = System.currentTimeMillis() / 1000L
+        val current = resolvedNextAiring
+        if (countdownRefreshNonce > 0 || current == null || current.second <= nowSec) {
+            val fresh = runCatching {
+                AnimeRepository.refreshNextAiring(
+                    anime = anime,
+                    forceRefresh = countdownRefreshNonce > 0 || current != null
+                )
+            }.getOrNull()
+            resolvedNextAiring = if (fresh != null && fresh.second > System.currentTimeMillis() / 1000L) {
+                fresh
+            } else if (fresh == null && countdownRefreshNonce == 0) {
+                current?.takeIf { it.second > System.currentTimeMillis() / 1000L }
+            } else {
+                null
+            }
+        }
+    }
+
+    val playerNextEp = resolvedNextAiring?.first
+    val playerNextAtSec = resolvedNextAiring?.second
+    val showPlayerCountdown = remember(anime, episode.episodeNumber, playerNextEp, playerNextAtSec) {
+        val ep = playerNextEp ?: return@remember false
+        val atSec = playerNextAtSec ?: return@remember false
+        EpisodeCountdownFormatter.shouldShowPlayerCountdown(
+            anime = anime,
+            playingEpisodeNumber = episode.episodeNumber,
+            nextEpisodeNumber = ep,
+            airingAtSec = atSec
+        )
+    }
+    val upcomingMetaEpisode = remember(anime.episodeList, playerNextEp) {
+        playerNextEp?.let { num -> anime.episodeList.firstOrNull { it.episodeNumber == num } }
+    }
+    val upcomingCountdownThumb = remember(upcomingMetaEpisode, anime.bannerUrl, anime.coverUrl) {
+        upcomingMetaEpisode?.thumbnail?.takeIf { it.isNotBlank() } ?: anime.bannerUrl.ifBlank { anime.coverUrl }
     }
     val picturePillLabel = remember(pictureMode, videoZoom) {
         val zoomSuffix = if (videoZoom > 1.01f) " ${(videoZoom * 100).toInt()}%" else ""
@@ -927,6 +984,7 @@ fun PlayerDialog(
         showEnhanceSheet,
         showPictureSheet,
         showSettingsSheet,
+        showCountdownSheet,
         showPlaybackSettingsModal
     ) {
         if (
@@ -941,6 +999,7 @@ fun PlayerDialog(
             !showEnhanceSheet &&
             !showPictureSheet &&
             !showSettingsSheet &&
+            !showCountdownSheet &&
             !showPlaybackSettingsModal
         ) {
             delay(5000)
@@ -1144,6 +1203,7 @@ fun PlayerDialog(
     // Native back press handling: close floating Playback Settings first, then exit fullscreen, then close player
     BackHandler {
         when {
+            showCountdownSheet -> showCountdownSheet = false
             showPlaybackSettingsModal -> showPlaybackSettingsModal = false
             isLandscape -> {
                 isPortraitFullscreen = false
@@ -1278,6 +1338,13 @@ fun PlayerDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            EpisodeCountdownChip(
+                                episodeNumber = playerNextEp,
+                                airingAtSec = playerNextAtSec
+                            )
+                        }
                     }
                 }
 
@@ -1334,6 +1401,25 @@ fun PlayerDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Servers")
                                 }
+                            }
+                        }
+                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Box(modifier = Modifier.widthIn(max = 560.dp)) {
+                                UpcomingEpisodeCountdownCard(
+                                    episodeNumber = playerNextEp,
+                                    airingAtSec = playerNextAtSec,
+                                    animeTitle = anime.title,
+                                    thumbnailUrl = upcomingCountdownThumb,
+                                    coverUrl = anime.coverUrl,
+                                    episodeTitle = upcomingMetaEpisode?.title,
+                                    episodeSummary = upcomingMetaEpisode?.summary,
+                                    totalEpisodes = anime.episodes.takeIf { it > 0 },
+                                    duration = anime.duration,
+                                    studio = anime.studio,
+                                    isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
+                                    onCountdownElapsed = { countdownRefreshNonce += 1 }
+                                )
                             }
                         }
                     }
@@ -1847,6 +1933,7 @@ fun PlayerDialog(
                         showEnhanceSheet = false
                         showPictureSheet = false
                         showSettingsSheet = false
+                        showCountdownSheet = false
                         showPlaybackSettingsModal = false
                         try {
                             val vs = exoPlayer.videoSize
@@ -2359,7 +2446,16 @@ fun PlayerDialog(
                             currentQualityLabel = portraitQualityChipLabel,
                             currentSubtitleLabel = portraitSubtitleChipLabel,
                             playbackSpeed = playbackSpeed,
-                            hasNextEpisode = onNextEpisode != null
+                            hasNextEpisode = onNextEpisode != null,
+                            nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
+                            nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null,
+                            nextAiringTitle = upcomingMetaEpisode?.title,
+                            nextAiringSummary = upcomingMetaEpisode?.summary,
+                            nextAiringThumbnailUrl = upcomingCountdownThumb,
+                            totalEpisodes = anime.episodes.takeIf { it > 0 },
+                            animeDuration = anime.duration,
+                            animeStudio = anime.studio,
+                            isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status)
                         )
 
                         KanimePortraitPlayerScreen(
@@ -2420,6 +2516,7 @@ fun PlayerDialog(
                             onQualityClick = { showStreamsSheet = true },
                             onSubtitlesClick = { showSubtitlesSheet = true },
                             onSpeedClick = { showSpeedSheet = true },
+                            onCountdownElapsed = { countdownRefreshNonce += 1 },
                             onNextEpisodeClick = { onNextEpisode?.invoke() },
                             onEpisodeSelect = { selected ->
                                 anime.episodeList
@@ -2630,7 +2727,9 @@ fun PlayerDialog(
                             enhancementSubtitle = animeEnhancementStatus?.detailLabel()
                                 ?: "Improve video quality (if available)",
                             gestureType = gestureType,
-                            gestureLevel = gestureLevel
+                            gestureLevel = gestureLevel,
+                            nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
+                            nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null
                         )
 
                         KanimeLandscapePlayerScreen(
@@ -2870,6 +2969,10 @@ fun PlayerDialog(
                                     }
                                 }
                             },
+                            onNextAiringClick = {
+                                showPlaybackSettingsModal = false
+                                showCountdownSheet = true
+                            },
                             onToggleEnhancementSwitch = { enabled ->
                                 CatalogConfig.setAnimeUpscaleEnabled(enabled)
                                 CatalogConfig.setAnimeLineSharpening(enabled)
@@ -2924,7 +3027,7 @@ fun PlayerDialog(
             // ══════════════════════════════════════════════════════════════
             // BOTTOM SHEETS BACKDROP
             // ══════════════════════════════════════════════════════════════
-            if (!effectiveInPip && (showStreamsSheet || showSourceSheet || showSpeedSheet || showSubtitlesSheet || showAudioSheet || showEnhanceSheet || showPictureSheet || showSettingsSheet)) {
+            if (!effectiveInPip && (showStreamsSheet || showSourceSheet || showSpeedSheet || showSubtitlesSheet || showAudioSheet || showEnhanceSheet || showPictureSheet || showSettingsSheet || showCountdownSheet)) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2939,8 +3042,75 @@ fun PlayerDialog(
                             showEnhanceSheet = false
                             showPictureSheet = false
                             showSettingsSheet = false
+                            showCountdownSheet = false
                         }
                 )
+            }
+
+            // ══════════════════════════════════════════════════════════════
+            // UPCOMING EPISODE COUNTDOWN MODAL SHEET (Landscape / Fullscreen)
+            // ══════════════════════════════════════════════════════════════
+            AnimatedVisibility(
+                visible = !effectiveInPip && showCountdownSheet && showPlayerCountdown && playerNextEp != null && playerNextAtSec != null,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(20f)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .safeDrawingPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 16.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.detail_upcoming_badge),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(onClick = { showCountdownSheet = false }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (playerNextEp != null && playerNextAtSec != null) {
+                            UpcomingEpisodeCountdownCard(
+                                episodeNumber = playerNextEp,
+                                airingAtSec = playerNextAtSec,
+                                animeTitle = anime.title,
+                                thumbnailUrl = upcomingCountdownThumb,
+                                coverUrl = anime.coverUrl,
+                                episodeTitle = upcomingMetaEpisode?.title,
+                                episodeSummary = upcomingMetaEpisode?.summary,
+                                totalEpisodes = anime.episodes.takeIf { it > 0 },
+                                duration = anime.duration,
+                                studio = anime.studio,
+                                isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
+                                onCountdownElapsed = { countdownRefreshNonce += 1 }
+                            )
+                        }
+                    }
+                }
             }
 
             // ══════════════════════════════════════════════════════════════
