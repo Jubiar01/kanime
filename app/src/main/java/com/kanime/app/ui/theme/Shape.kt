@@ -5,22 +5,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.unit.dp
 
-/**
- * Material 3 shape system tuned for minimalist liquid glass surfaces.
- */
+/** Material 3 shape tokens tuned for clean tonal surfaces. */
 val KanimeShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 val PillShape = CircleShape
 
-/**
- * Consistent 4/8dp spatial grid tokens.
- */
+/** 4/8dp spatial grid tokens. */
 object KanimeSpacing {
     val xs = 4.dp
     val sm = 8.dp
@@ -30,6 +26,6 @@ object KanimeSpacing {
     val xxl = 32.dp
 
     val minTouchTarget = 48.dp
-    val floatingBarClearance = 104.dp
-    val maxContentWidth = 1120.dp
+    val maxContentWidth = 1200.dp
+    val maxReadingWidth = 760.dp
 }

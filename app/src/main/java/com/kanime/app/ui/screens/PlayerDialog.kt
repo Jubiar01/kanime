@@ -27,9 +27,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Rational
+import android.view.Gravity
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import com.kanime.app.MainActivity
 import androidx.activity.compose.BackHandler
@@ -74,8 +78,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -102,6 +108,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
 import androidx.compose.ui.res.stringResource
@@ -111,7 +118,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -119,6 +129,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kanime.app.R
 import com.kanime.app.data.api.AniSkipApi
+import com.kanime.app.data.api.AnimePlaybackPrefsStore
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.EpisodeSkipTimes
 import com.kanime.app.data.api.SkipSegment
@@ -129,25 +140,32 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.plugin.PluginServer
 import com.kanime.app.data.plugin.PluginStream
 import com.kanime.app.data.plugin.PluginSubtitle
+import com.kanime.app.ui.player.AudioDelayControls
+import com.kanime.app.ui.player.AudioDelayProcessor
 import com.kanime.app.ui.player.CaptionBackground
 import com.kanime.app.ui.player.CaptionColor
 import com.kanime.app.ui.player.CaptionEdgeStyle
 import com.kanime.app.ui.player.CaptionFont
 import com.kanime.app.ui.player.CaptionPosition
 import com.kanime.app.ui.player.CaptionTextSize
+import com.kanime.app.ui.player.NightModeAudioRow
+import com.kanime.app.ui.player.PlayerAudioNightModeEffect
 import com.kanime.app.ui.player.PlayerIconButton
 import com.kanime.app.ui.player.PlayerScrims
 import com.kanime.app.ui.player.PlayerSeekBar
 import com.kanime.app.ui.player.PlayerSoundBoostEffect
+import com.kanime.app.ui.player.SecondarySubtitleCue
+import com.kanime.app.ui.player.SecondarySubtitleHelper
 import com.kanime.app.ui.player.SoundBoosterControls
 import com.kanime.app.ui.player.SubtitleOffsetHelper
 import com.kanime.app.ui.player.applyCaptionStyle
+import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeEnhancementStatus
+import com.kanime.app.ui.player.anime.AnimeLiveRenderState
 import com.kanime.app.ui.player.anime.AnimeShaderStatusTracker
 import com.kanime.app.ui.player.anime.AnimeShaders
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
-import com.kanime.app.ui.components.GlassSurface
 import com.kanime.app.ui.components.EpisodeSpoilers
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.theme.GeistFontFamily
@@ -158,6 +176,7 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 sealed interface StreamResolutionState {
@@ -525,17 +544,24 @@ fun PlayerDialog(
     val configuration = LocalConfiguration.current
     val effectiveInPip = isInPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true)
     val isLandscape = !effectiveInPip && configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var isPortraitFullscreen by remember { mutableStateOf(false) }
+    val isFullscreenMode = !effectiveInPip && (isLandscape || isPortraitFullscreen)
 
     val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
     val activeSourceId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
+
+    val rememberAnimePrefs by CatalogConfig.rememberAnimePrefsFlow.collectAsStateWithLifecycle()
+    val savedAnimePrefs = remember(anime.id) {
+        if (CatalogConfig.rememberAnimePrefs) AnimePlaybackPrefsStore.get(anime.id) else null
+    }
 
     var resolutionState by remember(anime.id, episode.episodeNumber) {
         mutableStateOf<StreamResolutionState>(StreamResolutionState.Loading("Loading episode ${episode.episodeNumber}..."))
     }
     var availableServers by remember { mutableStateOf<List<PluginServer>>(emptyList()) }
     var selectedServer by remember { mutableStateOf<PluginServer?>(null) }
-    var selectedAudioType by remember { mutableStateOf("sub") } // e.g. "sub", "dub", "raw", "id"
+    var selectedAudioType by remember(anime.id) { mutableStateOf(savedAnimePrefs?.audioType ?: "sub") } // e.g. "sub", "dub", "raw", "id"
     var embeddedAudioTracks by remember { mutableStateOf<List<EmbeddedAudioTrack>>(emptyList()) }
     var selectedEmbeddedAudioKey by remember { mutableStateOf<String?>(null) }
     var pendingAudioTrackSelection by remember { mutableStateOf<EmbeddedAudioTrack?>(null) }
@@ -557,6 +583,13 @@ fun PlayerDialog(
     var showPlaybackSettingsModal by remember { mutableStateOf(false) }
     val soundBoostLevel by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
     var soundBoostUnavailable by remember { mutableStateOf(false) }
+    val nightModeAudio by CatalogConfig.nightModeAudioFlow.collectAsStateWithLifecycle()
+    var nightModeUnavailable by remember { mutableStateOf(false) }
+    var audioDelayMs by remember(anime.id, episode.episodeNumber) { mutableIntStateOf(0) }
+    val audioDelayProcessor = remember(context) { AudioDelayProcessor() }
+    LaunchedEffect(audioDelayMs) {
+        audioDelayProcessor.setOffsetMs(audioDelayMs)
+    }
 
     val activeAudioShortLabel = remember(embeddedAudioTracks, selectedEmbeddedAudioKey, selectedAudioType) {
         val activeEmbedded = embeddedAudioTracks.firstOrNull { it.key == selectedEmbeddedAudioKey }
@@ -564,7 +597,11 @@ fun PlayerDialog(
         activeEmbedded?.shortLanguage ?: audioTypeShortLanguage(selectedAudioType)
     }
     var subtitlesEnabled by remember { mutableStateOf(true) }
-    var selectedSubtitleTrack by remember { mutableStateOf("English [CC]") }
+    var selectedSubtitleTrack by remember(anime.id) { mutableStateOf(savedAnimePrefs?.subtitleTrack ?: "English [CC]") }
+    var secondarySubtitleTrack by remember(anime.id) { mutableStateOf<String?>(null) }
+    var secondaryCues by remember(anime.id, episode.episodeNumber, secondarySubtitleTrack) {
+        mutableStateOf<List<SecondarySubtitleCue>>(emptyList())
+    }
     var embeddedTextTrackLabels by remember(anime.id, episode.episodeNumber) { mutableStateOf<List<String>>(emptyList()) }
     val latestSubtitlesEnabled by rememberUpdatedState(subtitlesEnabled)
     val latestSelectedSubtitleTrack by rememberUpdatedState(selectedSubtitleTrack)
@@ -591,24 +628,35 @@ fun PlayerDialog(
     }
     val activePluginLabel = currentActivePlugin?.name ?: "No Plugin"
 
-    // Persisted Anime4K 2x Upscaler & Line Sharpening settings
+    // Persisted Anime4K 2x Upscaler, Line Sharpening, Color Profile & Frame Rate Match settings
     val animeUpscaleEnabled by CatalogConfig.animeUpscaleEnabledFlow.collectAsStateWithLifecycle()
     val lineSharpeningEnabled by CatalogConfig.animeLineSharpeningFlow.collectAsStateWithLifecycle()
     val animeUpscaleQuality by CatalogConfig.animeUpscaleQualityFlow.collectAsStateWithLifecycle()
     val animeSharpenStrength by CatalogConfig.animeSharpenStrengthFlow.collectAsStateWithLifecycle()
     val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
     val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
+    val animeColorProfile by CatalogConfig.animeColorProfileFlow.collectAsStateWithLifecycle()
+    val matchDisplayFrameRate by CatalogConfig.matchDisplayFrameRateFlow.collectAsStateWithLifecycle()
+    val autoSkipIntroOutro by CatalogConfig.autoSkipIntroOutroFlow.collectAsStateWithLifecycle()
+    var splitCompareEnabled by remember { mutableStateOf(false) }
+    var splitCompareRatio by remember { mutableFloatStateOf(0.5f) }
+    val liveRenderState = remember { AnimeLiveRenderState() }
+    LaunchedEffect(animeColorProfile, splitCompareEnabled, splitCompareRatio) {
+        liveRenderState.colorProfile = animeColorProfile
+        liveRenderState.splitCompareRatio = if (splitCompareEnabled) splitCompareRatio else -1f
+    }
     var animeEnhancementStatus by remember { mutableStateOf<AnimeEnhancementStatus?>(null) }
     val activeVideoTrack = remember(embeddedVideoTracks, selectedVideoTrackKey) {
         embeddedVideoTracks.firstOrNull { it.key == selectedVideoTrackKey }
             ?: embeddedVideoTracks.firstOrNull { it.isSelected }
     }
     val activeVideoResolutionLabel = activeVideoTrack?.shortLabel ?: "Auto"
-    val isVideoEnhanced = animeUpscaleEnabled || lineSharpeningEnabled
+    val isVideoEnhanced = animeUpscaleEnabled || lineSharpeningEnabled || animeColorProfile != AnimeColorProfile.NATURAL
     val qualityBadgeText = animeEnhancementStatus?.badgeLabel() ?: when {
         animeUpscaleEnabled && lineSharpeningEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel} • SHARP"
         animeUpscaleEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel}"
         lineSharpeningEnabled -> "A4K SHARP"
+        animeColorProfile != AnimeColorProfile.NATURAL -> animeColorProfile.label
         else -> activeVideoResolutionLabel
     }
 
@@ -631,11 +679,34 @@ fun PlayerDialog(
     var durationMs by remember { mutableLongStateOf(0L) }
     var showControls by remember { mutableStateOf(true) }
     var isControlsLocked by remember { mutableStateOf(false) }
-    var pictureMode by remember { mutableStateOf(VideoPictureMode.FIT) }
+    var pictureMode by remember(anime.id) { mutableStateOf(VideoPictureMode.fromName(savedAnimePrefs?.pictureModeName)) }
     var videoZoom by remember { mutableFloatStateOf(1.0f) }
     val resizeMode = pictureMode.exoResizeMode
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember(anime.id) { mutableFloatStateOf(savedAnimePrefs?.playbackSpeed ?: 1.0f) }
     var aspectRatioToastMessage by remember { mutableStateOf<String?>(null) }
+    val activeSecondaryText by remember(currentPositionMs, secondaryCues, subtitlesEnabled, secondarySubtitleTrack) {
+        derivedStateOf {
+            if (!subtitlesEnabled || secondarySubtitleTrack == null) null
+            else SecondarySubtitleHelper.findActiveCueText(secondaryCues, currentPositionMs)
+        }
+    }
+
+    LaunchedEffect(anime.id, rememberAnimePrefs) {
+        if (!rememberAnimePrefs) return@LaunchedEffect
+        snapshotFlow {
+            listOf(selectedAudioType, selectedSubtitleTrack, pictureMode.name, playbackSpeed)
+        }
+            .drop(1)
+            .collect {
+                AnimePlaybackPrefsStore.update(
+                    animeId = anime.id,
+                    audioType = selectedAudioType,
+                    subtitleTrack = selectedSubtitleTrack,
+                    pictureModeName = pictureMode.name,
+                    playbackSpeed = playbackSpeed
+                )
+            }
+    }
 
     // Reference for PiP action triggered from the Settings bottom sheet
     var enterPipTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -662,6 +733,14 @@ fun PlayerDialog(
     var skipTimes by remember(anime.id, episode.episodeNumber) { mutableStateOf(EpisodeSkipTimes()) }
     val activeSkipSegment by remember(anime.id, episode.episodeNumber) {
         derivedStateOf { skipTimes.activeSegmentAt(currentPositionMs) }
+    }
+    var autoSkippedSegmentKeys by remember(anime.id, episode.episodeNumber) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingUndoSkip by remember(anime.id, episode.episodeNumber) { mutableStateOf<Pair<SkipSegment, Long>?>(null) }
+    LaunchedEffect(pendingUndoSkip) {
+        if (pendingUndoSkip != null) {
+            delay(4500L)
+            pendingUndoSkip = null
+        }
     }
 
     // Subtitle auto-sync (KOpenSubtitle 1.0.3+)
@@ -911,19 +990,18 @@ fun PlayerDialog(
                         anime.romajiTitle,
                         anime.japaneseTitle
                     ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
-                    var slug: String? = null
-                    for (candidate in titleCandidates) {
-                        slug = PluginBridge.findSlug(context, candidate, authority = authority)
-                        if (slug != null) break
-                    }
+                    val episodes = PluginBridge.resolvePluginEpisodesWithRetry(
+                        titleCandidates = titleCandidates,
+                        findSlug = { candidate -> PluginBridge.findSlug(context, candidate, authority = authority) },
+                        getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
+                        warmUp = { PluginBridge.ping(context, authority = authority) }
+                    )
 
-                    if (slug == null) {
+                    if (episodes.isEmpty()) {
                         resolutionState = StreamResolutionState.Error("Anime '${anime.title}' was not found on ${activePlugin.name}.")
                         return@launch
                     }
 
-                    resolutionState = StreamResolutionState.Loading("Fetching episode nodes...")
-                    val episodes = PluginBridge.getEpisodes(context, slug, authority = authority)
                     val targetEp = episodes.firstOrNull { it.num == episode.episodeNumber.toDouble() }
                         ?: episodes.firstOrNull { Math.abs(it.num - episode.episodeNumber) < 0.1 }
                         ?: episodes.firstOrNull()
@@ -1063,60 +1141,45 @@ fun PlayerDialog(
         }
     }
 
-    // Native back press handling: close floating Playback Settings first, then exit landscape, then close player
+    // Native back press handling: close floating Playback Settings first, then exit fullscreen, then close player
     BackHandler {
         when {
             showPlaybackSettingsModal -> showPlaybackSettingsModal = false
-            isLandscape -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            isLandscape -> {
+                isPortraitFullscreen = false
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            isPortraitFullscreen -> isPortraitFullscreen = false
             else -> onDismiss()
         }
     }
 
-    // Immersive mode & display cutout handling
-    DisposableEffect(activity, isLandscape) {
+    // Immersive mode & display cutout handling (both portrait and landscape fullscreen)
+    DisposableEffect(activity, isFullscreenMode, isLandscape) {
         val win = activity?.window
         if (win != null) {
-            if (isLandscape) {
-                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val lp = win.attributes
-                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    win.attributes = lp
-                }
-                win.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-                win.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
-                win.statusBarColor = android.graphics.Color.TRANSPARENT
-                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val lp = win.attributes
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                win.attributes = lp
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = win.attributes
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                win.attributes = lp
+            }
+            win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            win.statusBarColor = android.graphics.Color.TRANSPARENT
+            win.navigationBarColor = android.graphics.Color.TRANSPARENT
+            WindowCompat.setDecorFitsSystemWindows(win, false)
 
-                WindowCompat.setDecorFitsSystemWindows(win, false)
-                val insetsController = WindowCompat.getInsetsController(win, win.decorView)
-                insetsController.isAppearanceLightStatusBars = false
-                insetsController.isAppearanceLightNavigationBars = false
+            val insetsController = WindowCompat.getInsetsController(win, win.decorView)
+            insetsController.isAppearanceLightStatusBars = false
+            insetsController.isAppearanceLightNavigationBars = false
+            if (isFullscreenMode) {
                 insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 insetsController.hide(WindowInsetsCompat.Type.systemBars())
-
-                val flags = (
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    )
-                win.decorView.systemUiVisibility = flags
-                win.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
-                    if ((visibility and View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
-                        win.decorView.systemUiVisibility = flags
-                        insetsController.hide(WindowInsetsCompat.Type.systemBars())
-                    }
-                }
             } else {
-                win.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-                win.decorView.setOnSystemUiVisibilityChangeListener(null)
-                WindowCompat.setDecorFitsSystemWindows(win, false)
-                val insetsController = WindowCompat.getInsetsController(win, win.decorView)
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -1125,9 +1188,13 @@ fun PlayerDialog(
             if (w != null) {
                 val insetsController = WindowCompat.getInsetsController(w, w.decorView)
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val lp = w.attributes
-                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    w.attributes = lp
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = w.attributes
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     w.attributes = lp
                 }
                 w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
@@ -1296,6 +1363,8 @@ fun PlayerDialog(
                     }
                     var videoEffectsDisabledByError by remember(streamUrl) { mutableStateOf(false) }
                     var animeRebuildGeneration by remember(streamUrl) { mutableIntStateOf(0) }
+                    var measuredVideoAspectRatio by remember(streamUrl) { mutableFloatStateOf(16f / 9f) }
+                    var detectedVideoFrameRate by remember(streamUrl) { mutableFloatStateOf(0f) }
                     val exoVideoEffectsHolder = remember(streamUrl) { ExoVideoEffectsHolder() }
                     val animeStatusTracker = remember(streamUrl) {
                         AnimeShaderStatusTracker { status ->
@@ -1349,6 +1418,17 @@ fun PlayerDialog(
                         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
                             .setInitialBitrateEstimate(5_000_000L)
                             .build()
+                        val renderersFactory = object : DefaultRenderersFactory(context) {
+                            override fun buildAudioSink(
+                                context: Context,
+                                enableFloatOutput: Boolean,
+                                enableAudioOutputPlaybackParams: Boolean
+                            ): AudioSink = DefaultAudioSink.Builder(context)
+                                .setEnableFloatOutput(enableFloatOutput)
+                                .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                                .setAudioProcessors(arrayOf(audioDelayProcessor))
+                                .build()
+                        }
 
                         val upscaleForBuild = CatalogConfig.animeUpscaleEnabled
                         val sharpenForBuild = CatalogConfig.animeLineSharpening
@@ -1356,6 +1436,7 @@ fun PlayerDialog(
                         val strengthForBuild = CatalogConfig.animeSharpenStrength
                         val debandForBuild = CatalogConfig.animeDebandEnabled
                         val target4kForBuild = CatalogConfig.animeTarget4kEnabled
+                        val colorGradingForBuild = CatalogConfig.animeColorProfile != AnimeColorProfile.NATURAL || splitCompareEnabled
                         val animeVideoEffects = if (videoEffectsDisabledByError) {
                             emptyList()
                         } else {
@@ -1367,11 +1448,13 @@ fun PlayerDialog(
                                 sharpenStrength = strengthForBuild,
                                 debandEnabled = debandForBuild,
                                 target4kEnabled = target4kForBuild,
+                                colorGradingEnabled = colorGradingForBuild,
+                                liveRenderState = liveRenderState,
                                 statusTracker = animeStatusTracker,
                             )
                         }
 
-                        ExoPlayer.Builder(context)
+                        ExoPlayer.Builder(context, renderersFactory)
                             .setBandwidthMeter(bandwidthMeter)
                             .setTrackSelector(trackSelector)
                             .setMediaSourceFactory(mediaSourceFactory)
@@ -1403,6 +1486,7 @@ fun PlayerDialog(
                                     sharpenStrength = strengthForBuild,
                                     debandEnabled = debandForBuild,
                                     target4kEnabled = target4kForBuild,
+                                    colorGradingEnabled = colorGradingForBuild,
                                 )
 
                                 setMediaItem(mediaItem)
@@ -1418,7 +1502,25 @@ fun PlayerDialog(
                                         isPlaying = playing
                                     }
 
+                                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                                        if (videoSize.width > 0 && videoSize.height > 0) {
+                                            val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                                                videoSize.height.toFloat()
+                                            if (ratio in 0.2f..5.0f) {
+                                                measuredVideoAspectRatio = ratio
+                                            }
+                                        }
+                                        val fps = videoFormat?.frameRate ?: 0f
+                                        if (fps in 10f..120f) {
+                                            detectedVideoFrameRate = fps
+                                        }
+                                    }
+
                                     override fun onTracksChanged(tracks: Tracks) {
+                                        val fps = videoFormat?.frameRate ?: 0f
+                                        if (fps in 10f..120f) {
+                                            detectedVideoFrameRate = fps
+                                        }
                                         val parsed = extractEmbeddedAudioTracks(tracks, selectedAudioType)
                                         embeddedAudioTracks = parsed
                                         val active = parsed.firstOrNull { it.isSelected }
@@ -1574,7 +1676,8 @@ fun PlayerDialog(
                         appliedSubSignatureRef.value = currentSubSignature
                     }
 
-                    // Debounced clean ExoPlayer rebuild when Anime4K toggles change
+                    // Debounced clean ExoPlayer rebuild when Anime4K / color pipeline toggles change
+                    val needsColorGradingOrSplit = animeColorProfile != AnimeColorProfile.NATURAL || splitCompareEnabled
                     LaunchedEffect(
                         exoPlayer,
                         animeUpscaleEnabled,
@@ -1583,6 +1686,7 @@ fun PlayerDialog(
                         animeSharpenStrength,
                         animeDebandEnabled,
                         animeTarget4kEnabled,
+                        needsColorGradingOrSplit,
                     ) {
                         if (
                             exoVideoEffectsHolder.matches(
@@ -1592,11 +1696,12 @@ fun PlayerDialog(
                                 animeSharpenStrength,
                                 animeDebandEnabled,
                                 animeTarget4kEnabled,
+                                needsColorGradingOrSplit,
                             )
                         ) {
                             return@LaunchedEffect
                         }
-                        if (!exoVideoEffectsHolder.pipelineConfigured && !animeUpscaleEnabled && !lineSharpeningEnabled) {
+                        if (!exoVideoEffectsHolder.pipelineConfigured && !animeUpscaleEnabled && !lineSharpeningEnabled && !needsColorGradingOrSplit) {
                             exoVideoEffectsHolder.update(
                                 false,
                                 false,
@@ -1605,6 +1710,7 @@ fun PlayerDialog(
                                 animeSharpenStrength,
                                 animeDebandEnabled,
                                 animeTarget4kEnabled,
+                                false,
                             )
                             return@LaunchedEffect
                         }
@@ -1613,6 +1719,46 @@ fun PlayerDialog(
                         resumePlayWhenReadyRef.value = exoPlayer.playWhenReady || exoPlayer.isPlaying
                         videoEffectsDisabledByError = false
                         animeRebuildGeneration += 1
+                    }
+
+                    // Dual subtitles: asynchronously load & parse secondary subtitle track cues
+                    LaunchedEffect(streamUrl, secondarySubtitleTrack, openSubtitleTracks, useOpenSubtitle) {
+                        val targetLabel = secondarySubtitleTrack
+                        if (targetLabel.isNullOrBlank()) {
+                            secondaryCues = emptyList()
+                            return@LaunchedEffect
+                        }
+                        val validSourceSubs = filterPlayableSourceSubtitles(stream.subtitles)
+                        val pool = if (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) {
+                            (openSubtitleTracks + validSourceSubs).distinctBy { it.url }
+                        } else {
+                            validSourceSubs
+                        }
+                        val sub = pool.firstOrNull { it.lang.equals(targetLabel, ignoreCase = true) }
+                        secondaryCues = if (sub != null) {
+                            SecondarySubtitleHelper.loadCues(sub.url, stream.referer)
+                        } else {
+                            emptyList()
+                        }
+                    }
+
+                    // Auto-skip OP/ED segments once per segment when enabled
+                    LaunchedEffect(exoPlayer, activeSkipSegment, autoSkipIntroOutro, currentPositionMs, isControlsLocked) {
+                        val seg = activeSkipSegment ?: return@LaunchedEffect
+                        if (!autoSkipIntroOutro || isControlsLocked) return@LaunchedEffect
+                        val segKey = "${seg.type}_${seg.startMs}"
+                        if (segKey in autoSkippedSegmentKeys) return@LaunchedEffect
+                        if (currentPositionMs >= seg.endMs - 1500L) return@LaunchedEffect
+
+                        autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
+                        val returnPos = currentPositionMs
+                        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+                        val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
+                        pendingUndoSkip = seg to returnPos
+                        exoPlayer.seekTo(target)
+                        currentPositionMs = target
+                        resumePositionRef.longValue = target
+                        latestOnSaveProgress?.invoke(target, maxDur)
                     }
 
                     // Pause/resume cleanly across lifecycle changes (while preserving PiP playback)
@@ -1890,21 +2036,79 @@ fun PlayerDialog(
                         }
                     }
 
+                    val density = LocalDensity.current.density
+                    var viewportWidthDp by remember(context) { mutableFloatStateOf(0f) }
+                    var viewportHeightDp by remember(context) { mutableFloatStateOf(0f) }
+                    val latestResizeMode by rememberUpdatedState(
+                        if (effectiveInPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else pictureMode.exoResizeMode
+                    )
+
                     val playerView = remember(context) {
                         PlayerView(context).apply {
                             this.player = exoPlayer
                             useController = false
+                            setEnableComposeSurfaceSyncWorkaround(true)
                             this.resizeMode = resizeMode
-                            applyCaptionStyle(context, subtitleView, captionStyle)
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER
                             )
+                            ensurePlayerViewCentered(this, resizeMode)
                         }
                     }
 
-                    LaunchedEffect(playerView, captionStyle) {
-                        applyCaptionStyle(context, playerView.subtitleView, captionStyle)
+                    DisposableEffect(playerView) {
+                        val layoutListener = View.OnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                            val w = right - left
+                            val h = bottom - top
+                            val oldW = oldRight - oldLeft
+                            val oldH = oldBottom - oldTop
+                            if (w > 0 && h > 0 && density > 0f) {
+                                viewportWidthDp = w / density
+                                viewportHeightDp = h / density
+                            }
+                            if (w != oldW || h != oldH) {
+                                val pv = v as? PlayerView ?: return@OnLayoutChangeListener
+                                ensurePlayerViewCentered(pv, latestResizeMode)
+                                pv.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
+                                pv.post { if (pv.isAttachedToWindow) pv.requestLayout() }
+                            }
+                        }
+                        playerView.addOnLayoutChangeListener(layoutListener)
+                        onDispose {
+                            playerView.removeOnLayoutChangeListener(layoutListener)
+                        }
+                    }
+
+                    LaunchedEffect(
+                        playerView,
+                        captionStyle,
+                        isLandscape,
+                        effectiveInPip,
+                        isFullscreenMode,
+                        viewportWidthDp,
+                        viewportHeightDp,
+                        measuredVideoAspectRatio,
+                        pictureMode,
+                        showControls
+                    ) {
+                        val usePortraitOverlay = !isLandscape && isFullscreenMode && !effectiveInPip
+                        ensureSubtitleParentForMode(playerView, useFullViewportOverlay = usePortraitOverlay)
+                        applyCaptionStyle(
+                            context = context,
+                            subtitleView = playerView.subtitleView,
+                            style = captionStyle,
+                            isLandscape = isLandscape,
+                            isInPip = effectiveInPip,
+                            isFullscreen = isFullscreenMode,
+                            viewportWidthDp = viewportWidthDp,
+                            viewportHeightDp = viewportHeightDp,
+                            videoAspectRatio = measuredVideoAspectRatio,
+                            videoFillsHeight = pictureMode == VideoPictureMode.COVER || pictureMode == VideoPictureMode.STRETCH,
+                            isClassic43 = pictureMode == VideoPictureMode.CLASSIC_4_3,
+                            areControlsVisible = showControls
+                        )
                     }
 
                     LaunchedEffect(playerView, subtitlesEnabled, selectedSubtitleTrack) {
@@ -1921,18 +2125,19 @@ fun PlayerDialog(
                         }
                     }
 
-                    LaunchedEffect(playerView, exoPlayer, pictureMode, effectiveInPip) {
+                    LaunchedEffect(playerView, exoPlayer, pictureMode, effectiveInPip, isLandscape, isFullscreenMode, measuredVideoAspectRatio) {
                         val targetResize = if (effectiveInPip) {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
                         } else {
                             pictureMode.exoResizeMode
                         }
-                        playerView.resizeMode = targetResize
+                        ensurePlayerViewCentered(playerView, targetResize)
                         exoPlayer.videoScalingMode = if (!effectiveInPip && pictureMode == VideoPictureMode.COVER) {
                             C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
                         } else {
                             C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                         }
+                        playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
                         playerView.requestLayout()
                     }
 
@@ -1955,25 +2160,89 @@ fun PlayerDialog(
                     }
 
                     PlayerSoundBoostEffect(exoPlayer, soundBoostLevel) { soundBoostUnavailable = it }
+                    PlayerAudioNightModeEffect(exoPlayer, nightModeAudio) { nightModeUnavailable = it }
+
+                    // Display Refresh Rate Matching (24fps / 120Hz judder fix on Android 11+)
+                    DisposableEffect(playerView, detectedVideoFrameRate, matchDisplayFrameRate, effectiveInPip) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            val surface = (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface
+                            if (surface != null && surface.isValid) {
+                                val targetRate = if (matchDisplayFrameRate && !effectiveInPip && detectedVideoFrameRate > 0f) {
+                                    detectedVideoFrameRate
+                                } else {
+                                    0f
+                                }
+                                runCatching {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        surface.setFrameRate(
+                                            targetRate,
+                                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+                                        )
+                                    } else {
+                                        surface.setFrameRate(
+                                            targetRate,
+                                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        onDispose {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val surface = (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface
+                                if (surface != null && surface.isValid) {
+                                    runCatching {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            surface.setFrameRate(
+                                                0f,
+                                                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+                                            )
+                                        } else {
+                                            surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    fun skipSegmentTo(seg: SkipSegment) {
+                        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+                        val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
+                        exoPlayer.seekTo(target)
+                        currentPositionMs = target
+                        resumePositionRef.longValue = target
+                        latestOnSaveProgress?.invoke(target, maxDur)
+                        aspectRatioToastMessage = seg.label.replace("Skip ", "Skipped ")
+                    }
 
                     @Composable
                     fun VideoSurface(modifier: Modifier = Modifier) {
                         val baseScaleX = when {
                             effectiveInPip -> 1f
                             pictureMode == VideoPictureMode.CLASSIC_4_3 -> 0.75f
-                            !isLandscape && pictureMode == VideoPictureMode.COVER -> 1.18f
-                            !isLandscape && pictureMode == VideoPictureMode.STRETCH -> 1.16f
+                            !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
+                            !isFullscreenMode && pictureMode == VideoPictureMode.STRETCH -> 1.16f
                             else -> 1f
                         }
                         val baseScaleY = when {
                             effectiveInPip -> 1f
-                            !isLandscape && pictureMode == VideoPictureMode.COVER -> 1.18f
+                            !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
                             else -> 1f
                         }
                         val zoomFactor = if (effectiveInPip) 1f else videoZoom
 
                         Box(
-                            modifier = modifier.clipToBounds(),
+                            modifier = modifier
+                                .clipToBounds()
+                                .onSizeChanged { size ->
+                                    if (size.width > 0 && size.height > 0 && density > 0f) {
+                                        viewportWidthDp = size.width / density
+                                        viewportHeightDp = size.height / density
+                                    }
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             AndroidView(
@@ -1983,6 +2252,13 @@ fun PlayerDialog(
                                 },
                                 update = { pv ->
                                     if (pv.player != exoPlayer) pv.player = exoPlayer
+                                    val targetResize = if (effectiveInPip) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    } else {
+                                        pictureMode.exoResizeMode
+                                    }
+                                    val sizeChangedBefore = pv.resizeMode != targetResize
+                                    ensurePlayerViewCentered(pv, targetResize)
                                     val showCaptions = subtitlesEnabled && selectedSubtitleTrack != "Off"
                                     pv.subtitleView?.let { sv ->
                                         val targetVis = if (showCaptions) View.VISIBLE else View.GONE
@@ -1993,13 +2269,7 @@ fun PlayerDialog(
                                             sv.visibility = targetVis
                                         }
                                     }
-                                    val targetResize = if (effectiveInPip) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    } else {
-                                        pictureMode.exoResizeMode
-                                    }
-                                    if (pv.resizeMode != targetResize) {
-                                        pv.resizeMode = targetResize
+                                    if (sizeChangedBefore) {
                                         pv.requestLayout()
                                     }
                                 },
@@ -2010,11 +2280,29 @@ fun PlayerDialog(
                                         scaleY = baseScaleY * zoomFactor
                                     }
                             )
+
+                            val secondaryLine = activeSecondaryText
+                            if (!effectiveInPip && !secondaryLine.isNullOrBlank()) {
+                                SecondarySubtitleBanner(
+                                    text = secondaryLine,
+                                    textColor = Color(captionStyle.textColor.argb),
+                                    backgroundArgb = captionStyle.background.argb,
+                                    isBold = captionStyle.isBold,
+                                    compact = !isFullscreenMode,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(
+                                            top = if (isFullscreenMode && !showControls) 18.dp else 10.dp,
+                                            start = 20.dp,
+                                            end = 20.dp
+                                        )
+                                )
+                            }
                         }
                     }
 
                     // ══════════════════════════════════════════════════════════════
-                    // CONDITIONAL LAYOUT: PIP FULL-BLEED VS PORTRAIT VS LANDSCAPE
+                    // CONDITIONAL LAYOUT: PIP FULL-BLEED VS PORTRAIT INLINE VS FULLSCREEN (PORTRAIT OR LANDSCAPE)
                     // ══════════════════════════════════════════════════════════════
                     if (effectiveInPip) {
                         Box(
@@ -2024,7 +2312,7 @@ fun PlayerDialog(
                         ) {
                             VideoSurface(modifier = Modifier.fillMaxSize())
                         }
-                    } else if (!isLandscape) {
+                    } else if (!isFullscreenMode) {
                         // ──────────────────────────────────────────────────────────
                         // PORTRAIT MODE — Wired to KanimePortraitPlayerScreen
                         // ──────────────────────────────────────────────────────────
@@ -2090,14 +2378,19 @@ fun PlayerDialog(
                                     compact = true,
                                     bottomPadding = if (showControls) 56.dp else 12.dp,
                                     endPadding = 12.dp,
-                                    onSkip = { seg ->
-                                        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
-                                        val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
-                                        exoPlayer.seekTo(target)
-                                        currentPositionMs = target
-                                        resumePositionRef.longValue = target
-                                        latestOnSaveProgress?.invoke(target, maxDur)
-                                        aspectRatioToastMessage = seg.label.replace("Skip ", "Skipped ")
+                                    onSkip = ::skipSegmentTo
+                                )
+                                AutoSkipUndoOverlay(
+                                    undoState = pendingUndoSkip,
+                                    compact = true,
+                                    bottomPadding = if (showControls) 56.dp else 12.dp,
+                                    endPadding = 12.dp,
+                                    onUndo = { (_, originalPosMs) ->
+                                        exoPlayer.seekTo(originalPosMs)
+                                        currentPositionMs = originalPosMs
+                                        resumePositionRef.longValue = originalPosMs
+                                        pendingUndoSkip = null
+                                        aspectRatioToastMessage = "Restored before skip"
                                     }
                                 )
                             },
@@ -2107,6 +2400,7 @@ fun PlayerDialog(
                             },
                             onSettingsClick = { showSettingsSheet = true },
                             onFullscreenClick = {
+                                isPortraitFullscreen = false
                                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                             },
                             onToggleControls = { showControls = !showControls },
@@ -2353,22 +2647,31 @@ fun PlayerDialog(
                                 SkipSegmentOverlay(
                                     segment = if (isControlsLocked || showPlaybackSettingsModal) null else activeSkipSegment,
                                     compact = false,
-                                    bottomPadding = if (showControls) 120.dp else 24.dp,
+                                    bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
                                     endPadding = 28.dp,
-                                    onSkip = { seg ->
-                                        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
-                                        val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
-                                        exoPlayer.seekTo(target)
-                                        currentPositionMs = target
-                                        resumePositionRef.longValue = target
-                                        latestOnSaveProgress?.invoke(target, maxDur)
-                                        aspectRatioToastMessage = seg.label.replace("Skip ", "Skipped ")
+                                    onSkip = ::skipSegmentTo
+                                )
+                                AutoSkipUndoOverlay(
+                                    undoState = if (isControlsLocked || showPlaybackSettingsModal) null else pendingUndoSkip,
+                                    compact = false,
+                                    bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
+                                    endPadding = 28.dp,
+                                    onUndo = { (_, originalPosMs) ->
+                                        exoPlayer.seekTo(originalPosMs)
+                                        currentPositionMs = originalPosMs
+                                        resumePositionRef.longValue = originalPosMs
+                                        pendingUndoSkip = null
+                                        aspectRatioToastMessage = "Restored before skip"
                                     }
                                 )
                             },
                             onBack = {
                                 showPlaybackSettingsModal = false
-                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                isControlsLocked = false
+                                isPortraitFullscreen = false
+                                if (isLandscape) {
+                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
                             },
                             onToggleControls = {
                                 if (!isControlsLocked) {
@@ -2467,9 +2770,23 @@ fun PlayerDialog(
                             onPipClick = {
                                 enterPipMode()
                             },
+                            onRotateScreenClick = {
+                                showPlaybackSettingsModal = false
+                                if (isLandscape) {
+                                    isPortraitFullscreen = true
+                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                } else {
+                                    isPortraitFullscreen = false
+                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                }
+                            },
                             onExitFullscreenClick = {
                                 showPlaybackSettingsModal = false
-                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                isControlsLocked = false
+                                isPortraitFullscreen = false
+                                if (isLandscape) {
+                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                }
                             },
                             onSelectQualityOption = { opt ->
                                 when {
@@ -2579,9 +2896,11 @@ fun PlayerDialog(
                     .padding(top = 70.dp)
                     .zIndex(25f)
             ) {
-                GlassSurface(
+                Surface(
                     shape = PillShape,
-                    overMedia = true
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 4.dp
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2596,7 +2915,6 @@ fun PlayerDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = aspectRatioToastMessage ?: "",
-                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -2723,59 +3041,45 @@ fun PlayerDialog(
                         PlayerSettingsRow(
                             icon = Icons.Default.PictureInPicture,
                             title = "Picture-in-Picture",
-                            subtitle = "Float video in a mini window",
+                            subtitle = "",
                             onClick = {
                                 showSettingsSheet = false
                                 enterPipTrigger?.invoke()
                             }
                         )
 
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SkipNext,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = "Auto-Play Next Episode",
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = if (autoPlayNext) "Enabled" else "Disabled",
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
-                                Switch(
-                                    checked = autoPlayNext,
-                                    onCheckedChange = { nextState ->
-                                        onToggleAutoPlayNext?.invoke(nextState)
-                                        aspectRatioToastMessage = if (nextState) "Auto-Play Next Episode enabled" else "Auto-Play Next Episode disabled"
-                                    }
-                                )
+                        PlayerSettingsSwitchRow(
+                            icon = Icons.Default.SkipNext,
+                            title = "Auto-Play Next Episode",
+                            subtitle = if (autoPlayNext) "Enabled" else "Disabled",
+                            checked = autoPlayNext,
+                            onCheckedChange = { nextState ->
+                                onToggleAutoPlayNext?.invoke(nextState)
+                                aspectRatioToastMessage = if (nextState) "Auto-Play Next Episode enabled" else "Auto-Play Next Episode disabled"
                             }
-                        }
+                        )
+
+                        PlayerSettingsSwitchRow(
+                            icon = Icons.Default.FastForward,
+                            title = "Auto-Skip Intro / Outro",
+                            subtitle = if (autoSkipIntroOutro) "Auto-skips with Undo option" else "Tap button to skip",
+                            checked = autoSkipIntroOutro,
+                            onCheckedChange = { next ->
+                                CatalogConfig.setAutoSkipIntroOutro(next)
+                                aspectRatioToastMessage = if (next) "Auto-Skip Intro/Outro enabled" else "Auto-Skip Intro/Outro disabled"
+                            }
+                        )
+
+                        PlayerSettingsSwitchRow(
+                            icon = Icons.Default.Speed,
+                            title = "Match Display Refresh Rate",
+                            subtitle = if (matchDisplayFrameRate) "Syncs 24fps on Android 11+" else "Use system refresh rate",
+                            checked = matchDisplayFrameRate,
+                            onCheckedChange = { next ->
+                                CatalogConfig.setMatchDisplayFrameRate(next)
+                                aspectRatioToastMessage = if (next) "Refresh rate matching enabled" else "Refresh rate matching off"
+                            }
+                        )
 
                         Spacer(modifier = Modifier.height(6.dp))
                     }
@@ -2830,19 +3134,13 @@ fun PlayerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Auto select stream",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Pick the stream most like your last choice for this title",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            Text(
+                                text = "Auto select stream",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(
                                 checked = autoSelectStream,
                                 onCheckedChange = { autoSelectStream = it },
@@ -3043,7 +3341,7 @@ fun PlayerDialog(
                                 .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            listOf("Tracks", "Customize Style").forEachIndexed { idx, tabLabel ->
+                            listOf("Tracks", "Style").forEachIndexed { idx, tabLabel ->
                                 val selected = subtitleSheetTab == idx
                                 Surface(
                                     onClick = { subtitleSheetTab = idx },
@@ -3074,19 +3372,13 @@ fun PlayerDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Enable Subtitles",
+                                        text = "Subtitles",
                                         color = MaterialTheme.colorScheme.onSurface,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Text(
-                                        text = if (subtitlesEnabled) "Captions are currently visible" else "Captions are turned off",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
                                 Switch(
                                     checked = subtitlesEnabled,
                                     onCheckedChange = { subtitlesEnabled = it },
@@ -3368,6 +3660,57 @@ fun PlayerDialog(
                             }
                             subOptions.add("Off")
 
+                            val secondaryPool = remember(openSubtitleTracks, sourceValidSubtitles, canUseOpenSub, useOpenSubtitle) {
+                                val list = mutableListOf<String>()
+                                if (canUseOpenSub && useOpenSubtitle) {
+                                    openSubtitleTracks.forEach { sub ->
+                                        if (list.none { it.equals(sub.lang, ignoreCase = true) }) list.add(sub.lang)
+                                    }
+                                }
+                                sourceValidSubtitles.forEach { sub ->
+                                    if (list.none { it.equals(sub.lang, ignoreCase = true) }) list.add(sub.lang)
+                                }
+                                list.toList()
+                            }
+
+                            if (secondaryPool.size > 1) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(bottom = 10.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.player_subtitle_dual_title),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = secondarySubtitleTrack == null,
+                                            onClick = { secondarySubtitleTrack = null },
+                                            label = { Text(stringResource(R.string.player_subtitle_dual_off)) },
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        secondaryPool.forEach { trackLang ->
+                                            val selected = secondarySubtitleTrack.equals(trackLang, ignoreCase = true)
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    secondarySubtitleTrack = if (selected) null else trackLang
+                                                },
+                                                label = { Text(formatShortSubtitleLabel(trackLang)) },
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             LazyColumn(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
@@ -3390,7 +3733,6 @@ fun PlayerDialog(
                                         },
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -3530,6 +3872,37 @@ fun PlayerDialog(
                                     Switch(
                                         checked = captionStyle.isBold,
                                         onCheckedChange = { bold -> CatalogConfig.updateCaptionStyle { it.copy(isBold = bold) } },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MaterialTheme.colorScheme.onSurface,
+                                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.player_subtitle_preserve_styles),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.player_subtitle_preserve_styles_desc),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Switch(
+                                        checked = captionStyle.preserveEmbeddedStyles,
+                                        onCheckedChange = { preserve ->
+                                            CatalogConfig.updateCaptionStyle { it.copy(preserveEmbeddedStyles = preserve) }
+                                        },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = MaterialTheme.colorScheme.onSurface,
                                             checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -3804,6 +4177,23 @@ fun PlayerDialog(
                             item(key = "sound_booster") {
                                 SoundBoosterControls(soundBoostLevel, soundBoostUnavailable, CatalogConfig::setSoundBoostLevel)
                             }
+                            item(key = "night_mode_audio") {
+                                NightModeAudioRow(
+                                    enabled = nightModeAudio,
+                                    supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
+                                    unavailable = nightModeUnavailable,
+                                    onToggle = { enabled ->
+                                        CatalogConfig.setNightModeAudio(enabled)
+                                        aspectRatioToastMessage = if (enabled) "Night Mode Audio: ON" else "Night Mode Audio: OFF"
+                                    }
+                                )
+                            }
+                            item(key = "audio_delay_sync") {
+                                AudioDelayControls(
+                                    offsetMs = audioDelayMs,
+                                    onOffsetChange = { audioDelayMs = it }
+                                )
+                            }
                             if (embeddedAudioTracks.size > 1) {
                                 item(key = "embedded_audio_header") {
                                     Text(
@@ -3826,7 +4216,6 @@ fun PlayerDialog(
                                         },
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -3906,7 +4295,6 @@ fun PlayerDialog(
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -4030,14 +4418,7 @@ fun PlayerDialog(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Select an installed KAnime source plugin for streaming",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4045,7 +4426,7 @@ fun PlayerDialog(
                         ) {
                             listOf(
                                 "Installed" to "Installed ($installedCount)",
-                                "All Plugins" to "All Plugins (${availablePlugins.size})"
+                                "All Plugins" to "All (${availablePlugins.size})"
                             ).forEach { (tabKey, tabLabel) ->
                                 val isChosen = sourceFilterTab == tabKey
                                 FilterChip(
@@ -4149,7 +4530,6 @@ fun PlayerDialog(
                                         },
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -4397,7 +4777,6 @@ fun PlayerDialog(
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -4405,19 +4784,13 @@ fun PlayerDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = mode.title,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                            Text(
-                                                text = mode.subtitle,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
+                                        Text(
+                                            text = mode.title,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         if (isSelected) {
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
@@ -4523,7 +4896,6 @@ fun PlayerDialog(
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -4541,19 +4913,13 @@ fun PlayerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Anime4K 2x Upscaler",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${animeUpscaleQuality.label} + anti-ringing Catmull-Rom",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            Text(
+                                text = "Anime4K 2x Upscaler",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(
                                 checked = animeUpscaleEnabled,
                                 onCheckedChange = {
@@ -4611,19 +4977,13 @@ fun PlayerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Anime Line Sharpening",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "CNN restore, HQ darken/thin & halo-free ink sharpening",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            Text(
+                                text = "Anime Line Sharpening",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(
                                 checked = lineSharpeningEnabled,
                                 onCheckedChange = {
@@ -4674,19 +5034,13 @@ fun PlayerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Pre-Deband & Gradient Smooth",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Removes 8-bit sky banding & compression blocks pre-upscale",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            Text(
+                                text = "Pre-Deband",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(
                                 checked = animeDebandEnabled,
                                 onCheckedChange = {
@@ -4701,19 +5055,13 @@ fun PlayerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "4K Super-Sampling Target (2160p)",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Preserves full 3840×2160 output on mid/flagship GPUs",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
+                            Text(
+                                text = "4K Target (2160p)",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(
                                 checked = animeTarget4kEnabled,
                                 onCheckedChange = {
@@ -4723,10 +5071,224 @@ fun PlayerDialog(
                             )
                         }
 
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Anime Color Profile",
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AnimeColorProfile.entries.forEach { profile ->
+                                    val selected = animeColorProfile == profile
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            CatalogConfig.setAnimeColorProfile(profile)
+                                            aspectRatioToastMessage = "Color: ${profile.label}"
+                                        },
+                                        label = { Text(profile.label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                            labelColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = animeColorProfile.description,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Before / After Split Compare",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Left: Original • Right: Anime4K + Color",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Switch(
+                                checked = splitCompareEnabled,
+                                onCheckedChange = { enabled ->
+                                    splitCompareEnabled = enabled
+                                    if (enabled) splitCompareRatio = 0.5f
+                                }
+                            )
+                        }
+
+                        if (splitCompareEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Orig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = splitCompareRatio,
+                                    onValueChange = { splitCompareRatio = it },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("Enh", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            TextButton(
+                                onClick = { showEnhanceSheet = false },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("Inspect Fullscreen")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Match Display Refresh Rate",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        "Sync 24fps anime motion to reduce panning stutter"
+                                    } else {
+                                        "Requires Android 11+ (API 30)"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Switch(
+                                checked = matchDisplayFrameRate,
+                                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                                onCheckedChange = { enabled ->
+                                    CatalogConfig.setMatchDisplayFrameRate(enabled)
+                                    aspectRatioToastMessage = if (enabled) "Display frame-rate match: ON" else "Display frame-rate match: OFF"
+                                }
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
             }
+
+            // Floating compact Split-Screen Compare slider pill when inspecting fullscreen
+            if (!effectiveInPip && splitCompareEnabled && !showEnhanceSheet) {
+                Surface(
+                    shape = PillShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                        .widthIn(max = 420.dp)
+                        .zIndex(14f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Orig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(
+                            value = splitCompareRatio,
+                            onValueChange = { splitCompareRatio = it },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("Enh", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        IconButton(
+                            onClick = { splitCompareEnabled = false },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close compare", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = subtitle,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
         }
     }
 }
@@ -4743,7 +5305,6 @@ private fun PlayerSettingsRow(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        border = if (highlighted) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -4764,20 +5325,22 @@ private fun PlayerSettingsRow(
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Text(
-                        text = subtitle,
-                        color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Icon(
@@ -4806,6 +5369,8 @@ private class ExoVideoEffectsHolder {
     private var debandEnabled = true
     @Volatile
     private var target4kEnabled = false
+    @Volatile
+    private var colorGradingEnabled = false
 
     fun update(
         pipelineConfigured: Boolean,
@@ -4815,6 +5380,7 @@ private class ExoVideoEffectsHolder {
         sharpenStrength: AnimeSharpenStrength,
         debandEnabled: Boolean,
         target4kEnabled: Boolean,
+        colorGradingEnabled: Boolean,
     ) {
         this.pipelineConfigured = pipelineConfigured
         this.upscaleEnabled = upscaleEnabled
@@ -4823,6 +5389,7 @@ private class ExoVideoEffectsHolder {
         this.sharpenStrength = sharpenStrength
         this.debandEnabled = debandEnabled
         this.target4kEnabled = target4kEnabled
+        this.colorGradingEnabled = colorGradingEnabled
     }
 
     fun matches(
@@ -4832,13 +5399,102 @@ private class ExoVideoEffectsHolder {
         sharpenStrength: AnimeSharpenStrength,
         debandEnabled: Boolean,
         target4kEnabled: Boolean,
+        colorGradingEnabled: Boolean,
     ): Boolean =
         this.upscaleEnabled == upscaleEnabled &&
             this.lineSharpenEnabled == lineSharpenEnabled &&
             this.quality == quality &&
             this.sharpenStrength == sharpenStrength &&
             this.debandEnabled == debandEnabled &&
-            this.target4kEnabled == target4kEnabled
+            this.target4kEnabled == target4kEnabled &&
+            this.colorGradingEnabled == colorGradingEnabled
+}
+
+@Composable
+private fun SecondarySubtitleBanner(
+    text: String,
+    textColor: Color,
+    backgroundArgb: Int,
+    isBold: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (backgroundArgb == android.graphics.Color.TRANSPARENT) {
+        Color.Black.copy(alpha = 0.56f)
+    } else {
+        Color(backgroundArgb)
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 3.dp else 5.dp)
+    ) {
+        Text(
+            text = text,
+            color = textColor,
+            fontFamily = GeistFontFamily,
+            fontSize = if (compact) 11.5.sp else 14.5.sp,
+            fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodySmall.copy(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.85f),
+                    offset = Offset(1f, 1f),
+                    blurRadius = 3f
+                )
+            ),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.AutoSkipUndoOverlay(
+    undoState: Pair<SkipSegment, Long>?,
+    compact: Boolean,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    endPadding: androidx.compose.ui.unit.Dp,
+    onUndo: (Pair<SkipSegment, Long>) -> Unit
+) {
+    AnimatedVisibility(
+        visible = undoState != null,
+        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
+        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = endPadding, bottom = bottomPadding)
+            .zIndex(9f)
+    ) {
+        val current = undoState ?: return@AnimatedVisibility
+        Surface(
+            onClick = { onUndo(current) },
+            shape = PillShape,
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(
+                    horizontal = if (compact) 12.dp else 16.dp,
+                    vertical = if (compact) 7.dp else 10.dp
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Replay,
+                    contentDescription = null,
+                    modifier = Modifier.size(if (compact) 16.dp else 18.dp)
+                )
+                Text(
+                    text = "Undo Skip",
+                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -4859,11 +5515,11 @@ private fun BoxScope.SkipSegmentOverlay(
             .zIndex(8f)
     ) {
         val current = segment ?: return@AnimatedVisibility
-        GlassSurface(
+        Surface(
             onClick = { onSkip(current) },
             shape = PillShape,
-            overMedia = true,
-            accentTint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
         ) {
             Row(
                 modifier = Modifier.padding(
@@ -4876,12 +5532,11 @@ private fun BoxScope.SkipSegmentOverlay(
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = current.label,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(if (compact) 18.dp else 22.dp)
                 )
                 Text(
                     text = current.label,
-                    color = MaterialTheme.colorScheme.onSurface,
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -4904,9 +5559,10 @@ private fun BoxScope.DoubleTapSeekOverlay(
             .align(if (side == "left") Alignment.CenterStart else Alignment.CenterEnd)
             .padding(horizontal = if (compact) 24.dp else 64.dp)
     ) {
-        GlassSurface(
+        Surface(
             shape = PillShape,
-            overMedia = true
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Row(
                 modifier = Modifier.padding(
@@ -4924,7 +5580,6 @@ private fun BoxScope.DoubleTapSeekOverlay(
                 )
                 Text(
                     text = if (side == "left") "-${seconds}s" else "+${seconds}s",
-                    color = MaterialTheme.colorScheme.onSurface,
                     style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -5152,16 +5807,20 @@ private fun ActionPill(
     isActive: Boolean = false,
     onClick: () -> Unit
 ) {
+    val containerColor = if (isActive) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
     val contentTint = if (isActive) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    GlassSurface(
+    Surface(
         onClick = onClick,
         shape = PillShape,
-        showShadow = false,
-        accentTint = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else null,
+        color = containerColor,
         contentColor = contentTint
     ) {
         Row(
@@ -5184,6 +5843,46 @@ private fun ActionPill(
                 fontWeight = FontWeight.SemiBold
             )
         }
+    }
+}
+
+private fun ensurePlayerViewCentered(playerView: PlayerView, resizeMode: Int) {
+    if (playerView.resizeMode != resizeMode) {
+        playerView.resizeMode = resizeMode
+    }
+    enforceMatchParentCentered(playerView)
+    enforceMatchParentCentered(playerView.findViewById(androidx.media3.ui.R.id.exo_content_frame))
+    enforceMatchParentCentered(playerView.videoSurfaceView)
+}
+
+private fun enforceMatchParentCentered(view: View?) {
+    val target = view ?: return
+    val lp = target.layoutParams as? FrameLayout.LayoutParams ?: return
+    if (lp.width != FrameLayout.LayoutParams.MATCH_PARENT ||
+        lp.height != FrameLayout.LayoutParams.MATCH_PARENT ||
+        lp.gravity != Gravity.CENTER
+    ) {
+        lp.width = FrameLayout.LayoutParams.MATCH_PARENT
+        lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+        lp.gravity = Gravity.CENTER
+        target.layoutParams = lp
+    }
+}
+
+private fun ensureSubtitleParentForMode(playerView: PlayerView, useFullViewportOverlay: Boolean) {
+    val subtitleView = playerView.subtitleView ?: return
+    val contentFrame = playerView.findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_content_frame)
+    val overlayFrame = playerView.overlayFrameLayout
+    val targetParent: ViewGroup? = if (useFullViewportOverlay) overlayFrame else contentFrame
+    if (targetParent != null && subtitleView.parent !== targetParent) {
+        (subtitleView.parent as? ViewGroup)?.removeView(subtitleView)
+        targetParent.addView(
+            subtitleView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
     }
 }
 
@@ -5221,7 +5920,12 @@ private enum class VideoPictureMode(
         subtitle = "Retro 4:3 framing for classic anime",
         toastLabel = "Picture: Classic 4:3",
         exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-    )
+    );
+
+    companion object {
+        fun fromName(name: String?): VideoPictureMode =
+            entries.firstOrNull { it.name == name } ?: FIT
+    }
 }
 
 internal fun Episode.toPlayerEpisode(anime: Anime, fallbackDuration: String, spoilers: EpisodeSpoilers): PlayerEpisodeUiItem {
@@ -5258,7 +5962,7 @@ private fun formatTime(ms: Long): String {
 @Preview(name = "Player HUD Tablet", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES, device = Devices.TABLET)
 @Composable
 private fun PlayerHudPreview() {
-    KAnimeTheme(darkTheme = true, dynamicColor = false, animateTransition = false) {
+    KAnimeTheme(darkTheme = true, animateTransition = false) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -5266,19 +5970,21 @@ private fun PlayerHudPreview() {
                 .background(MaterialTheme.colorScheme.scrim)
                 .padding(16.dp)
         ) {
-            GlassSurface(
+            Surface(
                 shape = CircleShape,
-                overMedia = true,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(64.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Pause,
-                    contentDescription = "Pause",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(34.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Pause,
+                        contentDescription = "Pause",
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
             }
             Row(
                 modifier = Modifier

@@ -1,22 +1,31 @@
 package com.kanime.app.ui.theme
 
 import android.provider.Settings
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Dp
 
-/**
- * Centralized motion specs for consistent, cheap transitions across Kanime.
- */
+/** Material 3 motion tokens and reduced-motion composition local. */
 object KanimeMotion {
+    val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+    val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+
+    const val Short3 = 150
+    const val Short4 = 200
+    const val Medium1 = 250
+    const val Medium2 = 300
+    const val Medium3 = 350
+
     fun pressSpring() = spring<Float>(
-        dampingRatio = Spring.DampingRatioMediumBouncy,
+        dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = Spring.StiffnessMedium
     )
 
@@ -26,18 +35,22 @@ object KanimeMotion {
     )
 
     fun pageTween(reducedMotion: Boolean) = tween<Float>(
-        durationMillis = if (reducedMotion) 0 else 360,
-        easing = FastOutSlowInEasing
+        durationMillis = if (reducedMotion) 0 else Medium3,
+        easing = Emphasized
     )
 
     fun fadeInTween(reducedMotion: Boolean) = tween<Float>(
-        durationMillis = if (reducedMotion) 0 else 180
+        durationMillis = if (reducedMotion) 0 else Short4,
+        easing = EmphasizedDecelerate
     )
 
     fun fadeOutTween(reducedMotion: Boolean) = tween<Float>(
-        durationMillis = if (reducedMotion) 0 else 140
+        durationMillis = if (reducedMotion) 0 else Short3,
+        easing = EmphasizedAccelerate
     )
 }
+
+val LocalReducedMotion = staticCompositionLocalOf { false }
 
 @Composable
 fun rememberReduceMotion(): Boolean {

@@ -57,6 +57,7 @@ object PluginManager {
     private const val PLUGINS_JSON_FILE = "plugins.json"
     private const val PREFS_NAME = "kanime_plugin_prefs"
     private const val KEY_DISMISSED_CATALOG_VERSION = "dismissed_catalog_version"
+    private const val KEY_DISMISSED_PLUGIN_UPDATES_SIG = "dismissed_plugin_updates_sig"
     private const val KEY_LAST_FETCHED_NOTES = "last_fetched_catalog_notes"
     private const val KEY_LAST_FETCHED_VERSION = "last_fetched_catalog_version"
     private const val KEY_LAST_FETCHED_DATE = "last_fetched_catalog_date"
@@ -87,6 +88,9 @@ object PluginManager {
     private val _lastFetchedCatalogFlow = MutableStateFlow<CatalogUpdateInfo?>(null)
     val lastFetchedCatalogFlow: StateFlow<CatalogUpdateInfo?> = _lastFetchedCatalogFlow.asStateFlow()
 
+    private val _pendingUpdatePopupFlow = MutableStateFlow<CatalogUpdateInfo?>(null)
+    val pendingUpdatePopupFlow: StateFlow<CatalogUpdateInfo?> = _pendingUpdatePopupFlow.asStateFlow()
+
     private val _dismissedCatalogVersionFlow = MutableStateFlow(0)
     val dismissedCatalogVersionFlow: StateFlow<Int> = _dismissedCatalogVersionFlow.asStateFlow()
 
@@ -95,6 +99,9 @@ object PluginManager {
 
     @Volatile
     private var lastStatusCheckMs: Long = 0L
+
+    @Volatile
+    private var hasAutoCheckedRemoteThisSession: Boolean = false
 
     /**
      * Neutral fallback matching bundled assets/plugins.json — used only if asset loading fails.
@@ -702,6 +709,67 @@ object PluginManager {
         return dismissed >= version && version > 0
     }
 
+    internal fun buildPluginUpdateSignature(updatedPlugins: List<AnimeSourcePlugin>): String {
+        return updatedPlugins
+            .sortedBy { it.id }
+            .joinToString(",") { "${it.id}:${it.version}:${it.versionCode}" }
+    }
+
+    internal fun shouldTriggerUpdatePopup(
+        info: CatalogUpdateInfo,
+        dismissedCatalogVersion: Int,
+        dismissedPluginSignature: String
+    ): Boolean {
+        val hasNewCatalog = info.catalogUpdateAvailable && info.newVersion > dismissedCatalogVersion
+        val pluginSig = buildPluginUpdateSignature(info.updatedPlugins)
+        val hasNewPlugins = info.pluginUpdatesAvailable &&
+            pluginSig.isNotEmpty() &&
+            pluginSig != dismissedPluginSignature
+        return hasNewCatalog || hasNewPlugins
+    }
+
+    fun shouldShowUpdatePopup(context: Context, info: CatalogUpdateInfo): Boolean {
+        if (!info.hasAnyUpdate) return false
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val dismissedVer = sp.getInt(KEY_DISMISSED_CATALOG_VERSION, 0)
+        val dismissedSig = sp.getString(KEY_DISMISSED_PLUGIN_UPDATES_SIG, "").orEmpty()
+        _dismissedCatalogVersionFlow.value = dismissedVer
+        return shouldTriggerUpdatePopup(info, dismissedVer, dismissedSig)
+    }
+
+    fun dismissUpdatePopup(context: Context, info: CatalogUpdateInfo) {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = sp.edit()
+        if (info.catalogUpdateAvailable && info.newVersion > 0) {
+            editor.putInt(KEY_DISMISSED_CATALOG_VERSION, info.newVersion)
+            _dismissedCatalogVersionFlow.value = info.newVersion
+        }
+        val pluginSig = buildPluginUpdateSignature(info.updatedPlugins)
+        if (pluginSig.isNotEmpty()) {
+            editor.putString(KEY_DISMISSED_PLUGIN_UPDATES_SIG, pluginSig)
+        }
+        editor.apply()
+        _pendingUpdatePopupFlow.value = null
+    }
+
+    fun clearPendingUpdatePopup() {
+        _pendingUpdatePopupFlow.value = null
+    }
+
+    /**
+     * Checks catalog template and installed plugin updates once per app session when online,
+     * surfacing [pendingUpdatePopupFlow] directly in MainActivity whenever a new update exists.
+     */
+    suspend fun autoCheckUpdatesOnStartup(context: Context) {
+        if (hasAutoCheckedRemoteThisSession) return
+        checkPluginStatusAsync(context, force = true)
+        val result = checkForCatalogUpdate(context, force = true)
+        result.onSuccess { info ->
+            hasAutoCheckedRemoteThisSession = true
+            _pendingUpdatePopupFlow.value = if (shouldShowUpdatePopup(context, info)) info else null
+        }
+    }
+
     /**
      * Builds the most up-to-date "What's new" snapshot for the Release Notes chip:
      * prefers the last fetched remote catalog info if available, otherwise falls back
@@ -841,11 +909,15 @@ object PluginManager {
             _appliedReleaseNotesFlow.value = targetNotes
             _appliedReleaseDate = targetDate
             _appliedMinAppVersion = targetMinApp
-            _lastFetchedCatalogFlow.value = updateInfo.copy(
+            val appliedInfo = updateInfo.copy(
                 catalogUpdateAvailable = false,
                 currentVersion = targetVersion,
                 newVersion = targetVersion
             )
+            _lastFetchedCatalogFlow.value = appliedInfo
+            if (_pendingUpdatePopupFlow.value != null) {
+                _pendingUpdatePopupFlow.value = if (appliedInfo.pluginUpdatesAvailable) appliedInfo else null
+            }
 
             checkPluginStatus(context, force = true)
         } catch (e: Exception) {
@@ -980,6 +1052,21 @@ object PluginManager {
             if (fallbackActive != null) {
                 _activeSourceId.value = fallbackActive.id
             }
+        }
+
+        // Reconcile cached/pending update sheets cleanly when plugin APKs finish installing
+        fun reconcileUpdateInfo(info: CatalogUpdateInfo): CatalogUpdateInfo {
+            val refreshedUpdated = info.updatedPlugins.filter { remote ->
+                updated.any { local -> local.id == remote.id && local.isInstalled && local.hasUpdate }
+            }
+            return info.copy(updatedPlugins = refreshedUpdated)
+        }
+        _lastFetchedCatalogFlow.value?.let { cached ->
+            _lastFetchedCatalogFlow.value = reconcileUpdateInfo(cached)
+        }
+        _pendingUpdatePopupFlow.value?.let { pending ->
+            val reconciled = reconcileUpdateInfo(pending)
+            _pendingUpdatePopupFlow.value = if (reconciled.hasAnyUpdate) reconciled else null
         }
     }
 

@@ -2,6 +2,7 @@ package com.kanime.app.data.api
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.Episode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class WatchHistoryEntry(
     val anime: Anime,
     val episodeNumber: Int,

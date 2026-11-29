@@ -5,7 +5,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,13 +30,16 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -59,13 +60,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
@@ -75,14 +78,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.plugin.PluginManager
-import com.kanime.app.ui.components.GlassChip
+import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
-import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
 import com.kanime.app.ui.theme.KanimeSpacing
-import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.OnboardingPreferences
 import com.kanime.app.ui.theme.PillShape
@@ -90,13 +91,15 @@ import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     viewModel: AnimeViewModel,
     uiState: AnimeUiState,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance
+    bottomContentPadding: Dp = 16.dp,
+    showHeaderTitle: Boolean = true
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -126,6 +129,9 @@ fun SettingsScreen(
     val animeSharpenStrength by CatalogConfig.animeSharpenStrengthFlow.collectAsStateWithLifecycle()
     val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
     val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
+    val autoSkipIntroOutro by CatalogConfig.autoSkipIntroOutroFlow.collectAsStateWithLifecycle()
+    val matchDisplayFrameRate by CatalogConfig.matchDisplayFrameRateFlow.collectAsStateWithLifecycle()
+    val rememberAnimePrefs by CatalogConfig.rememberAnimePrefsFlow.collectAsStateWithLifecycle()
     val (episodeAlertsEnabled, setEpisodeAlertsEnabled) = rememberEpisodeAlertsToggle()
 
     val activePluginCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
@@ -160,6 +166,12 @@ fun SettingsScreen(
         onChoosePluginFolder = { folderPickerLauncher.launch(null) },
         onOpenSetup = { OnboardingPreferences.reset(context) },
         onAutoPlayNextChange = { viewModel.setAutoPlayNext(it) },
+        autoSkipIntroOutro = autoSkipIntroOutro,
+        onAutoSkipIntroOutroChange = CatalogConfig::setAutoSkipIntroOutro,
+        matchDisplayFrameRate = matchDisplayFrameRate,
+        onMatchDisplayFrameRateChange = CatalogConfig::setMatchDisplayFrameRate,
+        rememberAnimePrefs = rememberAnimePrefs,
+        onRememberAnimePrefsChange = CatalogConfig::setRememberAnimePrefs,
         onUpscaleEnabledChange = { viewModel.setAnimeUpscaleEnabled(it) },
         onUpscaleQualityChange = { viewModel.setAnimeUpscaleQuality(it) },
         onLineSharpeningChange = { viewModel.setAnimeLineSharpening(it) },
@@ -169,7 +181,8 @@ fun SettingsScreen(
         onSaveTmdbKey = { viewModel.saveTmdbApiKey(it) },
         onClearCache = { viewModel.clearCatalogCache() },
         topContentPadding = topContentPadding,
-        bottomContentPadding = bottomContentPadding
+        bottomContentPadding = bottomContentPadding,
+        showHeaderTitle = showHeaderTitle
     )
 }
 
@@ -200,7 +213,8 @@ internal fun SettingsScreenContent(
     onSaveTmdbKey: (String) -> Unit,
     onClearCache: () -> Unit,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance,
+    bottomContentPadding: Dp = 16.dp,
+    showHeaderTitle: Boolean = true,
     episodeAlertsEnabled: Boolean = false,
     onEpisodeAlertsChange: (Boolean) -> Unit = {},
     animeDebandEnabled: Boolean = true,
@@ -209,13 +223,15 @@ internal fun SettingsScreenContent(
     onTarget4kChange: (Boolean) -> Unit = {},
     spoilerFree: Boolean = false,
     onSpoilerFreeChange: (Boolean) -> Unit = {},
+    autoSkipIntroOutro: Boolean = false,
+    onAutoSkipIntroOutroChange: (Boolean) -> Unit = {},
+    matchDisplayFrameRate: Boolean = true,
+    onMatchDisplayFrameRateChange: (Boolean) -> Unit = {},
+    rememberAnimePrefs: Boolean = true,
+    onRememberAnimePrefsChange: (Boolean) -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
-    val horizontalPad = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> KanimeSpacing.lg
-        KanimeWindowWidthSizeClass.Medium -> KanimeSpacing.xl
-        KanimeWindowWidthSizeClass.Expanded -> KanimeSpacing.xxl
-    }
+    val horizontalPad = windowSize.horizontalPadding
 
     var showAdvanced by remember { mutableStateOf(false) }
     var showTmdbDialog by remember { mutableStateOf(false) }
@@ -228,21 +244,24 @@ internal fun SettingsScreenContent(
     ) {
         LazyColumn(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .widthIn(max = KanimeSpacing.maxReadingWidth)
                 .fillMaxSize()
                 .padding(horizontal = horizontalPad),
             contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
         ) {
-            item(key = "title") {
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+            if (showHeaderTitle) {
+                item(key = "title") {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
             }
 
-            // Appearance (Theme Mode + optional Dynamic Color)
             item(key = "appearance") {
                 SettingsGroup(title = stringResource(R.string.settings_appearance)) {
                     Column(
@@ -258,17 +277,17 @@ internal fun SettingsScreenContent(
                             horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.settings_theme_system),
                                 selected = themeMode == ThemeMode.SYSTEM,
                                 onClick = { onThemeModeChange(ThemeMode.SYSTEM) }
                             )
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.settings_theme_light),
                                 selected = themeMode == ThemeMode.LIGHT,
                                 onClick = { onThemeModeChange(ThemeMode.LIGHT) }
                             )
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.settings_theme_dark),
                                 selected = themeMode == ThemeMode.DARK,
                                 onClick = { onThemeModeChange(ThemeMode.DARK) }
@@ -280,7 +299,6 @@ internal fun SettingsScreenContent(
                             SettingsSwitchRow(
                                 icon = Icons.Default.Palette,
                                 title = stringResource(R.string.settings_dynamic_color),
-                                subtitle = stringResource(R.string.settings_dynamic_color_desc),
                                 checked = dynamicColor,
                                 onCheckedChange = onDynamicColorChange
                             )
@@ -290,7 +308,6 @@ internal fun SettingsScreenContent(
                         SettingsSwitchRow(
                             icon = Icons.Default.VisibilityOff,
                             title = stringResource(R.string.settings_spoiler_free),
-                            subtitle = stringResource(R.string.settings_spoiler_free_hint),
                             checked = spoilerFree,
                             onCheckedChange = onSpoilerFreeChange
                         )
@@ -298,15 +315,17 @@ internal fun SettingsScreenContent(
                 }
             }
 
-            // Sources & Playback
             item(key = "sources_playback") {
                 SettingsGroup(title = stringResource(R.string.settings_sources)) {
-                    Column(modifier = Modifier.padding(KanimeSpacing.lg), verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
+                    Column(
+                        modifier = Modifier.padding(KanimeSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(onClick = onOpenPlugins),
+                                .clickable(role = Role.Button, onClick = onOpenPlugins),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -338,7 +357,11 @@ internal fun SettingsScreenContent(
                                         shape = PillShape
                                     ) {
                                         Text(
-                                            text = pluralStringResource(R.plurals.plugins_updates_count, pluginUpdateCount, pluginUpdateCount),
+                                            text = pluralStringResource(
+                                                R.plurals.plugins_updates_count,
+                                                pluginUpdateCount,
+                                                pluginUpdateCount
+                                            ),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -378,12 +401,11 @@ internal fun SettingsScreenContent(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                        // SAF Plugin Folder row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(onClick = onChoosePluginFolder),
+                                .clickable(role = Role.Button, onClick = onChoosePluginFolder),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -404,11 +426,13 @@ internal fun SettingsScreenContent(
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = pluginFolderName ?: stringResource(R.string.settings_plugin_folder_default),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (!pluginFolderName.isNullOrBlank()) {
+                                        Text(
+                                            text = pluginFolderName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                             Icon(
@@ -430,21 +454,46 @@ internal fun SettingsScreenContent(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                         SettingsSwitchRow(
+                            icon = Icons.Default.FastForward,
+                            title = stringResource(R.string.settings_auto_skip),
+                            checked = autoSkipIntroOutro,
+                            onCheckedChange = onAutoSkipIntroOutroChange
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Speed,
+                            title = stringResource(R.string.settings_match_frame_rate),
+                            checked = matchDisplayFrameRate,
+                            onCheckedChange = onMatchDisplayFrameRateChange
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.History,
+                            title = stringResource(R.string.settings_remember_anime_prefs),
+                            checked = rememberAnimePrefs,
+                            onCheckedChange = onRememberAnimePrefsChange
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        SettingsSwitchRow(
                             icon = Icons.Default.NotificationsActive,
                             title = stringResource(R.string.settings_episode_alerts),
-                            subtitle = stringResource(R.string.settings_episode_alerts_hint),
                             checked = episodeAlertsEnabled,
                             onCheckedChange = onEpisodeAlertsChange
                         )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                        // Re-open Onboarding Setup row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(onClick = onOpenSetup),
+                                .clickable(role = Role.Button, onClick = onOpenSetup),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -459,18 +508,11 @@ internal fun SettingsScreenContent(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                Column {
-                                    Text(
-                                        text = stringResource(R.string.settings_setup),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.settings_setup_desc),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = stringResource(R.string.settings_setup),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             Icon(
                                 imageVector = Icons.Default.ChevronRight,
@@ -482,12 +524,10 @@ internal fun SettingsScreenContent(
                 }
             }
 
-            // Progressive Disclosure: Advanced (Anime4K shaders, TMDB key, Cache)
             item(key = "advanced") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(KanimeSpacing.lg)) {
@@ -542,7 +582,7 @@ internal fun SettingsScreenContent(
                                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                                     ) {
                                         AnimeUpscaleQuality.entries.forEach { preset ->
-                                            GlassChip(
+                                            KanimeFilterChip(
                                                 label = preset.label,
                                                 selected = animeUpscaleQuality == preset,
                                                 onClick = { onUpscaleQualityChange(preset) }
@@ -566,7 +606,7 @@ internal fun SettingsScreenContent(
                                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                                     ) {
                                         AnimeSharpenStrength.entries.forEach { level ->
-                                            GlassChip(
+                                            KanimeFilterChip(
                                                 label = level.label,
                                                 selected = animeSharpenStrength == level,
                                                 onClick = { onSharpenStrengthChange(level) }
@@ -595,7 +635,6 @@ internal fun SettingsScreenContent(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                                // TMDB Key
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -640,7 +679,6 @@ internal fun SettingsScreenContent(
                                     }
                                 }
 
-                                // Clear Cache
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -690,7 +728,6 @@ internal fun SettingsScreenContent(
                 }
             }
 
-            // Compact About
             item(key = "about") {
                 SettingsGroup(title = stringResource(R.string.settings_about)) {
                     Column(
@@ -698,8 +735,6 @@ internal fun SettingsScreenContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AboutRow(stringResource(R.string.settings_version), "1.0.0")
-                        AboutRow(stringResource(R.string.settings_engine), "MAL · AniList · TMDB")
-                        AboutRow(stringResource(R.string.settings_shaders), "Anime4K v4")
                     }
                 }
             }
@@ -754,12 +789,13 @@ private fun SettingsGroup(
             text = title,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 4.dp)
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .semantics { heading() }
         )
         Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             content()
@@ -772,13 +808,13 @@ private fun SettingsSwitchRow(
     icon: ImageVector,
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null
+    onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = KanimeSpacing.minTouchTarget),
+            .heightIn(min = KanimeSpacing.minTouchTarget)
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -793,25 +829,16 @@ private fun SettingsSwitchRow(
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(KanimeSpacing.md))
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
         Spacer(modifier = Modifier.width(KanimeSpacing.sm))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange
+            onCheckedChange = null
         )
     }
 }
@@ -844,10 +871,10 @@ private fun AboutRow(label: String, value: String) {
 @Composable
 private fun SettingsScreenPreview() {
     KAnimeTheme(animateTransition = false) {
-        KanimeAmbientBackdrop {
+        Surface(color = MaterialTheme.colorScheme.background) {
             SettingsScreenContent(
                 themeMode = ThemeMode.SYSTEM,
-                dynamicColor = false,
+                dynamicColor = true,
                 supportsDynamicColor = true,
                 activePluginCount = 1,
                 pluginUpdateCount = 0,

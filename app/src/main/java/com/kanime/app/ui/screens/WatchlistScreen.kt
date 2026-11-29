@@ -1,7 +1,6 @@
 package com.kanime.app.ui.screens
 
 import android.content.res.Configuration
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,11 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -31,9 +29,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
@@ -59,16 +59,14 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.WatchHistoryEntry
-import com.kanime.app.ui.components.LocalEpisodeSpoilers
-import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeCard
 import com.kanime.app.ui.components.EmptyStateView
-import com.kanime.app.ui.components.GlassChip
-import com.kanime.app.ui.components.GlassSurface
+import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.components.LocalEpisodeSpoilers
+import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -87,7 +85,8 @@ fun WatchlistScreen(
     viewModel: AnimeViewModel,
     uiState: AnimeUiState,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance
+    bottomContentPadding: Dp = 16.dp,
+    showHeaderTitle: Boolean = true
 ) {
     val watchlistAnime = remember(uiState.savedWatchlist, uiState.watchlistIds) {
         if (uiState.savedWatchlist.isNotEmpty()) {
@@ -107,7 +106,8 @@ fun WatchlistScreen(
         onNavigateExplore = { viewModel.selectTab(NavTab.EXPLORE) },
         onNavigateHome = { viewModel.selectTab(NavTab.HOME) },
         topContentPadding = topContentPadding,
-        bottomContentPadding = bottomContentPadding
+        bottomContentPadding = bottomContentPadding,
+        showHeaderTitle = showHeaderTitle
     )
 }
 
@@ -122,154 +122,177 @@ internal fun WatchlistScreenContent(
     onNavigateExplore: () -> Unit,
     onNavigateHome: () -> Unit,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance
+    bottomContentPadding: Dp = 16.dp,
+    showHeaderTitle: Boolean = true
 ) {
     val windowSize = LocalWindowSizeClass.current
-    val horizontalPad = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> KanimeSpacing.lg
-        KanimeWindowWidthSizeClass.Medium -> KanimeSpacing.xl
-        KanimeWindowWidthSizeClass.Expanded -> KanimeSpacing.xxl
-    }
-    val minCellSize = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> 138.dp
-        KanimeWindowWidthSizeClass.Medium -> 152.dp
-        KanimeWindowWidthSizeClass.Expanded -> 164.dp
-    }
+    val horizontalPad = windowSize.horizontalPadding
+    val minCellSize = windowSize.gridMinCellSize
 
     var activeTab by remember { mutableStateOf(WatchlistTab.SAVED) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = topContentPadding)
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Minimal Header + Segmented Chips
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .widthIn(max = KanimeSpacing.maxContentWidth)
+                .padding(top = topContentPadding)
         ) {
-            Text(
-                text = stringResource(R.string.library_title),
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-
-            if (activeTab == WatchlistTab.HISTORY && historyItems.isNotEmpty()) {
-                TextButton(onClick = { showClearHistoryDialog = true }) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteSweep,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+            if (showHeaderTitle) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() }
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.action_clear))
-                }
-            }
-        }
 
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-        ) {
-            GlassChip(
-                label = "${stringResource(R.string.library_saved)} (${watchlistAnime.size})",
-                leadingIcon = Icons.Default.Bookmark,
-                selected = activeTab == WatchlistTab.SAVED,
-                onClick = { activeTab = WatchlistTab.SAVED }
-            )
-            GlassChip(
-                label = "${stringResource(R.string.library_history)} (${historyItems.size})",
-                leadingIcon = Icons.Default.History,
-                selected = activeTab == WatchlistTab.HISTORY,
-                onClick = { activeTab = WatchlistTab.HISTORY }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        when (activeTab) {
-            WatchlistTab.SAVED -> {
-                if (watchlistAnime.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = bottomContentPadding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyStateView(
-                            icon = Icons.Default.BookmarkBorder,
-                            title = stringResource(R.string.library_empty_saved_title),
-                            subtitle = stringResource(R.string.library_empty_saved_body),
-                            actionLabel = stringResource(R.string.library_empty_saved_cta),
-                            onAction = onNavigateExplore
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = minCellSize),
-                        contentPadding = PaddingValues(
-                            start = horizontalPad,
-                            end = horizontalPad,
-                            top = KanimeSpacing.xs,
-                            bottom = bottomContentPadding
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(watchlistAnime, key = { it.id }, contentType = { "anime_card" }) { anime ->
-                            AnimeCard(
-                                anime = anime,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { onOpenAnime(anime) }
+                    if (activeTab == WatchlistTab.HISTORY && historyItems.isNotEmpty()) {
+                        TextButton(onClick = { showClearHistoryDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_clear))
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(KanimeSpacing.md))
             }
 
-            WatchlistTab.HISTORY -> {
-                if (historyItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = bottomContentPadding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyStateView(
-                            icon = Icons.Default.History,
-                            title = stringResource(R.string.library_empty_history_title),
-                            subtitle = stringResource(R.string.library_empty_history_body),
-                            actionLabel = stringResource(R.string.library_empty_history_cta),
-                            onAction = onNavigateHome
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPad),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                    KanimeFilterChip(
+                        label = stringResource(R.string.library_saved),
+                        leadingIcon = Icons.Default.Bookmark,
+                        selected = activeTab == WatchlistTab.SAVED,
+                        onClick = { activeTab = WatchlistTab.SAVED }
+                    )
+                    KanimeFilterChip(
+                        label = stringResource(R.string.library_history),
+                        leadingIcon = Icons.Default.History,
+                        selected = activeTab == WatchlistTab.HISTORY,
+                        onClick = { activeTab = WatchlistTab.HISTORY }
+                    )
+                }
+
+                if (!showHeaderTitle && activeTab == WatchlistTab.HISTORY && historyItems.isNotEmpty()) {
+                    IconButton(onClick = { showClearHistoryDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(
-                            start = horizontalPad,
-                            end = horizontalPad,
-                            top = KanimeSpacing.xs,
-                            bottom = bottomContentPadding
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(historyItems, key = { "${it.anime.id}_${it.episodeNumber}" }, contentType = { "history_card" }) { entry ->
-                            WatchHistoryCard(
-                                entry = entry,
-                                onResumeClick = { onResumeHistory(entry) },
-                                onDetailsClick = { onOpenAnime(entry.anime) },
-                                onRemoveClick = { onRemoveHistory(entry.anime.id) }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(KanimeSpacing.md))
+
+            when (activeTab) {
+                WatchlistTab.SAVED -> {
+                    if (watchlistAnime.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = bottomContentPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyStateView(
+                                icon = Icons.Default.BookmarkBorder,
+                                title = stringResource(R.string.library_empty_saved_title),
+                                actionLabel = stringResource(R.string.library_empty_saved_cta),
+                                onAction = onNavigateExplore
                             )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = minCellSize),
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = KanimeSpacing.xs,
+                                bottom = bottomContentPadding
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(watchlistAnime, key = { it.id }, contentType = { "anime_card" }) { anime ->
+                                AnimeCard(
+                                    anime = anime,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onOpenAnime(anime) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                WatchlistTab.HISTORY -> {
+                    if (historyItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = bottomContentPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyStateView(
+                                icon = Icons.Default.History,
+                                title = stringResource(R.string.library_empty_history_title),
+                                actionLabel = stringResource(R.string.library_empty_history_cta),
+                                onAction = onNavigateHome
+                            )
+                        }
+                    } else {
+                        val historyColumns = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact) {
+                            GridCells.Fixed(1)
+                        } else {
+                            GridCells.Adaptive(minSize = 330.dp)
+                        }
+                        LazyVerticalGrid(
+                            columns = historyColumns,
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = KanimeSpacing.xs,
+                                bottom = bottomContentPadding
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(
+                                historyItems,
+                                key = { "${it.anime.id}_${it.episodeNumber}" },
+                                contentType = { "history_card" }
+                            ) { entry ->
+                                WatchHistoryCard(
+                                    entry = entry,
+                                    onResumeClick = { onResumeHistory(entry) },
+                                    onDetailsClick = { onOpenAnime(entry.anime) },
+                                    onRemoveClick = { onRemoveHistory(entry.anime.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -307,10 +330,10 @@ private fun WatchHistoryCard(
     onDetailsClick: () -> Unit,
     onRemoveClick: () -> Unit
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        color = colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
@@ -322,21 +345,20 @@ private fun WatchHistoryCard(
                 .padding(KanimeSpacing.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 16:9 Thumbnail with Glass Play Pill & Progress Track
             Box(
                 modifier = Modifier
-                    .width(128.dp)
+                    .width(120.dp)
                     .aspectRatio(16f / 9f)
                     .clip(MaterialTheme.shapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .background(colorScheme.surfaceContainerHighest)
             ) {
                 if (LocalEpisodeSpoilers.current.hides(entry.anime.id, entry.episodeNumber)) {
                     RevealEpisodeButton(entry.anime.id, entry.episodeNumber, Modifier.align(Alignment.Center))
                 } else {
                     val thumbRequest = rememberBoundedImageRequest(
                         url = entry.episodeThumbnail.ifBlank { entry.anime.bannerUrl.ifBlank { entry.anime.coverUrl } },
-                        widthDp = 128.dp,
-                        heightDp = 72.dp
+                        widthDp = 120.dp,
+                        heightDp = 68.dp
                     )
                     AsyncImage(
                         model = thumbRequest,
@@ -345,34 +367,36 @@ private fun WatchHistoryCard(
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    GlassSurface(
-                        modifier = Modifier.align(Alignment.Center).size(34.dp),
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(32.dp),
                         shape = CircleShape,
-                        overMedia = true,
-                        showShadow = false
+                        color = colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                        contentColor = colorScheme.onSurface
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = stringResource(R.string.action_resume),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = stringResource(R.string.action_resume),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
-                GlassSurface(
+                Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp),
                     shape = PillShape,
-                    overMedia = true,
-                    showShadow = false
+                    color = colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
+                    contentColor = colorScheme.onSurface
                 ) {
                     Text(
                         text = stringResource(R.string.episode_label, entry.episodeNumber),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -383,13 +407,13 @@ private fun WatchHistoryCard(
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .height(3.5.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.45f))
+                            .background(colorScheme.surfaceContainerLowest.copy(alpha = 0.45f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(entry.progressFraction.coerceIn(0.04f, 1f))
                                 .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(colorScheme.primary)
                         )
                     }
                 }
@@ -399,34 +423,16 @@ private fun WatchHistoryCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = entry.anime.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onRemoveClick,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.cd_remove_history),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = entry.anime.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 val progressLabel = when {
                     entry.isNearlyFinished -> stringResource(R.string.history_completed)
@@ -438,45 +444,37 @@ private fun WatchHistoryCard(
                 Text(
                     text = "$progressLabel · ${formatRelativeTime(entry.watchedAtMs)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(
+                    onClick = onRemoveClick,
+                    modifier = Modifier.size(36.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = onResumeClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        shape = PillShape,
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(if (entry.isNearlyFinished) R.string.action_replay else R.string.action_resume),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-
-                    TextButton(
-                        onClick = onDetailsClick,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_details),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.cd_remove_history),
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDetailsClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = stringResource(R.string.action_details),
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -509,7 +507,7 @@ private fun formatRelativeTime(timestampMs: Long): String {
 @Composable
 private fun WatchlistScreenPreview() {
     KAnimeTheme(animateTransition = false) {
-        KanimeAmbientBackdrop {
+        Surface(color = MaterialTheme.colorScheme.background) {
             WatchlistScreenContent(
                 watchlistAnime = AnimeRepository.sampleAnimes,
                 historyItems = emptyList(),

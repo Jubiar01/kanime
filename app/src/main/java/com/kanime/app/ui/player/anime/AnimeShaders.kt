@@ -359,9 +359,11 @@ internal object AnimeShaders {
         sharpenStrength: AnimeSharpenStrength = AnimeSharpenStrength.BALANCED,
         debandEnabled: Boolean = true,
         target4kEnabled: Boolean = false,
+        colorGradingEnabled: Boolean = false,
+        liveRenderState: AnimeLiveRenderState? = null,
         statusTracker: AnimeShaderStatusTracker? = null,
     ): List<Effect> {
-        if (!upscaleEnabled && !lineSharpenEnabled) return emptyList()
+        if (!upscaleEnabled && !lineSharpenEnabled && !colorGradingEnabled) return emptyList()
         return runCatching {
             val (longSide, shortSide) = displaySize(context)
             listOf<Effect>(
@@ -373,6 +375,8 @@ internal object AnimeShaders {
                     sharpenStrength = sharpenStrength,
                     debandEnabled = debandEnabled,
                     target4kEnabled = target4kEnabled,
+                    colorGradingEnabled = colorGradingEnabled,
+                    liveRenderState = liveRenderState,
                     displayLongSide = longSide,
                     displayShortSide = shortSide,
                     statusTracker = statusTracker,

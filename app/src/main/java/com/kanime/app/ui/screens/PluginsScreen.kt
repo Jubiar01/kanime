@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +64,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -72,6 +72,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.animation.core.snap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,15 +110,15 @@ import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.CatalogUpdateInfo
 import com.kanime.app.data.plugin.PluginBridge
 import com.kanime.app.data.plugin.PluginManager
-import com.kanime.app.ui.components.GlassButton
-import com.kanime.app.ui.components.GlassButtonStyle
-import com.kanime.app.ui.components.GlassChip
-import com.kanime.app.ui.components.GlassSheet
-import com.kanime.app.ui.components.GlassSurface
-import com.kanime.app.ui.components.GlassTopBar
+import com.kanime.app.ui.components.KanimeBottomSheet
+import com.kanime.app.ui.components.KanimeButton
+import com.kanime.app.ui.components.KanimeButtonStyle
+import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.components.KanimeTopAppBar
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
+import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
 import kotlinx.coroutines.launch
 
@@ -211,14 +215,12 @@ fun PluginsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Throttled background check (skips if checked < 15 min ago; respects dismissed version to prevent nag loops)
+    // Throttled background check (skips if checked < 15 min ago; respects dismissed version/signature)
     LaunchedEffect(Unit) {
         PluginManager.checkPluginStatusAsync(context)
         if (PluginManager.shouldAutoCheckCatalog(context) && isNetworkAvailable(context)) {
             PluginManager.checkForCatalogUpdate(context, force = false).onSuccess { info ->
-                val shouldAutoOpenCatalog = info.catalogUpdateAvailable &&
-                    !PluginManager.isCatalogUpdateDismissed(context, info.newVersion)
-                if (shouldAutoOpenCatalog) {
+                if (PluginManager.shouldShowUpdatePopup(context, info)) {
                     whatsNewInfo = info
                 }
             }
@@ -286,7 +288,6 @@ fun PluginsScreen(
             onConfigureClick = { showConfigDialog = true }
         )
 
-        // Floating liquid glass SnackbarHost
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -294,14 +295,16 @@ fun PluginsScreen(
                 .navigationBarsPadding()
                 .padding(KanimeSpacing.lg)
         ) { data ->
-            GlassSurface(
+            Surface(
                 shape = PillShape,
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 4.dp,
                 modifier = Modifier.widthIn(max = 460.dp)
             ) {
                 Text(
                     text = data.visuals.message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
                 )
             }
@@ -455,7 +458,7 @@ fun PluginsScreen(
                     Text(stringResource(R.string.player_audio), style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                         listOf("Sub", "Dub").forEach { audio ->
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = audio,
                                 selected = preferredAudio == audio,
                                 onClick = { preferredAudio = audio }
@@ -465,7 +468,7 @@ fun PluginsScreen(
                     Text(stringResource(R.string.player_servers), style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                         listOf("MegaCloud", "Vidstream").forEach { srv ->
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = srv,
                                 selected = preferredServer == srv,
                                 onClick = { preferredServer = srv }
@@ -482,37 +485,131 @@ fun PluginsScreen(
         )
     }
 
-    // Unified "What's new" Glass Sheet (Catalog + Plugin updates & changelogs)
-    GlassSheet(
+    KanimeBottomSheet(
         visible = whatsNewInfo != null,
         onDismiss = {
             whatsNewInfo?.let { info ->
-                if (info.catalogUpdateAvailable) {
-                    PluginManager.dismissCatalogUpdate(context, info.newVersion)
+                if (info.hasAnyUpdate) {
+                    PluginManager.dismissUpdatePopup(context, info)
                 }
             }
             whatsNewInfo = null
-        },
-        maxHeightFraction = 0.78f
+        }
     ) {
-        val info = whatsNewInfo ?: return@GlassSheet
+        val info = whatsNewInfo ?: return@KanimeBottomSheet
         WhatsNewSheetBody(
             info = info,
             downloadingPluginId = downloadingPluginId,
+            downloadProgress = downloadProgress,
             onDismissLater = {
-                if (info.catalogUpdateAvailable) {
-                    PluginManager.dismissCatalogUpdate(context, info.newVersion)
+                if (info.hasAnyUpdate) {
+                    PluginManager.dismissUpdatePopup(context, info)
                 }
                 whatsNewInfo = null
             },
             onApplyCatalog = {
                 PluginManager.applyCatalogUpdate(context, info)
-                whatsNewInfo = null
                 showMessage(context.getString(R.string.plugins_msg_catalog_applied, info.newVersion))
+                whatsNewInfo = if (info.pluginUpdatesAvailable) {
+                    info.copy(
+                        catalogUpdateAvailable = false,
+                        currentVersion = info.newVersion,
+                        newVersion = info.newVersion
+                    )
+                } else {
+                    null
+                }
             },
             onUpdatePlugin = { plugin ->
-                whatsNewInfo = null
                 startPluginDownload(plugin)
+            }
+        )
+    }
+}
+
+@Composable
+fun MainUpdatePopupHost(visible: Boolean) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val pendingInfo by PluginManager.pendingUpdatePopupFlow.collectAsStateWithLifecycle()
+
+    var downloadingPluginId by remember { mutableStateOf<String?>(null) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var pendingDownloadPlugin by remember { mutableStateOf<AnimeSourcePlugin?>(null) }
+
+    fun executeDownload(plugin: AnimeSourcePlugin) {
+        coroutineScope.launch {
+            try {
+                downloadingPluginId = plugin.id
+                downloadProgress = 0f
+                val res = PluginManager.downloadPluginApk(context, plugin) { progress ->
+                    downloadProgress = progress
+                }
+                if (res.isFailure) {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(R.string.plugins_msg_download_failed),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } finally {
+                downloadingPluginId = null
+            }
+        }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val queued = pendingDownloadPlugin
+        pendingDownloadPlugin = null
+        if (treeUri != null) {
+            PluginManager.setPluginFolderUri(context, treeUri)
+            if (queued != null) {
+                executeDownload(queued)
+            }
+        }
+    }
+
+    fun startDownload(plugin: AnimeSourcePlugin) {
+        if (PluginManager.getValidPluginFolderUri(context) == null) {
+            pendingDownloadPlugin = plugin
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.plugins_msg_choose_folder),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            folderPickerLauncher.launch(null)
+            return
+        }
+        executeDownload(plugin)
+    }
+
+    val currentInfo = pendingInfo
+    KanimeBottomSheet(
+        visible = visible && currentInfo != null,
+        onDismiss = {
+            currentInfo?.let { PluginManager.dismissUpdatePopup(context, it) }
+        }
+    ) {
+        val activeInfo = pendingInfo ?: return@KanimeBottomSheet
+        WhatsNewSheetBody(
+            info = activeInfo,
+            downloadingPluginId = downloadingPluginId,
+            downloadProgress = downloadProgress,
+            onDismissLater = {
+                PluginManager.dismissUpdatePopup(context, activeInfo)
+            },
+            onApplyCatalog = {
+                PluginManager.applyCatalogUpdate(context, activeInfo)
+                android.widget.Toast.makeText(
+                    context,
+                    context.getString(R.string.plugins_msg_catalog_applied, activeInfo.newVersion),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            },
+            onUpdatePlugin = { plugin ->
+                startDownload(plugin)
             }
         )
     }
@@ -524,7 +621,8 @@ internal fun WhatsNewSheetBody(
     downloadingPluginId: String?,
     onDismissLater: () -> Unit,
     onApplyCatalog: () -> Unit,
-    onUpdatePlugin: (AnimeSourcePlugin) -> Unit
+    onUpdatePlugin: (AnimeSourcePlugin) -> Unit,
+    downloadProgress: Float = 0f
 ) {
     val showCatalogSection = info.catalogUpdateAvailable || info.releaseNotes.isNotEmpty()
     val pluginsForSheet = remember(info.updatedPlugins, info.plugins) {
@@ -589,7 +687,6 @@ internal fun WhatsNewSheetBody(
             )
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -608,10 +705,10 @@ internal fun WhatsNewSheetBody(
                     }
 
                     if (info.catalogUpdateAvailable) {
-                        GlassButton(
+                        KanimeButton(
                             text = stringResource(R.string.plugins_apply_template),
                             icon = Icons.Default.SystemUpdate,
-                            style = GlassButtonStyle.Primary,
+                            style = KanimeButtonStyle.Primary,
                             onClick = onApplyCatalog,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -629,9 +726,9 @@ internal fun WhatsNewSheetBody(
             )
             pluginsForSheet.forEach { plugin ->
                 val notes = plugin.resolvedChangelogItems
+                val isDownloadingThis = downloadingPluginId == plugin.id
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -680,9 +777,24 @@ internal fun WhatsNewSheetBody(
                                     enabled = downloadingPluginId == null,
                                     shape = PillShape
                                 ) {
-                                    Text(stringResource(R.string.action_update))
+                                    Text(
+                                        stringResource(
+                                            if (isDownloadingThis) R.string.plugins_downloading else R.string.action_update
+                                        )
+                                    )
                                 }
                             }
+                        }
+
+                        if (isDownloadingThis) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(PillShape),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
                         }
 
                         if (notes.isNotEmpty()) {
@@ -701,9 +813,9 @@ internal fun WhatsNewSheetBody(
             )
         }
 
-        GlassButton(
+        KanimeButton(
             text = stringResource(if (info.hasAnyUpdate) R.string.action_later else R.string.action_done),
-            style = if (info.hasAnyUpdate) GlassButtonStyle.Glass else GlassButtonStyle.Primary,
+            style = if (info.hasAnyUpdate) KanimeButtonStyle.Outlined else KanimeButtonStyle.Primary,
             onClick = onDismissLater,
             modifier = Modifier.fillMaxWidth()
         )
@@ -801,11 +913,73 @@ internal fun PluginsScreenContent(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            KanimeTopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBackClick) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.clickable(onClick = onShowReleaseNotes)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.plugins_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        if (hasPendingUpdateBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onCheckUpdates, enabled = !isCheckingCatalog) {
+                        if (isCheckingCatalog) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.plugins_check_updates),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    IconButton(onClick = onAddJsonClick) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = stringResource(R.string.plugins_add_json),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
@@ -814,8 +988,8 @@ internal fun PluginsScreenContent(
                     .fillMaxSize()
                     .padding(horizontal = KanimeSpacing.lg),
                 contentPadding = PaddingValues(
-                    top = 76.dp,
-                    bottom = KanimeSpacing.xl + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    top = KanimeSpacing.md,
+                    bottom = KanimeSpacing.xl
                 ),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
             ) {
@@ -835,19 +1009,19 @@ internal fun PluginsScreenContent(
                             horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.plugins_filter_all),
                                 selected = filter == PluginFilter.All,
                                 onClick = { filterOrdinal = PluginFilter.All.ordinal },
                                 leadingIcon = Icons.Default.Extension
                             )
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.plugins_filter_video),
                                 selected = filter == PluginFilter.Video,
                                 onClick = { filterOrdinal = PluginFilter.Video.ordinal },
                                 leadingIcon = Icons.Default.PlayCircle
                             )
-                            GlassChip(
+                            KanimeFilterChip(
                                 label = stringResource(R.string.plugins_filter_subtitles),
                                 selected = filter == PluginFilter.Subtitles,
                                 onClick = { filterOrdinal = PluginFilter.Subtitles.ordinal },
@@ -881,64 +1055,6 @@ internal fun PluginsScreenContent(
                 }
             }
         }
-
-        GlassTopBar(
-            navigationIcon = {
-                IconButton(onClick = onBackClick) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.clickable(onClick = onShowReleaseNotes)
-                ) {
-                    Text(
-                        text = stringResource(R.string.plugins_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (hasPendingUpdateBadge) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
-                }
-            },
-            actions = {
-                IconButton(onClick = onCheckUpdates, enabled = !isCheckingCatalog) {
-                    if (isCheckingCatalog) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.plugins_check_updates),
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-                IconButton(onClick = onAddJsonClick) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = stringResource(R.string.plugins_add_json),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            },
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
     }
 }
 
@@ -963,7 +1079,6 @@ private fun PluginsOverview(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1116,7 +1231,12 @@ private fun PluginCard(
     var expanded by rememberSaveable(plugin.id) { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val isLive = plugin.isInstalled && plugin.isEnabled
-    val chevronRotation by animateFloatAsState(targetValue = if (expanded) 180f else 0f, label = "chevron")
+    val reducedMotion = LocalReducedMotion.current
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (reducedMotion) snap() else KanimeMotion.pressSpring(),
+        label = "chevron"
+    )
 
     val statusColor = when {
         plugin.hasUpdate -> MaterialTheme.colorScheme.tertiary
@@ -1140,10 +1260,9 @@ private fun PluginCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.animateContentSize()) {
+        Column(modifier = if (reducedMotion) Modifier else Modifier.animateContentSize()) {
             // ── Header (tap to expand) ─────────────────────────────
             Row(
                 modifier = Modifier
@@ -1413,7 +1532,7 @@ private fun PluginsScreenPreview() {
         PluginManager.defaultKanikotoPlugin.copy(isInstalled = true, isEnabled = true)
     )
     KAnimeTheme(animateTransition = false) {
-        KanimeAmbientBackdrop {
+        Surface(color = MaterialTheme.colorScheme.background) {
             PluginsScreenContent(
                 plugins = samplePlugins,
                 configVersion = 1,

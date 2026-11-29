@@ -1,16 +1,15 @@
 package com.kanime.app.ui.player
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -24,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FeaturedVideo
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,25 +48,52 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kanime.app.R
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.LocalReducedMotion
 
-private object LandscapePalette {
-    val GlassFill = Color(0xFF1E1614).copy(alpha = 0.72f)
-    val GlassFillStrong = Color(0xFF211816).copy(alpha = 0.88f)
-    val GlassBorder = Color.White.copy(alpha = 0.16f)
-    val SubtleDivider = Color.White.copy(alpha = 0.10f)
-    val AccentPeach = Color(0xFFF3B58B)
-    val AccentDarkInk = Color(0xFF1A110D)
-    val WarmBadgeBg = Color(0xFF342218).copy(alpha = 0.88f)
-    val WarmGlassStart = Color(0xFF5D3A24).copy(alpha = 0.82f)
-    val WarmGlassEnd = Color(0xFF2B1B14).copy(alpha = 0.86f)
-    val ModalTop = Color(0xFF2A1F1D).copy(alpha = 0.90f)
-    val ModalBottom = Color(0xFF191210).copy(alpha = 0.93f)
-    val ChipInactiveBg = Color.White.copy(alpha = 0.08f)
-    val TextPrimary = Color(0xFFF7F2EF)
-    val TextMuted = Color(0xFFB5A8A1)
-    val TrackInactive = Color.White.copy(alpha = 0.24f)
-    val TrackBuffered = Color.White.copy(alpha = 0.42f)
-    val SegmentHighlight = Color(0xFFFFD8B8).copy(alpha = 0.85f)
+/** Theme-matched dark M3 tonal tokens for full-screen video player HUD overlays and modal. */
+private object LandscapeHudTokens {
+    val SurfaceContainer: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
+    val SurfaceContainerHigh: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    val ModalSurface: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    val SubtleDivider: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val Accent: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.primary
+    val AccentContainer: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+    val AccentContainerContent: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onPrimaryContainer
+    val AccentInk: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onPrimary
+    val TextPrimary: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onSurface
+    val TextMuted: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onSurfaceVariant
+    val ChipInactive: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.surfaceContainerHighest
+    val TrackInactive: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
+    val TrackBuffered: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.44f)
+    val SegmentHighlight: Color
+        @Composable @ReadOnlyComposable
+        get() = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
 }
 
 data class LandscapePillOption(
@@ -107,8 +134,11 @@ data class KanimeLandscapeUiState(
 )
 
 private data class LandscapeResponsiveMetrics(
+    val isPortrait: Boolean,
     val isCompact: Boolean,
     val isTablet: Boolean,
+    val stackTopBar: Boolean,
+    val stackBottomDock: Boolean,
     val useScrollableBottomBar: Boolean,
     val stackModalRows: Boolean,
     val horizontalPadding: Dp,
@@ -126,46 +156,69 @@ private data class LandscapeResponsiveMetrics(
 @Composable
 private fun rememberLandscapeMetrics(maxWidth: Dp, maxHeight: Dp): LandscapeResponsiveMetrics {
     val fontScale = LocalDensity.current.fontScale
+    val isPortrait = maxHeight > maxWidth
     val isCompact = maxWidth < 680.dp || maxHeight < 370.dp
-    val isTablet = maxWidth >= 960.dp && maxHeight >= 560.dp
-    val useScrollableBottomBar = maxWidth < 760.dp || fontScale >= 1.15f
-    val stackModalRows = maxWidth < 580.dp || fontScale >= 1.25f
+    val isTablet = (if (isPortrait) maxWidth else maxHeight) >= 600.dp && maxWidth >= 600.dp
+    val stackTopBar = isPortrait && maxWidth < 560.dp
+    val stackBottomDock = isPortrait && maxWidth < 680.dp
+    val useScrollableBottomBar = !stackBottomDock && (maxWidth < 760.dp || fontScale >= 1.15f)
+    val stackModalRows = maxWidth < 560.dp || fontScale >= 1.25f
 
     return LandscapeResponsiveMetrics(
+        isPortrait = isPortrait,
         isCompact = isCompact,
         isTablet = isTablet,
+        stackTopBar = stackTopBar,
+        stackBottomDock = stackBottomDock,
         useScrollableBottomBar = useScrollableBottomBar,
         stackModalRows = stackModalRows,
         horizontalPadding = when {
             isTablet -> 32.dp
-            isCompact -> 12.dp
+            maxWidth < 400.dp -> 12.dp
+            isCompact -> 14.dp
             else -> 22.dp
         },
-        topVerticalPadding = if (isCompact) 10.dp else 16.dp,
-        bottomVerticalPadding = if (isCompact) 10.dp else 18.dp,
+        topVerticalPadding = when {
+            isPortrait -> 14.dp
+            isCompact -> 10.dp
+            else -> 16.dp
+        },
+        bottomVerticalPadding = when {
+            isPortrait -> 18.dp
+            isCompact -> 10.dp
+            else -> 18.dp
+        },
         iconCircleSize = when {
+            maxWidth < 400.dp -> 34.dp
             isCompact -> 36.dp
             isTablet -> 46.dp
             else -> 42.dp
         },
         iconSize = when {
+            maxWidth < 400.dp -> 17.dp
             isCompact -> 18.dp
             isTablet -> 22.dp
             else -> 20.dp
         },
         bottomPillHeight = if (isCompact) 38.dp else 44.dp,
         centerPlaySize = when {
-            isCompact -> 58.dp
+            maxWidth < 400.dp -> 56.dp
+            isCompact -> 60.dp
             isTablet -> 78.dp
             else -> 68.dp
         },
         centerSpacing = when {
-            isCompact -> 24.dp
+            maxWidth < 400.dp -> 10.dp
+            isCompact -> 18.dp
             isTablet -> 44.dp
             else -> 34.dp
         },
-        modalMaxWidth = if (isTablet) 700.dp else 640.dp,
-        modalMaxHeight = (maxHeight - if (isCompact) 118.dp else 150.dp).coerceAtLeast(190.dp)
+        modalMaxWidth = if (isPortrait) (maxWidth * 0.94f) else if (isTablet) 700.dp else 640.dp,
+        modalMaxHeight = if (isPortrait) {
+            (maxHeight * 0.62f).coerceAtLeast(240.dp)
+        } else {
+            (maxHeight - if (isCompact) 118.dp else 150.dp).coerceAtLeast(190.dp)
+        }
     )
 }
 
@@ -204,18 +257,25 @@ fun KanimeLandscapePlayerScreen(
     onSelectSpeedOption: (Float) -> Unit,
     onSelectAudioOption: (LandscapePillOption) -> Unit,
     onToggleEnhancementSwitch: (Boolean) -> Unit,
+    onRotateScreenClick: () -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
     ) {
         val metrics = rememberLandscapeMetrics(maxWidth = maxWidth, maxHeight = maxHeight)
 
-        // 1. Full-bleed video surface
-        videoSurface()
+        // 1. Dead-centered full-bleed video surface across all aspect ratios
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            videoSurface()
+        }
 
         // 2. Gesture capture layer (tap, double-tap seek, brightness & volume swipe)
         Box(
@@ -259,14 +319,20 @@ fun KanimeLandscapePlayerScreen(
                 }
         )
 
-        // 3. Brightness / Volume vertical glass indicator
+        val hudCutoutInsets = if (metrics.isPortrait) {
+            WindowInsets.displayCutout
+        } else {
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+        }
+
+        val reducedMotion = LocalReducedMotion.current
         androidx.compose.animation.AnimatedVisibility(
             visible = state.gestureType != null,
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(180)),
+            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)),
+            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(180)),
             modifier = Modifier
                 .align(if (state.gestureType == "brightness") Alignment.CenterStart else Alignment.CenterEnd)
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(hudCutoutInsets)
                 .padding(horizontal = if (metrics.isCompact) 20.dp else 40.dp)
         ) {
             LandscapeGestureIndicator(
@@ -276,28 +342,19 @@ fun KanimeLandscapePlayerScreen(
             )
         }
 
-        // 4. Main Fullscreen HUD Overlay (Top Bar + Center Controls / Playback Settings + Bottom Scrubber & Pills)
         androidx.compose.animation.AnimatedVisibility(
             visible = state.showControls || state.showPlaybackSettings,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(160)),
+            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(200)),
+            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(160)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.62f),
-                            0.24f to Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.42f else 0.12f),
-                            0.74f to Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.46f else 0.14f),
-                            1.0f to Color.Black.copy(alpha = 0.78f)
-                        )
-                    )
+                    .background(Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.56f else 0.40f))
             ) {
                 if (state.isControlsLocked) {
-                    // Minimal unlock button when controls are locked
-                    LandscapeGlassCircle(
+                    LandscapeCircleButton(
                         icon = Icons.Rounded.Lock,
                         contentDescription = "Unlock controls",
                         onClick = onToggleLock,
@@ -306,11 +363,10 @@ fun KanimeLandscapePlayerScreen(
                         highlighted = true,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(hudCutoutInsets)
                             .padding(top = metrics.topVerticalPadding, end = metrics.horizontalPadding)
                     )
                 } else {
-                    // 4A. Top Floating Bar (Back + Episode Title | Quality Badge + Sparkles + Picture + Aspect Ratio)
                     LandscapeTopBar(
                         episodeHeading = state.episodeHeading,
                         animeTitle = state.animeTitle,
@@ -326,18 +382,17 @@ fun KanimeLandscapePlayerScreen(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(hudCutoutInsets)
                             .padding(
                                 horizontal = metrics.horizontalPadding,
                                 vertical = metrics.topVerticalPadding
                             )
                     )
 
-                    // 4B. Center Transport Controls (visible when Playback Settings modal is closed)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = !state.showPlaybackSettings,
-                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
-                        exit = fadeOut(tween(140)),
+                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
+                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)),
                         modifier = Modifier.align(Alignment.Center)
                     ) {
                         LandscapeCenterTransport(
@@ -345,6 +400,7 @@ fun KanimeLandscapePlayerScreen(
                             hasPreviousEpisode = state.hasPreviousEpisode,
                             hasNextEpisode = state.hasNextEpisode,
                             metrics = metrics,
+                            reducedMotion = reducedMotion,
                             onPreviousEpisode = onPreviousEpisode,
                             onRewind10 = onRewind10,
                             onPlayPauseToggle = onPlayPauseToggle,
@@ -353,20 +409,19 @@ fun KanimeLandscapePlayerScreen(
                         )
                     }
 
-                    // 4C. Center Frosted-Glass "Playback Settings" Modal (matches screenshot centerpiece)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = state.showPlaybackSettings,
-                        enter = fadeIn(tween(190)) + scaleIn(initialScale = 0.96f, animationSpec = tween(190)),
-                        exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
+                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(190)) + scaleIn(initialScale = 0.96f, animationSpec = tween(190)),
+                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(hudCutoutInsets)
                             .padding(
                                 horizontal = metrics.horizontalPadding,
                                 vertical = if (metrics.isCompact) 42.dp else 64.dp
                             )
                     ) {
-                        PlaybackSettingsGlassModal(
+                        PlaybackSettingsModal(
                             state = state,
                             metrics = metrics,
                             onDismiss = onDismissPlaybackSettings,
@@ -388,7 +443,7 @@ fun KanimeLandscapePlayerScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            .windowInsetsPadding(hudCutoutInsets)
                             .padding(
                                 start = metrics.horizontalPadding,
                                 end = metrics.horizontalPadding,
@@ -415,6 +470,7 @@ fun KanimeLandscapePlayerScreen(
                             onSyncSubtitleClick = onSyncSubtitleClick,
                             onNextEpisodeClick = onNextEpisode,
                             onPipClick = onPipClick,
+                            onRotateScreenClick = onRotateScreenClick,
                             onExitFullscreenClick = onExitFullscreenClick
                         )
                     }
@@ -442,19 +498,69 @@ private fun LandscapeTopBar(
     onCycleAspectRatioClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Left: Back Circle + Episode Title & Series Name
+    @Composable
+    fun TopActionsRow(modifier: Modifier = Modifier) {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 6.dp else 9.dp)
+        ) {
+            Surface(
+                onClick = onQualityBadgeClick,
+                modifier = Modifier.height(metrics.iconCircleSize.coerceAtLeast(34.dp)),
+                shape = CircleShape,
+                color = if (isVideoEnhanced) LandscapeHudTokens.AccentContainer else LandscapeHudTokens.SurfaceContainer,
+                contentColor = if (isVideoEnhanced) LandscapeHudTokens.AccentContainerContent else LandscapeHudTokens.TextPrimary
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = if (metrics.isCompact) 11.dp else 15.dp)
+                ) {
+                    Text(
+                        text = qualityBadgeText,
+                        fontFamily = GeistFontFamily,
+                        fontSize = if (metrics.isCompact) 11.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            LandscapeCircleButton(
+                icon = Icons.Rounded.AutoAwesome,
+                contentDescription = "Anime4K Enhancement",
+                onClick = onEnhanceIconClick,
+                size = metrics.iconCircleSize,
+                iconSize = metrics.iconSize,
+                highlighted = isVideoEnhanced
+            )
+
+            LandscapeCircleButton(
+                icon = Icons.AutoMirrored.Rounded.FeaturedVideo,
+                contentDescription = "Picture & Aspect Ratio",
+                onClick = onPictureSheetClick,
+                size = metrics.iconCircleSize,
+                iconSize = metrics.iconSize,
+                highlighted = isAspectRatioModified
+            )
+
+            LandscapeCircleButton(
+                icon = Icons.Rounded.CropFree,
+                contentDescription = "Cycle Aspect Ratio",
+                onClick = onCycleAspectRatioClick,
+                size = metrics.iconCircleSize,
+                iconSize = metrics.iconSize
+            )
+        }
+    }
+
+    @Composable
+    fun TitleBlock(modifier: Modifier = Modifier) {
+        Row(
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LandscapeGlassCircle(
+            LandscapeCircleButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Exit fullscreen",
                 onClick = onBack,
@@ -467,7 +573,7 @@ private fun LandscapeTopBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = episodeHeading,
-                    color = LandscapePalette.TextPrimary,
+                    color = LandscapeHudTokens.TextPrimary,
                     fontFamily = GeistFontFamily,
                     fontSize = if (metrics.isCompact) 15.sp else 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -476,7 +582,7 @@ private fun LandscapeTopBar(
                 )
                 Text(
                     text = animeTitle,
-                    color = LandscapePalette.TextMuted,
+                    color = LandscapeHudTokens.TextMuted,
                     fontFamily = GeistFontFamily,
                     fontSize = if (metrics.isCompact) 11.sp else 13.sp,
                     fontWeight = FontWeight.Normal,
@@ -485,61 +591,35 @@ private fun LandscapeTopBar(
                 )
             }
         }
+    }
 
-        // Right: Quality / Enhancement Badge + Sparkles + Picture Mode + Aspect Ratio
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 6.dp else 9.dp)
+    if (metrics.stackTopBar) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            TitleBlock(modifier = Modifier.fillMaxWidth())
             Box(
-                modifier = Modifier
-                    .height(if (metrics.isCompact) 34.dp else 38.dp)
-                    .clip(CircleShape)
-                    .background(if (isVideoEnhanced) LandscapePalette.WarmBadgeBg else LandscapePalette.GlassFill)
-                    .border(
-                        width = 1.dp,
-                        color = if (isVideoEnhanced) LandscapePalette.AccentPeach.copy(alpha = 0.42f) else LandscapePalette.GlassBorder,
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onQualityBadgeClick)
-                    .padding(horizontal = if (metrics.isCompact) 11.dp else 15.dp),
-                contentAlignment = Alignment.Center
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterEnd
             ) {
-                Text(
-                    text = qualityBadgeText,
-                    color = if (isVideoEnhanced) LandscapePalette.AccentPeach else LandscapePalette.TextPrimary,
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompact) 11.sp else 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                TopActionsRow(
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 )
             }
-
-            LandscapeGlassCircle(
-                icon = Icons.Rounded.AutoAwesome,
-                contentDescription = "Anime4K Enhancement",
-                onClick = onEnhanceIconClick,
-                size = metrics.iconCircleSize,
-                iconSize = metrics.iconSize,
-                highlighted = isVideoEnhanced
+        }
+    } else {
+        Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TitleBlock(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
             )
-
-            LandscapeGlassCircle(
-                icon = Icons.Rounded.FeaturedVideo,
-                contentDescription = "Picture & Aspect Ratio",
-                onClick = onPictureSheetClick,
-                size = metrics.iconCircleSize,
-                iconSize = metrics.iconSize,
-                highlighted = isAspectRatioModified
-            )
-
-            LandscapeGlassCircle(
-                icon = Icons.Rounded.CropFree,
-                contentDescription = "Cycle Aspect Ratio",
-                onClick = onCycleAspectRatioClick,
-                size = metrics.iconCircleSize,
-                iconSize = metrics.iconSize
-            )
+            TopActionsRow()
         }
     }
 }
@@ -550,29 +630,28 @@ private fun LandscapeCenterTransport(
     hasPreviousEpisode: Boolean,
     hasNextEpisode: Boolean,
     metrics: LandscapeResponsiveMetrics,
+    reducedMotion: Boolean,
     onPreviousEpisode: () -> Unit,
     onRewind10: () -> Unit,
     onPlayPauseToggle: () -> Unit,
     onForward10: () -> Unit,
     onNextEpisode: () -> Unit
 ) {
-    val sideIconSize = if (metrics.isCompact) 26.dp else 32.dp
+    val sideIconSize = if (metrics.isCompact) 24.dp else 32.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(metrics.centerSpacing)
     ) {
-        if (!metrics.isCompact) {
-            IconButton(
-                onClick = onPreviousEpisode,
-                enabled = hasPreviousEpisode
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous episode",
-                    tint = Color.White.copy(alpha = if (hasPreviousEpisode) 0.92f else 0.34f),
-                    modifier = Modifier.size(sideIconSize)
-                )
-            }
+        IconButton(
+            onClick = onPreviousEpisode,
+            enabled = hasPreviousEpisode
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SkipPrevious,
+                contentDescription = "Previous episode",
+                tint = Color.White.copy(alpha = if (hasPreviousEpisode) 0.92f else 0.34f),
+                modifier = Modifier.size(sideIconSize)
+            )
         }
 
         IconButton(onClick = onRewind10) {
@@ -584,26 +663,25 @@ private fun LandscapeCenterTransport(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .size(metrics.centerPlaySize)
-                .clip(CircleShape)
-                .background(LandscapePalette.GlassFillStrong)
-                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-                .clickable(onClick = onPlayPauseToggle),
-            contentAlignment = Alignment.Center
+        Surface(
+            onClick = onPlayPauseToggle,
+            modifier = Modifier.size(metrics.centerPlaySize),
+            shape = CircleShape,
+            color = LandscapeHudTokens.SurfaceContainerHigh,
+            contentColor = LandscapeHudTokens.TextPrimary
         ) {
-            Crossfade(
-                targetState = isPlaying,
-                animationSpec = tween(160),
-                label = "LandscapePlayPause"
-            ) { playing ->
-                Icon(
-                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (playing) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(if (metrics.isCompact) 30.dp else 38.dp)
-                )
+            Box(contentAlignment = Alignment.Center) {
+                Crossfade(
+                    targetState = isPlaying,
+                    animationSpec = if (reducedMotion) snap() else tween(160),
+                    label = "LandscapePlayPause"
+                ) { playing ->
+                    Icon(
+                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playing) "Pause" else "Play",
+                        modifier = Modifier.size(if (metrics.isCompact) 30.dp else 38.dp)
+                    )
+                }
             }
         }
 
@@ -616,24 +694,22 @@ private fun LandscapeCenterTransport(
             )
         }
 
-        if (!metrics.isCompact) {
-            IconButton(
-                onClick = onNextEpisode,
-                enabled = hasNextEpisode
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Next episode",
-                    tint = Color.White.copy(alpha = if (hasNextEpisode) 0.92f else 0.34f),
-                    modifier = Modifier.size(sideIconSize)
-                )
-            }
+        IconButton(
+            onClick = onNextEpisode,
+            enabled = hasNextEpisode
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SkipNext,
+                contentDescription = "Next episode",
+                tint = Color.White.copy(alpha = if (hasNextEpisode) 0.92f else 0.34f),
+                modifier = Modifier.size(sideIconSize)
+            )
         }
     }
 }
 
 @Composable
-private fun PlaybackSettingsGlassModal(
+private fun PlaybackSettingsModal(
     state: KanimeLandscapeUiState,
     metrics: LandscapeResponsiveMetrics,
     onDismiss: () -> Unit,
@@ -651,31 +727,24 @@ private fun PlaybackSettingsGlassModal(
     val modalShape = RoundedCornerShape(24.dp)
     val contentPadding = if (metrics.isCompact) 14.dp else 20.dp
 
-    // Intercept taps inside the modal so tapping the card doesn't dismiss it
-    Box(
+    Surface(
         modifier = Modifier
             .fillMaxWidth(if (metrics.isCompact) 0.96f else 0.88f)
             .widthIn(max = metrics.modalMaxWidth)
             .heightIn(max = metrics.modalMaxHeight)
-            .clip(modalShape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(LandscapePalette.ModalTop, LandscapePalette.ModalBottom)
-                )
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.20f), modalShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {}
-            )
+            ),
+        shape = modalShape,
+        color = LandscapeHudTokens.ModalSurface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = contentPadding, vertical = if (metrics.isCompact) 12.dp else 16.dp)
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -688,40 +757,30 @@ private fun PlaybackSettingsGlassModal(
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = null,
-                        tint = LandscapePalette.AccentPeach,
-                        modifier = Modifier.size(if (metrics.isCompact) 22.dp else 26.dp)
+                        tint = LandscapeHudTokens.Accent,
+                        modifier = Modifier.size(if (metrics.isCompact) 22.dp else 24.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = "Playback Settings",
-                            color = LandscapePalette.TextPrimary,
-                            fontFamily = GeistFontFamily,
-                            fontSize = if (metrics.isCompact) 16.sp else 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Customize your viewing experience",
-                            color = LandscapePalette.TextMuted,
-                            fontFamily = GeistFontFamily,
-                            fontSize = if (metrics.isCompact) 11.sp else 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Playback Settings",
+                        color = LandscapeHudTokens.TextPrimary,
+                        fontFamily = GeistFontFamily,
+                        fontSize = if (metrics.isCompact) 16.sp else 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LandscapeGlassCircle(
+                    LandscapeCircleButton(
                         icon = Icons.Rounded.LockOpen,
                         contentDescription = "Lock screen controls",
                         onClick = onLockControls,
                         size = 34.dp,
                         iconSize = 17.dp
                     )
-                    LandscapeGlassCircle(
+                    LandscapeCircleButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "Close playback settings",
                         onClick = onDismiss,
@@ -732,19 +791,16 @@ private fun PlaybackSettingsGlassModal(
             }
 
             Spacer(modifier = Modifier.height(if (metrics.isCompact) 10.dp else 14.dp))
-            HorizontalDivider(color = LandscapePalette.SubtleDivider, thickness = 1.dp)
+            HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 1.dp)
 
-            // Scrollable settings rows (ensures short landscape phones & split-screen never clip)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
-                // 1. Video Quality
                 SettingsOptionRow(
                     icon = Icons.Rounded.Tv,
-                    title = "Video Quality",
-                    subtitle = "Choose the best quality for your connection",
+                    title = "Quality",
                     stacked = metrics.stackModalRows,
                     compact = metrics.isCompact,
                     onLabelClick = onOpenStreamsSheet
@@ -759,13 +815,11 @@ private fun PlaybackSettingsGlassModal(
                     }
                 }
 
-                HorizontalDivider(color = LandscapePalette.SubtleDivider, thickness = 0.8.dp)
+                HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 0.8.dp)
 
-                // 2. Subtitles
                 SettingsOptionRow(
                     icon = Icons.Rounded.ClosedCaption,
                     title = "Subtitles",
-                    subtitle = "Select subtitle language",
                     stacked = metrics.stackModalRows,
                     compact = metrics.isCompact,
                     onLabelClick = onOpenSubtitlesSheet
@@ -780,13 +834,11 @@ private fun PlaybackSettingsGlassModal(
                     }
                 }
 
-                HorizontalDivider(color = LandscapePalette.SubtleDivider, thickness = 0.8.dp)
+                HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 0.8.dp)
 
-                // 3. Playback Speed
                 SettingsOptionRow(
                     icon = Icons.Rounded.Speed,
-                    title = "Playback Speed",
-                    subtitle = "Adjust the playback speed",
+                    title = "Speed",
                     stacked = metrics.stackModalRows,
                     compact = metrics.isCompact
                 ) {
@@ -801,13 +853,11 @@ private fun PlaybackSettingsGlassModal(
                     }
                 }
 
-                HorizontalDivider(color = LandscapePalette.SubtleDivider, thickness = 0.8.dp)
+                HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 0.8.dp)
 
-                // 4. Audio Track
                 SettingsOptionRow(
                     icon = Icons.Rounded.MusicNote,
                     title = stringResource(R.string.player_audio),
-                    subtitle = stringResource(R.string.player_audio_options, stringResource(R.string.player_audio_language)),
                     stacked = metrics.stackModalRows,
                     compact = metrics.isCompact,
                     onLabelClick = onOpenAudioSheet
@@ -822,9 +872,8 @@ private fun PlaybackSettingsGlassModal(
                     }
                 }
 
-                HorizontalDivider(color = LandscapePalette.SubtleDivider, thickness = 0.8.dp)
+                HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 0.8.dp)
 
-                // 5. Enhancement Switch
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -842,41 +891,31 @@ private fun PlaybackSettingsGlassModal(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = LandscapePalette.AccentPeach,
+                            tint = LandscapeHudTokens.Accent,
                             modifier = Modifier.size(if (metrics.isCompact) 20.dp else 22.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Enhancement",
-                                color = LandscapePalette.TextPrimary,
-                                fontFamily = GeistFontFamily,
-                                fontSize = if (metrics.isCompact) 13.sp else 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = state.enhancementSubtitle,
-                                color = LandscapePalette.TextMuted,
-                                fontFamily = GeistFontFamily,
-                                fontSize = if (metrics.isCompact) 11.sp else 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Enhancement",
+                            color = LandscapeHudTokens.TextPrimary,
+                            fontFamily = GeistFontFamily,
+                            fontSize = if (metrics.isCompact) 13.sp else 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Switch(
                         checked = state.isVideoEnhanced,
                         onCheckedChange = onToggleEnhancementSwitch,
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = LandscapePalette.AccentPeach,
+                            checkedThumbColor = LandscapeHudTokens.AccentInk,
+                            checkedTrackColor = LandscapeHudTokens.Accent,
                             checkedBorderColor = Color.Transparent,
-                            uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
-                            uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
-                            uncheckedBorderColor = Color.White.copy(alpha = 0.22f)
+                            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                            uncheckedTrackColor = LandscapeHudTokens.ChipInactive,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         )
                     )
                 }
@@ -889,7 +928,6 @@ private fun PlaybackSettingsGlassModal(
 private fun SettingsOptionRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     stacked: Boolean,
     compact: Boolean,
     onLabelClick: (() -> Unit)? = null,
@@ -912,27 +950,17 @@ private fun SettingsOptionRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = LandscapePalette.TextPrimary,
+                    tint = LandscapeHudTokens.TextPrimary,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = title,
-                        color = LandscapePalette.TextPrimary,
-                        fontFamily = GeistFontFamily,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = subtitle,
-                        color = LandscapePalette.TextMuted,
-                        fontFamily = GeistFontFamily,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = title,
+                    color = LandscapeHudTokens.TextPrimary,
+                    fontFamily = GeistFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             Row(
@@ -955,41 +983,31 @@ private fun SettingsOptionRow(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .weight(0.44f)
+                    .weight(0.40f)
                     .padding(end = 12.dp)
                     .let { if (onLabelClick != null) it.clickable(onClick = onLabelClick) else it }
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = LandscapePalette.TextPrimary,
+                    tint = LandscapeHudTokens.TextPrimary,
                     modifier = Modifier.size(if (compact) 20.dp else 22.dp)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = title,
-                        color = LandscapePalette.TextPrimary,
-                        fontFamily = GeistFontFamily,
-                        fontSize = if (compact) 13.sp else 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = subtitle,
-                        color = LandscapePalette.TextMuted,
-                        fontFamily = GeistFontFamily,
-                        fontSize = if (compact) 10.sp else 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = title,
+                    color = LandscapeHudTokens.TextPrimary,
+                    fontFamily = GeistFontFamily,
+                    fontSize = if (compact) 13.sp else 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Row(
                 modifier = Modifier
-                    .weight(0.56f)
+                    .weight(0.60f)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1006,16 +1024,14 @@ private fun SettingsChoicePill(
     compact: Boolean,
     onClick: () -> Unit
 ) {
-    val bgColor = if (selected) LandscapePalette.AccentPeach else LandscapePalette.ChipInactiveBg
-    val borderColor = if (selected) LandscapePalette.AccentPeach else LandscapePalette.GlassBorder
-    val contentColor = if (selected) LandscapePalette.AccentDarkInk else LandscapePalette.TextPrimary
+    val bgColor = if (selected) LandscapeHudTokens.Accent else LandscapeHudTokens.ChipInactive
+    val contentColor = if (selected) LandscapeHudTokens.AccentInk else LandscapeHudTokens.TextPrimary
 
     Row(
         modifier = Modifier
             .heightIn(min = if (compact) 30.dp else 34.dp)
             .clip(CircleShape)
             .background(bgColor)
-            .border(1.dp, borderColor, CircleShape)
             .clickable(onClick = onClick)
             .padding(
                 horizontal = if (compact) 11.dp else 14.dp,
@@ -1076,7 +1092,7 @@ private fun LandscapeSeekBar(
     ) {
         Text(
             text = formatLandscapeTime(displayedPosMs),
-            color = LandscapePalette.TextPrimary,
+            color = LandscapeHudTokens.TextPrimary,
             style = timeStyle,
             maxLines = 1
         )
@@ -1113,6 +1129,11 @@ private fun LandscapeSeekBar(
                 },
             contentAlignment = Alignment.Center
         ) {
+            val trackInactive = LandscapeHudTokens.TrackInactive
+            val trackBuffered = LandscapeHudTokens.TrackBuffered
+            val segmentHighlight = LandscapeHudTokens.SegmentHighlight
+            val accentColor = LandscapeHudTokens.Accent
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1121,29 +1142,26 @@ private fun LandscapeSeekBar(
                 val trackHeight = size.height
                 val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
-                // Base inactive track
                 drawRoundRect(
-                    color = LandscapePalette.TrackInactive,
+                    color = trackInactive,
                     size = size,
                     cornerRadius = radius
                 )
 
-                // Buffered range
                 if (bufferedFraction > 0f) {
                     drawRoundRect(
-                        color = LandscapePalette.TrackBuffered,
+                        color = trackBuffered,
                         size = Size(size.width * bufferedFraction, trackHeight),
                         cornerRadius = radius
                     )
                 }
 
-                // AniSkip segment markers (recap / intro / outro)
                 segments.forEach { range ->
                     val startFrac = (range.first.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
                     val endFrac = (range.last.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
                     if (endFrac > startFrac) {
                         drawRoundRect(
-                            color = LandscapePalette.SegmentHighlight,
+                            color = segmentHighlight,
                             topLeft = Offset(size.width * startFrac, 0f),
                             size = Size(size.width * (endFrac - startFrac), trackHeight),
                             cornerRadius = radius
@@ -1151,18 +1169,16 @@ private fun LandscapeSeekBar(
                     }
                 }
 
-                // Active warm peach fill
                 val activeWidth = (size.width * displayedFraction).coerceIn(0f, size.width)
                 drawRoundRect(
-                    color = LandscapePalette.AccentPeach,
+                    color = accentColor,
                     size = Size(activeWidth, trackHeight),
                     cornerRadius = radius
                 )
 
-                // Glowing thumb while scrubbing or active
                 val thumbRadius = if (isDragging) 8.dp.toPx() else 5.5.dp.toPx()
                 drawCircle(
-                    color = LandscapePalette.AccentPeach,
+                    color = accentColor,
                     radius = thumbRadius,
                     center = Offset(activeWidth, trackHeight / 2f)
                 )
@@ -1171,7 +1187,7 @@ private fun LandscapeSeekBar(
 
         Text(
             text = formatLandscapeTime(durationMs),
-            color = LandscapePalette.TextMuted,
+            color = LandscapeHudTokens.TextMuted,
             style = timeStyle,
             maxLines = 1
         )
@@ -1189,23 +1205,29 @@ private fun LandscapeBottomActionRow(
     onSyncSubtitleClick: () -> Unit,
     onNextEpisodeClick: () -> Unit,
     onPipClick: () -> Unit,
+    onRotateScreenClick: () -> Unit,
     onExitFullscreenClick: () -> Unit
 ) {
     val pillSpacing = if (metrics.isCompact) 8.dp else 10.dp
 
     @Composable
-    fun LeftControlsGroup() {
+    fun LeftControlsGroup(scrollable: Boolean = false) {
         Row(
+            modifier = if (scrollable) {
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            } else {
+                Modifier
+            },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(pillSpacing)
         ) {
-            // Sliders (Playback Settings) + Warm-Highlighted Quality Dropdown grouped like the screenshot
             Row(
                 modifier = Modifier
                     .height(metrics.bottomPillHeight)
                     .clip(CircleShape)
-                    .background(LandscapePalette.GlassFill)
-                    .border(1.dp, LandscapePalette.GlassBorder, CircleShape),
+                    .background(LandscapeHudTokens.SurfaceContainer),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -1213,7 +1235,7 @@ private fun LandscapeBottomActionRow(
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .background(
-                            if (state.showPlaybackSettings) LandscapePalette.AccentPeach.copy(alpha = 0.22f)
+                            if (state.showPlaybackSettings) LandscapeHudTokens.Accent.copy(alpha = 0.22f)
                             else Color.Transparent
                         )
                         .clickable(onClick = onTogglePlaybackSettings)
@@ -1223,22 +1245,16 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "Playback Settings",
-                        tint = if (state.showPlaybackSettings) LandscapePalette.AccentPeach else LandscapePalette.TextPrimary,
+                        tint = if (state.showPlaybackSettings) LandscapeHudTokens.Accent else LandscapeHudTokens.TextPrimary,
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
 
-                // Warm amber Quality dropdown pill
                 Row(
                     modifier = Modifier
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(LandscapePalette.WarmGlassStart, LandscapePalette.WarmGlassEnd)
-                            )
-                        )
-                        .border(1.dp, LandscapePalette.AccentPeach.copy(alpha = 0.55f), CircleShape)
+                        .background(LandscapeHudTokens.AccentContainer)
                         .clickable(onClick = onQualityChipClick)
                         .padding(horizontal = if (metrics.isCompact) 12.dp else 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1247,12 +1263,12 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.Tv,
                         contentDescription = null,
-                        tint = LandscapePalette.AccentPeach,
+                        tint = LandscapeHudTokens.AccentContainerContent,
                         modifier = Modifier.size(if (metrics.isCompact) 16.dp else 18.dp)
                     )
                     Text(
                         text = state.qualityLabel,
-                        color = LandscapePalette.AccentPeach,
+                        color = LandscapeHudTokens.AccentContainerContent,
                         fontFamily = GeistFontFamily,
                         fontSize = if (metrics.isCompact) 12.sp else 13.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1261,13 +1277,12 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = LandscapePalette.AccentPeach.copy(alpha = 0.85f),
+                        tint = LandscapeHudTokens.AccentContainerContent.copy(alpha = 0.85f),
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            // Subtitles dropdown pill
             LandscapeDropdownPill(
                 icon = Icons.Rounded.ClosedCaption,
                 label = state.subtitleLabel,
@@ -1277,24 +1292,21 @@ private fun LandscapeBottomActionRow(
                 onClick = onSubtitlesChipClick
             )
 
-            // Speed dropdown pill
             LandscapeDropdownPill(
                 icon = Icons.Rounded.Speed,
-                label = "Speed ${trimLandscapeSpeed(state.playbackSpeed)}x",
+                label = "${trimLandscapeSpeed(state.playbackSpeed)}x",
                 height = metrics.bottomPillHeight,
                 compact = metrics.isCompact,
                 active = kotlin.math.abs(state.playbackSpeed - 1.0f) > 0.01f,
                 onClick = onSpeedChipClick
             )
 
-            // Optional one-tap subtitle sync pill when KOpenSubtitle is active
             if (state.showSyncSubtitlePill) {
                 Row(
                     modifier = Modifier
                         .height(metrics.bottomPillHeight)
                         .clip(CircleShape)
-                        .background(LandscapePalette.WarmBadgeBg)
-                        .border(1.dp, LandscapePalette.AccentPeach.copy(alpha = 0.45f), CircleShape)
+                        .background(LandscapeHudTokens.AccentContainer)
                         .clickable(onClick = onSyncSubtitleClick)
                         .padding(horizontal = if (metrics.isCompact) 11.dp else 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1303,12 +1315,12 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.TouchApp,
                         contentDescription = null,
-                        tint = LandscapePalette.AccentPeach,
+                        tint = LandscapeHudTokens.AccentContainerContent,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = state.syncSubtitleLabel,
-                        color = LandscapePalette.AccentPeach,
+                        color = LandscapeHudTokens.AccentContainerContent,
                         fontFamily = GeistFontFamily,
                         fontSize = if (metrics.isCompact) 11.sp else 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1320,19 +1332,18 @@ private fun LandscapeBottomActionRow(
     }
 
     @Composable
-    fun RightControlsGroup() {
+    fun RightControlsGroup(fillWidth: Boolean = false) {
         Row(
+            modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(pillSpacing)
+            horizontalArrangement = if (fillWidth) Arrangement.SpaceBetween else Arrangement.spacedBy(pillSpacing)
         ) {
-            // Next Episode frosted pill
             val nextAlpha = if (state.hasNextEpisode) 1f else 0.42f
             Row(
                 modifier = Modifier
                     .height(metrics.bottomPillHeight)
                     .clip(CircleShape)
-                    .background(LandscapePalette.GlassFill)
-                    .border(1.dp, LandscapePalette.GlassBorder, CircleShape)
+                    .background(LandscapeHudTokens.SurfaceContainer)
                     .clickable(enabled = state.hasNextEpisode, onClick = onNextEpisodeClick)
                     .padding(horizontal = if (metrics.isCompact) 13.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1341,12 +1352,12 @@ private fun LandscapeBottomActionRow(
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = null,
-                    tint = LandscapePalette.TextPrimary.copy(alpha = nextAlpha),
+                    tint = LandscapeHudTokens.TextPrimary.copy(alpha = nextAlpha),
                     modifier = Modifier.size(if (metrics.isCompact) 18.dp else 20.dp)
                 )
                 Text(
-                    text = "Next Episode",
-                    color = LandscapePalette.TextPrimary.copy(alpha = nextAlpha),
+                    text = "Next",
+                    color = LandscapeHudTokens.TextPrimary.copy(alpha = nextAlpha),
                     fontFamily = GeistFontFamily,
                     fontSize = if (metrics.isCompact) 12.sp else 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1354,13 +1365,11 @@ private fun LandscapeBottomActionRow(
                 )
             }
 
-            // Twin PiP + Exit Fullscreen capsule (matches bottom-right pill in screenshot)
             Row(
                 modifier = Modifier
                     .height(metrics.bottomPillHeight)
                     .clip(CircleShape)
-                    .background(LandscapePalette.GlassFill)
-                    .border(1.dp, LandscapePalette.GlassBorder, CircleShape)
+                    .background(LandscapeHudTokens.SurfaceContainer)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1374,7 +1383,22 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.PictureInPictureAlt,
                         contentDescription = "Picture-in-Picture",
-                        tint = LandscapePalette.TextPrimary,
+                        tint = LandscapeHudTokens.TextPrimary,
+                        modifier = Modifier.size(metrics.iconSize)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(if (metrics.isCompact) 34.dp else 38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRotateScreenClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ScreenRotation,
+                        contentDescription = "Rotate screen",
+                        tint = LandscapeHudTokens.TextPrimary,
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1389,7 +1413,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.FullscreenExit,
                         contentDescription = "Exit Fullscreen",
-                        tint = LandscapePalette.TextPrimary,
+                        tint = LandscapeHudTokens.TextPrimary,
                         modifier = Modifier.size(metrics.iconSize + 2.dp)
                     )
                 }
@@ -1397,25 +1421,37 @@ private fun LandscapeBottomActionRow(
         }
     }
 
-    if (metrics.useScrollableBottomBar) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(pillSpacing)
-        ) {
-            LeftControlsGroup()
-            RightControlsGroup()
+    when {
+        metrics.stackBottomDock -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LeftControlsGroup(scrollable = true)
+                RightControlsGroup(fillWidth = true)
+            }
         }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            LeftControlsGroup()
-            RightControlsGroup()
+        metrics.useScrollableBottomBar -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(pillSpacing)
+            ) {
+                LeftControlsGroup()
+                RightControlsGroup()
+            }
+        }
+        else -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                LeftControlsGroup()
+                RightControlsGroup()
+            }
         }
     }
 }
@@ -1429,16 +1465,27 @@ private fun LandscapeDropdownPill(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val bgColor = if (active) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+    } else {
+        LandscapeHudTokens.SurfaceContainer
+    }
+    val contentColor = if (active) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        LandscapeHudTokens.TextPrimary
+    }
+    val chevronColor = if (active) {
+        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+    } else {
+        LandscapeHudTokens.TextMuted
+    }
+
     Row(
         modifier = Modifier
             .height(height)
             .clip(CircleShape)
-            .background(LandscapePalette.GlassFill)
-            .border(
-                width = 1.dp,
-                color = if (active) LandscapePalette.AccentPeach.copy(alpha = 0.32f) else LandscapePalette.GlassBorder,
-                shape = CircleShape
-            )
+            .background(bgColor)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 11.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1447,12 +1494,12 @@ private fun LandscapeDropdownPill(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = LandscapePalette.TextPrimary,
+            tint = contentColor,
             modifier = Modifier.size(if (compact) 16.dp else 18.dp)
         )
         Text(
             text = label,
-            color = LandscapePalette.TextPrimary,
+            color = contentColor,
             fontFamily = GeistFontFamily,
             fontSize = if (compact) 12.sp else 13.sp,
             fontWeight = FontWeight.Medium,
@@ -1461,14 +1508,14 @@ private fun LandscapeDropdownPill(
         Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
             contentDescription = null,
-            tint = LandscapePalette.TextMuted,
+            tint = chevronColor,
             modifier = Modifier.size(16.dp)
         )
     }
 }
 
 @Composable
-private fun LandscapeGlassCircle(
+private fun LandscapeCircleButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -1477,25 +1524,20 @@ private fun LandscapeGlassCircle(
     highlighted: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(if (highlighted) LandscapePalette.WarmBadgeBg else LandscapePalette.GlassFill)
-            .border(
-                width = 1.dp,
-                color = if (highlighted) LandscapePalette.AccentPeach.copy(alpha = 0.48f) else LandscapePalette.GlassBorder,
-                shape = CircleShape
-            )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(size),
+        shape = CircleShape,
+        color = if (highlighted) LandscapeHudTokens.AccentContainer else LandscapeHudTokens.SurfaceContainer,
+        contentColor = if (highlighted) LandscapeHudTokens.AccentContainerContent else LandscapeHudTokens.TextPrimary
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (highlighted) LandscapePalette.AccentPeach else LandscapePalette.TextPrimary,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
@@ -1507,17 +1549,16 @@ private fun LandscapeGestureIndicator(
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = LandscapePalette.GlassFillStrong,
-        border = BorderStroke(1.dp, LandscapePalette.GlassBorder)
+        color = LandscapeHudTokens.SurfaceContainerHigh
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(vertical = 14.dp, horizontal = 14.dp)
         ) {
             Icon(
-                imageVector = if (isBrightness) Icons.Rounded.BrightnessMedium else Icons.Rounded.VolumeUp,
+                imageVector = if (isBrightness) Icons.Rounded.BrightnessMedium else Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
-                tint = LandscapePalette.AccentPeach,
+                tint = LandscapeHudTokens.Accent,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -1526,20 +1567,21 @@ private fun LandscapeGestureIndicator(
                     .width(6.dp)
                     .height(if (compact) 80.dp else 108.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f)),
+                    .background(LandscapeHudTokens.TrackInactive),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .fillMaxHeight(level.coerceIn(0f, 1f))
-                        .background(LandscapePalette.AccentPeach)
+                        .clip(CircleShape)
+                        .background(LandscapeHudTokens.Accent)
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "${(level * 100).toInt()}%",
-                color = LandscapePalette.TextPrimary,
+                text = "${(level.coerceIn(0f, 1f) * 100).toInt()}%",
+                color = LandscapeHudTokens.TextPrimary,
                 fontFamily = GeistFontFamily,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold

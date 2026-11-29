@@ -11,8 +11,9 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -95,19 +97,17 @@ import com.kanime.app.R
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.CatalogUpdateInfo
 import com.kanime.app.data.plugin.PluginManager
-import com.kanime.app.ui.components.GlassButton
-import com.kanime.app.ui.components.GlassButtonStyle
-import com.kanime.app.ui.components.GlassChip
-import com.kanime.app.ui.components.GlassSurface
+import com.kanime.app.ui.components.KanimeButton
+import com.kanime.app.ui.components.KanimeButtonStyle
+import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
-import com.kanime.app.ui.theme.rememberReduceMotion
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -371,7 +371,7 @@ internal fun OnboardingContent(
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { TOTAL_STEPS })
     val coroutineScope = rememberCoroutineScope()
-    val reduceMotion = rememberReduceMotion()
+    val reduceMotion = LocalReducedMotion.current
     val windowSize = LocalWindowSizeClass.current
 
     fun goToStep(step: Int) {
@@ -388,7 +388,10 @@ internal fun OnboardingContent(
         }
     }
 
-    KanimeAmbientBackdrop {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -557,7 +560,7 @@ internal fun OnboardingContent(
                     val selected = pagerState.currentPage == idx
                     val dotWidth by animateDpAsState(
                         targetValue = if (selected) 24.dp else 7.dp,
-                        animationSpec = KanimeMotion.dotSpring(),
+                        animationSpec = if (reduceMotion) snap() else KanimeMotion.dotSpring(),
                         label = "OnboardingDot"
                     )
                     Box(
@@ -624,16 +627,19 @@ private fun OnboardingStepFrame(
 
 @Composable
 private fun StepIconHero(icon: ImageVector) {
-    GlassSurface(
+    Surface(
         modifier = Modifier.size(80.dp),
-        shape = CircleShape
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(36.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(36.dp)
+            )
+        }
     }
 }
 
@@ -656,17 +662,11 @@ private fun WelcomeStepBody(onGetStarted: () -> Unit) {
             style = MaterialTheme.typography.displayMedium,
             modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = stringResource(R.string.onboarding_welcome_tagline),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
         Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        GlassButton(
+        KanimeButton(
             text = stringResource(R.string.onboarding_get_started),
             icon = Icons.Default.PlayArrow,
-            style = GlassButtonStyle.Primary,
+            style = KanimeButtonStyle.Primary,
             onClick = onGetStarted,
             modifier = Modifier.fillMaxWidth()
         )
@@ -693,16 +693,11 @@ private fun AppearanceStepBody(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = stringResource(R.string.onboarding_appearance_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
 
-        GlassSurface(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
@@ -714,19 +709,19 @@ private fun AppearanceStepBody(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                 ) {
-                    GlassChip(
+                    KanimeFilterChip(
                         label = stringResource(R.string.settings_theme_system),
                         selected = themeMode == ThemeMode.SYSTEM,
                         onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
                         modifier = Modifier.weight(1f)
                     )
-                    GlassChip(
+                    KanimeFilterChip(
                         label = stringResource(R.string.settings_theme_light),
                         selected = themeMode == ThemeMode.LIGHT,
                         onClick = { onThemeModeChange(ThemeMode.LIGHT) },
                         modifier = Modifier.weight(1f)
                     )
-                    GlassChip(
+                    KanimeFilterChip(
                         label = stringResource(R.string.settings_theme_dark),
                         selected = themeMode == ThemeMode.DARK,
                         onClick = { onThemeModeChange(ThemeMode.DARK) },
@@ -738,35 +733,30 @@ private fun AppearanceStepBody(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = KanimeSpacing.minTouchTarget),
+                            .heightIn(min = KanimeSpacing.minTouchTarget)
+                            .clickable(role = Role.Switch) { onDynamicColorChange(!dynamicColor) },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.settings_dynamic_color),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_dynamic_color_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = stringResource(R.string.settings_dynamic_color),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
                         Spacer(modifier = Modifier.width(KanimeSpacing.sm))
                         Switch(
                             checked = dynamicColor,
-                            onCheckedChange = onDynamicColorChange
+                            onCheckedChange = null
                         )
                     }
                 }
             }
         }
 
-        GlassButton(
+        KanimeButton(
             text = stringResource(R.string.action_next),
-            style = GlassButtonStyle.Primary,
+            style = KanimeButtonStyle.Primary,
             onClick = onNext,
             modifier = Modifier.fillMaxWidth()
         )
@@ -797,20 +787,19 @@ private fun PermissionsStepBody(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = stringResource(
-                if (routedForPermission) R.string.onboarding_perm_install_needed_notice
-                else R.string.onboarding_permissions_subtitle
-            ),
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (routedForPermission) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
+        if (routedForPermission) {
+            Text(
+                text = stringResource(R.string.onboarding_perm_install_needed_notice),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
+            )
+        }
 
-        // Install unknown apps permission card
-        GlassSurface(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
@@ -829,21 +818,12 @@ private fun PermissionsStepBody(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.onboarding_perm_install_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(
-                                if (supportsPerAppInstallPerm) R.string.onboarding_perm_install_reason
-                                else R.string.onboarding_perm_install_legacy_hint
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.onboarding_perm_install_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
                     Surface(
                         color = if (installPermGranted) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.tertiaryContainer,
@@ -870,16 +850,16 @@ private fun PermissionsStepBody(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                     ) {
-                        GlassButton(
+                        KanimeButton(
                             text = stringResource(R.string.onboarding_perm_grant),
-                            style = GlassButtonStyle.Tonal,
+                            style = KanimeButtonStyle.Tonal,
                             onClick = onRequestInstallPermission,
                             modifier = Modifier.weight(1f)
                         )
                         if (showOpenSettingsFallback) {
-                            GlassButton(
+                            KanimeButton(
                                 text = stringResource(R.string.action_open_settings),
-                                style = GlassButtonStyle.Glass,
+                                style = KanimeButtonStyle.Outlined,
                                 onClick = onOpenAppSettings
                             )
                         }
@@ -888,10 +868,10 @@ private fun PermissionsStepBody(
             }
         }
 
-        // SAF Plugin Folder selector card (ACTION_OPEN_DOCUMENT_TREE)
-        GlassSurface(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
@@ -916,11 +896,13 @@ private fun PermissionsStepBody(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = pluginFolderName ?: stringResource(R.string.onboarding_perm_folder_reason),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (!pluginFolderName.isNullOrBlank()) {
+                            Text(
+                                text = pluginFolderName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Surface(
                         color = if (pluginFolderName != null) MaterialTheme.colorScheme.primaryContainer
@@ -940,13 +922,13 @@ private fun PermissionsStepBody(
                     }
                 }
 
-                GlassButton(
+                KanimeButton(
                     text = stringResource(
                         if (pluginFolderName != null) R.string.onboarding_perm_folder_change
                         else R.string.onboarding_perm_folder_choose
                     ),
                     icon = Icons.Default.FolderOpen,
-                    style = GlassButtonStyle.Tonal,
+                    style = KanimeButtonStyle.Tonal,
                     onClick = onChoosePluginFolder,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -958,7 +940,6 @@ private fun PermissionsStepBody(
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -988,9 +969,9 @@ private fun PermissionsStepBody(
             }
         }
 
-        GlassButton(
+        KanimeButton(
             text = stringResource(R.string.action_next),
-            style = GlassButtonStyle.Primary,
+            style = KanimeButtonStyle.Primary,
             onClick = onNext,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1032,20 +1013,15 @@ private fun PluginStepBody(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = stringResource(R.string.onboarding_plugin_subtitle),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
 
-        // Catalog template status & update card
-        GlassSurface(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
-            accentTint = if (pendingCatalogUpdate != null) {
-                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
-            } else null
+            color = if (pendingCatalogUpdate != null) {
+                MaterialTheme.colorScheme.tertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
         ) {
             Column(
                 modifier = Modifier
@@ -1125,9 +1101,10 @@ private fun PluginStepBody(
                 val installedAndLatest = plugin.isInstalled && !plugin.hasUpdate
                 val readyToInstall = plugin.isApkDownloaded && !plugin.isInstalled
 
-                GlassSurface(
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Column(
                         modifier = Modifier
@@ -1238,14 +1215,14 @@ private fun PluginStepBody(
         // Single clear primary action: Update catalog -> Choose folder -> Install all latest -> Next
         when {
             pendingCatalogUpdate != null -> {
-                GlassButton(
+                KanimeButton(
                     text = stringResource(
                         R.string.onboarding_catalog_update_cta,
                         pendingCatalogUpdate.currentVersion,
                         pendingCatalogUpdate.newVersion
                     ),
                     icon = Icons.Default.SystemUpdate,
-                    style = GlassButtonStyle.Primary,
+                    style = KanimeButtonStyle.Primary,
                     enabled = downloadingPluginId == null,
                     onClick = { onApplyCatalogUpdate(pendingCatalogUpdate) },
                     modifier = Modifier.fillMaxWidth()
@@ -1253,19 +1230,19 @@ private fun PluginStepBody(
             }
 
             allInstalledAndCurrent -> {
-                GlassButton(
+                KanimeButton(
                     text = stringResource(R.string.action_next),
-                    style = GlassButtonStyle.Primary,
+                    style = KanimeButtonStyle.Primary,
                     onClick = onContinue,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
 
             pluginFolderName.isNullOrBlank() -> {
-                GlassButton(
+                KanimeButton(
                     text = stringResource(R.string.onboarding_perm_folder_choose),
                     icon = Icons.Default.FolderOpen,
-                    style = GlassButtonStyle.Primary,
+                    style = KanimeButtonStyle.Primary,
                     enabled = downloadingPluginId == null,
                     onClick = onChoosePluginFolder,
                     modifier = Modifier.fillMaxWidth()
@@ -1283,14 +1260,14 @@ private fun PluginStepBody(
                 } else {
                     stringResource(R.string.onboarding_plugin_install_all, pendingInstallPlugins.size)
                 }
-                GlassButton(
+                KanimeButton(
                     text = ctaLabel,
                     icon = if (single != null && single.isApkDownloaded && !single.hasUpdate) {
                         Icons.Default.InstallMobile
                     } else {
                         Icons.Default.CloudDownload
                     },
-                    style = GlassButtonStyle.Primary,
+                    style = KanimeButtonStyle.Primary,
                     enabled = downloadingPluginId == null && pendingInstallPlugins.isNotEmpty(),
                     onClick = { onInstallAllPending(pendingInstallPlugins) },
                     modifier = Modifier.fillMaxWidth()
@@ -1326,17 +1303,11 @@ private fun DoneStepBody(onStartWatching: () -> Unit) {
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.semantics { heading() }
         )
-        Text(
-            text = stringResource(R.string.onboarding_done_subtitle),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
         Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        GlassButton(
+        KanimeButton(
             text = stringResource(R.string.onboarding_start_watching),
             icon = Icons.Default.PlayArrow,
-            style = GlassButtonStyle.Primary,
+            style = KanimeButtonStyle.Primary,
             onClick = onStartWatching,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1352,7 +1323,7 @@ private fun OnboardingStepPreview(step: Int, offline: Boolean = false) {
     KAnimeTheme(animateTransition = false) {
         OnboardingContent(
             themeMode = ThemeMode.SYSTEM,
-            dynamicColor = false,
+            dynamicColor = true,
             supportsDynamicColor = true,
             supportsPerAppInstallPerm = true,
             installPermGranted = false,

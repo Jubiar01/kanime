@@ -3,11 +3,13 @@ package com.kanime.app.ui.player
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.util.TypedValue
 import androidx.core.content.res.ResourcesCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import com.kanime.app.R
+import kotlin.math.roundToInt
 
 enum class CaptionFont(val id: String, val label: String) {
     GEIST("geist", "Geist"),
@@ -71,14 +73,172 @@ enum class CaptionBackground(val id: String, val label: String, val argb: Int) {
 }
 
 enum class CaptionPosition(val id: String, val label: String, val bottomPaddingFraction: Float) {
-    LOW("low", "Low", 0.045f),
-    NORMAL("normal", "Normal", 0.09f),
-    HIGH("high", "High", 0.145f);
+    LOW("low", "Low", 0.065f),
+    NORMAL("normal", "Normal", 0.105f),
+    HIGH("high", "High", 0.165f);
 
     companion object {
         fun fromId(id: String?): CaptionPosition = entries.firstOrNull { it.id == id } ?: NORMAL
     }
 }
+
+internal data class CaptionViewMarginsDp(
+    val horizontal: Int,
+    val top: Int,
+    val bottom: Int
+)
+
+internal data class ResolvedCaptionLayout(
+    val margins: CaptionViewMarginsDp,
+    val useFixedSpTextSize: Boolean,
+    val textSizeSp: Float,
+    val fractionalTextSize: Float,
+    val bottomPaddingFraction: Float
+)
+
+/**
+ * Resolves subtitle margins, text sizing mode, and bottom offset across PiP, inline portrait,
+ * portrait fullscreen, and landscape fullscreen modes.
+ */
+internal fun resolveCaptionLayout(
+    textSize: CaptionTextSize,
+    position: CaptionPosition,
+    isLandscape: Boolean,
+    isInPip: Boolean = false,
+    isFullscreen: Boolean = isLandscape,
+    viewportWidthDp: Float = 0f,
+    viewportHeightDp: Float = 0f,
+    videoAspectRatio: Float = 16f / 9f,
+    videoFillsHeight: Boolean = false,
+    isClassic43: Boolean = false,
+    areControlsVisible: Boolean = false
+): ResolvedCaptionLayout {
+    if (isInPip) {
+        return ResolvedCaptionLayout(
+            margins = CaptionViewMarginsDp(horizontal = 8, top = 6, bottom = 8),
+            useFixedSpTextSize = false,
+            textSizeSp = 0f,
+            fractionalTextSize = textSize.fractionalSize,
+            bottomPaddingFraction = position.bottomPaddingFraction
+        )
+    }
+
+    if (isLandscape) {
+        val bottomDp = when (position) {
+            CaptionPosition.LOW -> 18
+            CaptionPosition.NORMAL -> 30
+            CaptionPosition.HIGH -> 48
+        }
+        return ResolvedCaptionLayout(
+            margins = CaptionViewMarginsDp(horizontal = 32, top = 14, bottom = bottomDp),
+            useFixedSpTextSize = false,
+            textSizeSp = 0f,
+            fractionalTextSize = textSize.fractionalSize,
+            bottomPaddingFraction = position.bottomPaddingFraction
+        )
+    }
+
+    val safeWidthDp = viewportWidthDp.takeIf { it > 0f } ?: 390f
+
+    if (isFullscreen) {
+        val safeHeightDp = viewportHeightDp.takeIf { it > 0f } ?: 844f
+        val widthScale = (safeWidthDp / 390f).coerceIn(0.92f, 1.30f)
+        val baseSp = when (textSize) {
+            CaptionTextSize.SMALL -> 12.5f
+            CaptionTextSize.MEDIUM -> 15.0f
+            CaptionTextSize.LARGE -> 17.5f
+            CaptionTextSize.EXTRA_LARGE -> 20.0f
+        }
+        val textSizeSp = baseSp * widthScale
+        val horizontalDp = (safeWidthDp * 0.05f).roundToInt().coerceIn(16, 40)
+
+        val effectiveAspect = when {
+            isClassic43 -> 4f / 3f
+            videoAspectRatio > 0.2f -> videoAspectRatio
+            else -> 16f / 9f
+        }
+        val renderedVideoHeightDp = if (videoFillsHeight) {
+            safeHeightDp
+        } else {
+            (safeWidthDp / effectiveAspect).coerceAtMost(safeHeightDp)
+        }
+        val bottomLetterboxDp = ((safeHeightDp - renderedVideoHeightDp) / 2f).coerceAtLeast(0f)
+        val hudFloorDp = if (areControlsVisible) 182 else 40
+        val belowNormalOffsetDp = (36f + textSizeSp * 0.8f).roundToInt()
+
+        val bottomDp = when (position) {
+            CaptionPosition.HIGH -> if (bottomLetterboxDp >= 48f) {
+                bottomLetterboxDp.roundToInt() + 14
+            } else {
+                (safeHeightDp * 0.24f).roundToInt().coerceAtLeast(hudFloorDp)
+            }
+            CaptionPosition.NORMAL -> if (bottomLetterboxDp > 24f) {
+                (bottomLetterboxDp.roundToInt() - belowNormalOffsetDp).coerceAtLeast(hudFloorDp)
+            } else {
+                maxOf(72, hudFloorDp)
+            }
+            CaptionPosition.LOW -> if (bottomLetterboxDp > 24f) {
+                (bottomLetterboxDp.roundToInt() - (belowNormalOffsetDp + 56)).coerceAtLeast(hudFloorDp)
+            } else {
+                maxOf(36, hudFloorDp)
+            }
+        }
+
+        return ResolvedCaptionLayout(
+            margins = CaptionViewMarginsDp(horizontal = horizontalDp, top = 24, bottom = bottomDp),
+            useFixedSpTextSize = true,
+            textSizeSp = textSizeSp,
+            fractionalTextSize = textSize.fractionalSize,
+            bottomPaddingFraction = 0f
+        )
+    }
+
+    // Inline 16:9 portrait player: fixed SP size keeps captions crisp across all screen densities
+    val widthScale = (safeWidthDp / 390f).coerceIn(0.92f, 1.25f)
+    val baseSp = when (textSize) {
+        CaptionTextSize.SMALL -> 11.5f
+        CaptionTextSize.MEDIUM -> 13.5f
+        CaptionTextSize.LARGE -> 15.5f
+        CaptionTextSize.EXTRA_LARGE -> 17.5f
+    }
+    val bottomDp = when (position) {
+        CaptionPosition.LOW -> 10
+        CaptionPosition.NORMAL -> 16
+        CaptionPosition.HIGH -> 26
+    }
+    return ResolvedCaptionLayout(
+        margins = CaptionViewMarginsDp(horizontal = 16, top = 8, bottom = bottomDp),
+        useFixedSpTextSize = true,
+        textSizeSp = baseSp * widthScale,
+        fractionalTextSize = textSize.fractionalSize,
+        bottomPaddingFraction = position.bottomPaddingFraction
+    )
+}
+
+internal fun computeCaptionViewMarginsDp(
+    position: CaptionPosition,
+    isLandscape: Boolean,
+    isInPip: Boolean = false,
+    isFullscreen: Boolean = isLandscape,
+    viewportWidthDp: Float = 0f,
+    viewportHeightDp: Float = 0f,
+    videoAspectRatio: Float = 16f / 9f,
+    videoFillsHeight: Boolean = false,
+    isClassic43: Boolean = false,
+    areControlsVisible: Boolean = false
+): CaptionViewMarginsDp = resolveCaptionLayout(
+    textSize = CaptionTextSize.MEDIUM,
+    position = position,
+    isLandscape = isLandscape,
+    isInPip = isInPip,
+    isFullscreen = isFullscreen,
+    viewportWidthDp = viewportWidthDp,
+    viewportHeightDp = viewportHeightDp,
+    videoAspectRatio = videoAspectRatio,
+    videoFillsHeight = videoFillsHeight,
+    isClassic43 = isClassic43,
+    areControlsVisible = areControlsVisible
+).margins
 
 data class CaptionStyleSettings(
     val font: CaptionFont = CaptionFont.GEIST,
@@ -87,11 +247,25 @@ data class CaptionStyleSettings(
     val edgeStyle: CaptionEdgeStyle = CaptionEdgeStyle.DROP_SHADOW,
     val background: CaptionBackground = CaptionBackground.TRANSLUCENT,
     val position: CaptionPosition = CaptionPosition.NORMAL,
-    val isBold: Boolean = true
+    val isBold: Boolean = true,
+    val preserveEmbeddedStyles: Boolean = false
 )
 
 @UnstableApi
-fun applyCaptionStyle(context: Context, subtitleView: SubtitleView?, style: CaptionStyleSettings) {
+fun applyCaptionStyle(
+    context: Context,
+    subtitleView: SubtitleView?,
+    style: CaptionStyleSettings,
+    isLandscape: Boolean = false,
+    isInPip: Boolean = false,
+    isFullscreen: Boolean = isLandscape,
+    viewportWidthDp: Float = 0f,
+    viewportHeightDp: Float = 0f,
+    videoAspectRatio: Float = 16f / 9f,
+    videoFillsHeight: Boolean = false,
+    isClassic43: Boolean = false,
+    areControlsVisible: Boolean = false
+) {
     subtitleView ?: return
     val typefaceStyle = if (style.isBold) Typeface.BOLD else Typeface.NORMAL
     val typeface = when (style.font) {
@@ -113,9 +287,32 @@ fun applyCaptionStyle(context: Context, subtitleView: SubtitleView?, style: Capt
         AndroidColor.BLACK,
         typeface
     )
-    subtitleView.setApplyEmbeddedStyles(false)
-    subtitleView.setApplyEmbeddedFontSizes(false)
+    val density = context.resources.displayMetrics.density
+    val resolved = resolveCaptionLayout(
+        textSize = style.textSize,
+        position = style.position,
+        isLandscape = isLandscape,
+        isInPip = isInPip,
+        isFullscreen = isFullscreen,
+        viewportWidthDp = viewportWidthDp,
+        viewportHeightDp = viewportHeightDp,
+        videoAspectRatio = videoAspectRatio,
+        videoFillsHeight = videoFillsHeight,
+        isClassic43 = isClassic43,
+        areControlsVisible = areControlsVisible
+    )
+    val hPadPx = (resolved.margins.horizontal * density).toInt()
+    val topPadPx = (resolved.margins.top * density).toInt()
+    val bottomPadPx = (resolved.margins.bottom * density).toInt()
+
+    subtitleView.setApplyEmbeddedStyles(style.preserveEmbeddedStyles)
+    subtitleView.setApplyEmbeddedFontSizes(style.preserveEmbeddedStyles)
     subtitleView.setStyle(compatStyle)
-    subtitleView.setFractionalTextSize(style.textSize.fractionalSize)
-    subtitleView.setBottomPaddingFraction(style.position.bottomPaddingFraction)
+    if (resolved.useFixedSpTextSize) {
+        subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, resolved.textSizeSp)
+    } else {
+        subtitleView.setFractionalTextSize(resolved.fractionalTextSize)
+    }
+    subtitleView.setBottomPaddingFraction(resolved.bottomPaddingFraction)
+    subtitleView.setPadding(hPadPx, topPadPx, hPadPx, bottomPadPx)
 }

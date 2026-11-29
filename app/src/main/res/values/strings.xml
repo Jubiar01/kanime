@@ -110,7 +110,7 @@
     <string name="badge_recap">Recap</string>
 
     <!-- Explore -->
-    <string name="explore_search_hint">Search anime…</string>
+    <string name="explore_search_hint">Search…</string>
     <string name="explore_results_count">%1$d results</string>
     <string name="explore_catalog_count">%1$d titles</string>
     <string name="explore_loading">Loading…</string>
@@ -140,7 +140,7 @@
     <string name="history_started">Started</string>
 
     <!-- Detail -->
-    <string name="detail_start_watching">Watch Now</string>
+    <string name="detail_start_watching">Watch</string>
     <string name="detail_checking_source">Checking %1$s…</string>
     <string name="detail_select_source">Select Source</string>
     <string name="detail_switch_to">Switch to %1$s</string>
@@ -156,6 +156,8 @@
     <string name="detail_source_available_on">Available on</string>
     <string name="detail_no_plugin_title">No active plugin</string>
     <string name="detail_choose_source">Choose Source</string>
+    <string name="detail_plugin_label">Plugin</string>
+    <string name="detail_switch_plugin">Switch</string>
     <string name="detail_source_sheet_title">Source</string>
     <string name="detail_source_search_hint">Filter plugins…</string>
     <string name="detail_cast_empty">No cast available</string>
@@ -310,17 +312,17 @@
     <string name="settings_episode_alerts">New episode alerts</string>
     <string name="settings_episode_alerts_hint">Get notified when a saved anime airs a new episode</string>
     <string name="nav_schedule">Schedule</string>
-    <string name="schedule_title">Airing schedule</string>
+    <string name="schedule_title">Schedule</string>
     <string name="schedule_filter_all">All</string>
-    <string name="schedule_filter_my_list">My list</string>
+    <string name="schedule_filter_my_list">Saved</string>
     <string name="schedule_today">Today</string>
     <string name="schedule_tomorrow">Tomorrow</string>
-    <string name="schedule_empty">Nothing airing this day</string>
-    <string name="schedule_empty_my_list">None of your saved anime air this day</string>
-    <string name="schedule_error">Couldn\'t load the schedule</string>
-    <string name="schedule_retry">Try again</string>
+    <string name="schedule_empty">Nothing today</string>
+    <string name="schedule_empty_my_list">No saved anime today</string>
+    <string name="schedule_error">Failed to load schedule</string>
+    <string name="schedule_retry">Retry</string>
     <string name="schedule_alerts_on">Alerts on</string>
-    <string name="schedule_alerts_off">Get alerts</string>
+    <string name="schedule_alerts_off">Alerts</string>
     <string name="schedule_aired">Aired</string>
     <string name="schedule_in_hours_minutes">in %1$dh %2$dm</string>
     <string name="schedule_in_minutes">in %1$dm</string>
@@ -328,14 +330,30 @@
     <string name="detail_seasons">Seasons</string>
     <string name="detail_seasons_posters">Posters</string>
     <string name="detail_seasons_compact">Compact</string>
+    <string name="detail_movies">Movies</string>
+    <string name="detail_movies_posters">Movie posters</string>
+    <string name="detail_movies_compact">Compact movies</string>
     <string name="detail_season_episodes">%1$d ep</string>
     <string name="player_subtitle_auto_sync">Auto-sync</string>
     <string name="player_subtitle_sync_line">Sync to line</string>
+    <string name="player_subtitle_preserve_styles">Preserve styled signs (ASS)</string>
+    <string name="player_subtitle_preserve_styles_desc">Keep embedded fansub positioning, fonts &amp; colors</string>
+    <string name="player_subtitle_dual_title">Dual Subtitles (Secondary Track)</string>
+    <string name="player_subtitle_dual_off">Off (Single track)</string>
+    <string name="player_audio_night_mode">Night Mode (Clear Dialogue)</string>
+    <string name="player_audio_night_mode_desc">Boost vocal clarity &amp; soften loud explosions</string>
+    <string name="player_audio_night_mode_api_note">Requires Android 9+ (API 28)</string>
+    <string name="player_audio_sync">Audio Sync Offset</string>
+    <string name="player_audio_sync_default">In sync (0ms)</string>
+    <string name="player_audio_sync_reset">Reset</string>
+    <string name="settings_auto_skip">Auto-skip intro / outro</string>
+    <string name="settings_match_frame_rate">Match display refresh rate (24fps)</string>
+    <string name="settings_remember_anime_prefs">Remember per-anime player settings</string>
     <string name="player_subtitle_sync_line_hint">Tap right when you hear a line begin</string>
     <string name="player_hardsub_notice">Burned-in subtitles encoded inside the video file (common on AnimeHeaven) cannot be hidden by the player.</string>
     <string name="action_share">Share</string>
     <string name="detail_tab_details">Details</string>
-    <string name="detail_tab_more_info">More Info</string>
-    <string name="detail_add_watchlist">Add to Watchlist</string>
-    <string name="detail_in_watchlist">In Watchlist</string>
+    <string name="detail_tab_more_info">More</string>
+    <string name="detail_add_watchlist">Watchlist</string>
+    <string name="detail_in_watchlist">Saved</string>
 </resources>

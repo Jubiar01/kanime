@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Devices
@@ -30,9 +34,7 @@ import com.kanime.app.ui.components.HeroBannerSkeleton
 import com.kanime.app.ui.components.SectionHeader
 import com.kanime.app.ui.components.rememberSharedShimmerPhase
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
 import com.kanime.app.ui.theme.KanimeSpacing
-import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -43,7 +45,8 @@ fun HomeScreen(
     uiState: AnimeUiState,
     onSeeAllClick: (String) -> Unit,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance
+    bottomContentPadding: Dp = 16.dp,
+    isTabActive: Boolean = true
 ) {
     HomeScreenContent(
         trending = uiState.trendingAnime,
@@ -54,7 +57,8 @@ fun HomeScreen(
         onToggleWatchlist = { viewModel.toggleWatchlist(it) },
         onSeeAllClick = onSeeAllClick,
         topContentPadding = topContentPadding,
-        bottomContentPadding = bottomContentPadding
+        bottomContentPadding = bottomContentPadding,
+        isTabActive = isTabActive
     )
 }
 
@@ -68,76 +72,77 @@ internal fun HomeScreenContent(
     onToggleWatchlist: (String) -> Unit,
     onSeeAllClick: (String) -> Unit,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = KanimeSpacing.floatingBarClearance
+    bottomContentPadding: Dp = 16.dp,
+    isTabActive: Boolean = true
 ) {
     val windowSize = LocalWindowSizeClass.current
-    val horizontalPad = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> KanimeSpacing.lg
-        KanimeWindowWidthSizeClass.Medium -> KanimeSpacing.xl
-        KanimeWindowWidthSizeClass.Expanded -> KanimeSpacing.xxl
-    }
-    val cardWidth = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> 142.dp
-        KanimeWindowWidthSizeClass.Medium -> 158.dp
-        KanimeWindowWidthSizeClass.Expanded -> 172.dp
-    }
+    val horizontalPad = windowSize.horizontalPadding
+    val cardWidth = windowSize.cardWidth
 
     val heroItems = remember(seasonal, trending) {
         val base = if (seasonal.isNotEmpty()) seasonal else trending
         base.take(10)
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+        contentAlignment = Alignment.TopCenter
     ) {
-        item(key = "hero_carousel", contentType = "hero") {
-            if (heroItems.isEmpty()) {
-                Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
-                    HeroBannerSkeleton()
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = KanimeSpacing.maxContentWidth),
+            contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+        ) {
+            item(key = "hero_carousel", contentType = "hero") {
+                if (heroItems.isEmpty()) {
+                    Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
+                        HeroBannerSkeleton()
+                    }
+                } else {
+                    HeroBannerCarousel(
+                        animes = heroItems,
+                        watchlistIds = watchlistIds,
+                        onWatchClick = onOpenAnime,
+                        onToggleWatchlist = onToggleWatchlist,
+                        isActive = isTabActive
+                    )
                 }
-            } else {
-                HeroBannerCarousel(
-                    animes = heroItems,
-                    watchlistIds = watchlistIds,
-                    onWatchClick = onOpenAnime,
-                    onToggleWatchlist = onToggleWatchlist
+            }
+
+            item(key = "row_trending", contentType = "anime_row") {
+                AnimeHorizontalSection(
+                    title = stringResource(R.string.home_trending),
+                    animes = trending,
+                    cardWidth = cardWidth,
+                    horizontalPad = horizontalPad,
+                    onAnimeClick = onOpenAnime,
+                    onActionClick = { onSeeAllClick("Trending") }
                 )
             }
-        }
 
-        item(key = "row_trending", contentType = "anime_row") {
-            AnimeHorizontalSection(
-                title = stringResource(R.string.home_trending),
-                animes = trending,
-                cardWidth = cardWidth,
-                horizontalPad = horizontalPad,
-                onAnimeClick = onOpenAnime,
-                onActionClick = { onSeeAllClick("Trending") }
-            )
-        }
+            item(key = "row_airing", contentType = "anime_row") {
+                AnimeHorizontalSection(
+                    title = stringResource(R.string.home_top_airing),
+                    animes = topAiring,
+                    cardWidth = cardWidth,
+                    horizontalPad = horizontalPad,
+                    onAnimeClick = onOpenAnime,
+                    onActionClick = { onSeeAllClick("Top Airing") }
+                )
+            }
 
-        item(key = "row_airing", contentType = "anime_row") {
-            AnimeHorizontalSection(
-                title = stringResource(R.string.home_top_airing),
-                animes = topAiring,
-                cardWidth = cardWidth,
-                horizontalPad = horizontalPad,
-                onAnimeClick = onOpenAnime,
-                onActionClick = { onSeeAllClick("Top Airing") }
-            )
-        }
-
-        item(key = "row_seasonal", contentType = "anime_row") {
-            AnimeHorizontalSection(
-                title = stringResource(R.string.home_seasonal),
-                animes = seasonal,
-                cardWidth = cardWidth,
-                horizontalPad = horizontalPad,
-                onAnimeClick = onOpenAnime,
-                onActionClick = { onSeeAllClick("Seasonal") }
-            )
+            item(key = "row_seasonal", contentType = "anime_row") {
+                AnimeHorizontalSection(
+                    title = stringResource(R.string.home_seasonal),
+                    animes = seasonal,
+                    cardWidth = cardWidth,
+                    horizontalPad = horizontalPad,
+                    onAnimeClick = onOpenAnime,
+                    onActionClick = { onSeeAllClick("Seasonal") }
+                )
+            }
         }
     }
 }
@@ -194,7 +199,7 @@ private fun AnimeHorizontalSection(
 private fun HomeScreenPreview() {
     val samples = AnimeRepository.sampleAnimes
     KAnimeTheme(animateTransition = false) {
-        KanimeAmbientBackdrop {
+        Surface(color = MaterialTheme.colorScheme.background) {
             HomeScreenContent(
                 trending = samples,
                 topAiring = samples,

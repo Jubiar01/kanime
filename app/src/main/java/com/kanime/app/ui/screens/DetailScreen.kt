@@ -6,18 +6,12 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.border
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -46,6 +40,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -75,7 +70,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.lazy.rememberLazyListState
 import coil3.compose.AsyncImage
@@ -124,19 +122,20 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeCard
-import com.kanime.app.ui.components.GlassButton
-import com.kanime.app.ui.components.GlassButtonStyle
-import com.kanime.app.ui.components.GlassChip
-import com.kanime.app.ui.components.GlassIconButton
-import com.kanime.app.ui.components.GlassSheet
-import com.kanime.app.ui.components.GlassSurface
+import com.kanime.app.ui.components.KanimeBottomSheet
+import com.kanime.app.ui.components.KanimeButton
+import com.kanime.app.ui.components.KanimeButtonStyle
+import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.components.KanimeMediaIconButton
+import com.kanime.app.ui.components.MoviesSection
 import com.kanime.app.ui.components.SeasonsSection
 import com.kanime.app.ui.components.ShimmerBox
 import com.kanime.app.ui.theme.KAnimeTheme
-import com.kanime.app.ui.theme.KanimeAmbientBackdrop
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import kotlinx.coroutines.launch
@@ -239,14 +238,10 @@ fun DetailScreen(
             pluginLookupCache.remove(currentPlugin.id)
         } else {
             val cached = pluginLookupCache[currentPlugin.id]
-            if (cached != null) {
-                val alreadyFound = cached.availability is SourceAvailabilityState.Available
-                val noNewTitles = cached.checkedTitles.containsAll(titleSet)
-                if (alreadyFound || noNewTitles) {
-                    pluginEpisodes = cached.episodes
-                    sourceAvailability = cached.availability
-                    return
-                }
+            if (cached != null && cached.availability is SourceAvailabilityState.Available) {
+                pluginEpisodes = cached.episodes
+                sourceAvailability = cached.availability
+                return
             }
         }
 
@@ -254,17 +249,12 @@ fun DetailScreen(
         sourceAvailability = SourceAvailabilityState.Checking(currentPlugin.name)
         try {
             val authority = currentPlugin.providerAuthority
-            var slug: String? = null
-            for (candidate in titleCandidates) {
-                slug = PluginBridge.findSlug(context, candidate, authority = authority)
-                if (slug != null) break
-            }
-
-            val fetchedEpisodes = if (slug != null) {
-                PluginBridge.getEpisodes(context, slug, authority = authority)
-            } else {
-                emptyList()
-            }
+            val fetchedEpisodes = PluginBridge.resolvePluginEpisodesWithRetry(
+                titleCandidates = titleCandidates,
+                findSlug = { title -> PluginBridge.findSlug(context, title, authority = authority) },
+                getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
+                warmUp = { PluginBridge.ping(context, authority = authority) }
+            )
 
             if (fetchedEpisodes.isNotEmpty()) {
                 val mapped = fetchedEpisodes.map { ep ->
@@ -295,10 +285,8 @@ fun DetailScreen(
                 val verifiedAlts = mutableListOf<AnimeSourcePlugin>()
                 for (alt in otherInstalled) {
                     val altCached = pluginLookupCache[alt.id]
-                    if (altCached != null) {
-                        if (altCached.availability is SourceAvailabilityState.Available) {
-                            verifiedAlts.add(alt)
-                        }
+                    if (altCached != null && altCached.availability is SourceAvailabilityState.Available) {
+                        verifiedAlts.add(alt)
                         continue
                     }
                     var altFound = false
@@ -322,11 +310,6 @@ fun DetailScreen(
                 )
                 pluginEpisodes = null
                 sourceAvailability = unavailState
-                pluginLookupCache[currentPlugin.id] = CachedPluginLookup(
-                    episodes = null,
-                    availability = unavailState,
-                    checkedTitles = titleSet
-                )
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -348,8 +331,10 @@ fun DetailScreen(
         activePlugin?.id,
         activePlugin?.isInstalled,
         activePlugin?.isEnabled,
+        anime.title,
         anime.englishTitle,
-        anime.romajiTitle
+        anime.romajiTitle,
+        anime.japaneseTitle
     ) {
         fetchPluginEpisodes(forceRefresh = false)
     }
@@ -524,8 +509,9 @@ internal fun DetailScreenContent(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(top = 72.dp, start = KanimeSpacing.xl, end = KanimeSpacing.xl),
+                    .padding(top = 64.dp, start = KanimeSpacing.xl, end = KanimeSpacing.xl),
                 horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xl)
             ) {
                 Column(
@@ -576,6 +562,7 @@ internal fun DetailScreenContent(
                             anime = anime,
                             displayEpisodes = displayEpisodes,
                             sourceAvailability = sourceAvailability,
+                            activeSourceShortName = activeSourceShortName,
                             isLoadingExtras = isLoadingExtras,
                             extras = extras,
                             onPlayEpisode = onPlayEpisode,
@@ -642,6 +629,7 @@ internal fun DetailScreenContent(
                     anime = anime,
                     displayEpisodes = displayEpisodes,
                     sourceAvailability = sourceAvailability,
+                    activeSourceShortName = activeSourceShortName,
                     isLoadingExtras = isLoadingExtras,
                     extras = extras,
                     onPlayEpisode = onPlayEpisode,
@@ -656,7 +644,6 @@ internal fun DetailScreenContent(
             }
         }
 
-        // Sticky Floating Glass Action Top Bar (scroll alpha read in drawBehind — zero scroll recomposition)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -673,41 +660,35 @@ internal fun DetailScreenContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassIconButton(
+            KanimeMediaIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.action_back),
-                overMedia = true,
                 onClick = onBackClick
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                GlassIconButton(
+                KanimeMediaIconButton(
                     icon = Icons.Default.Refresh,
                     contentDescription = stringResource(R.string.action_refresh),
-                    overMedia = true,
                     onClick = onRefresh
                 )
-                GlassIconButton(
+                KanimeMediaIconButton(
                     icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                     contentDescription = stringResource(R.string.cd_watchlist),
-                    overMedia = true,
                     selected = isInWatchlist,
                     onClick = onToggleWatchlist
                 )
-                GlassIconButton(
+                KanimeMediaIconButton(
                     icon = Icons.Default.Share,
                     contentDescription = stringResource(R.string.action_share),
-                    overMedia = true,
                     onClick = onShare
                 )
             }
         }
 
-        // Character Details Glass Sheet
-        GlassSheet(
+        KanimeBottomSheet(
             visible = showCharacterSheet,
-            onDismiss = onCloseCharacter,
-            maxHeightFraction = 0.82f
+            onDismiss = onCloseCharacter
         ) {
             CharacterDetailsSheetBody(
                 isLoading = isLoadingCharacter,
@@ -718,11 +699,9 @@ internal fun DetailScreenContent(
             )
         }
 
-        // Source Plugin Picker Glass Sheet
-        GlassSheet(
+        KanimeBottomSheet(
             visible = showSourceSheet,
-            onDismiss = { onShowSourceSheet(false) },
-            maxHeightFraction = 0.72f
+            onDismiss = { onShowSourceSheet(false) }
         ) {
             SourcePickerSheetBody(
                 availablePlugins = availablePlugins,
@@ -736,6 +715,11 @@ internal fun DetailScreenContent(
 @Composable
 private fun DetailFullBleedBackdrop(anime: Anime, modifier: Modifier = Modifier) {
     val bg = MaterialTheme.colorScheme.background
+    val request = rememberBoundedImageRequest(
+        url = anime.bannerUrl.ifBlank { anime.coverUrl },
+        widthDp = 440.dp,
+        heightDp = 320.dp
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -743,7 +727,7 @@ private fun DetailFullBleedBackdrop(anime: Anime, modifier: Modifier = Modifier)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         AsyncImage(
-            model = anime.bannerUrl.ifBlank { anime.coverUrl },
+            model = request,
             contentDescription = anime.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
@@ -768,6 +752,11 @@ private fun DetailBackdropCard(
     anime: Anime,
     height: androidx.compose.ui.unit.Dp
 ) {
+    val request = rememberBoundedImageRequest(
+        url = anime.bannerUrl.ifBlank { anime.coverUrl },
+        widthDp = 420.dp,
+        heightDp = height
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -776,7 +765,7 @@ private fun DetailBackdropCard(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         AsyncImage(
-            model = anime.bannerUrl.ifBlank { anime.coverUrl },
+            model = request,
             contentDescription = anime.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
@@ -893,6 +882,12 @@ private fun DetailMetaChips(
                     style = MaterialTheme.typography.labelMedium,
                     color = sourceFg
                 )
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = stringResource(R.string.detail_choose_source),
+                    tint = sourceFg,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }
@@ -956,10 +951,10 @@ private fun DetailActionRow(
             is SourceAvailabilityState.Checking -> null
         }
 
-        GlassButton(
+        KanimeButton(
             text = primaryLabel,
             icon = primaryIcon,
-            style = GlassButtonStyle.Primary,
+            style = KanimeButtonStyle.Primary,
             enabled = sourceAvailability !is SourceAvailabilityState.Checking,
             onClick = {
                 when (sourceAvailability) {
@@ -972,10 +967,10 @@ private fun DetailActionRow(
                     is SourceAvailabilityState.Checking -> Unit
                 }
             },
-            modifier = Modifier.weight(1f).let { if (roomy) it.heightIn(min = 54.dp) else it }
+            modifier = Modifier.weight(1f).let { if (roomy) it.heightIn(min = 52.dp) else it }
         )
 
-        GlassButton(
+        KanimeButton(
             text = stringResource(
                 if (roomy) {
                     if (isInWatchlist) R.string.detail_in_watchlist else R.string.detail_add_watchlist
@@ -984,9 +979,9 @@ private fun DetailActionRow(
                 }
             ),
             icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-            style = if (isInWatchlist) GlassButtonStyle.Tonal else GlassButtonStyle.Glass,
+            style = if (isInWatchlist) KanimeButtonStyle.Tonal else KanimeButtonStyle.Outlined,
             onClick = onToggleWatchlist,
-            modifier = if (roomy) Modifier.weight(1f).heightIn(min = 54.dp) else Modifier
+            modifier = if (roomy) Modifier.weight(1f).heightIn(min = 52.dp) else Modifier
         )
     }
 
@@ -1037,8 +1032,7 @@ private fun DetailGenreRow(anime: Anime) {
         ) {
             anime.genres.forEach { genre ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = PillShape
                 ) {
                     Text(
@@ -1094,7 +1088,7 @@ private fun DetailHeroMetaAndActions(
     }
 }
 
-/** Poster-led phone hero: poster beside title / chips / synopsis, then full-width actions and genres. */
+/** Poster-led phone hero: poster beside title / chips, full-width synopsis, actions and genres. */
 @Composable
 private fun DetailCompactHero(
     anime: Anime,
@@ -1111,29 +1105,30 @@ private fun DetailCompactHero(
     onPlayFirst: () -> Unit,
     onSwitchPlugin: (AnimeSourcePlugin) -> Unit
 ) {
+    val coverRequest = rememberBoundedImageRequest(
+        url = anime.coverUrl,
+        widthDp = 112.dp,
+        heightDp = 168.dp
+    )
     Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.Bottom
         ) {
             AsyncImage(
-                model = anime.coverUrl,
+                model = coverRequest,
                 contentDescription = anime.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .width(120.dp)
+                    .width(112.dp)
                     .aspectRatio(2f / 3f)
-                    .clip(MaterialTheme.shapes.extraLarge)
+                    .clip(MaterialTheme.shapes.large)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(
-                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        MaterialTheme.shapes.extraLarge
-                    )
             )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(top = 28.dp),
+                    .padding(top = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
             ) {
                 Text(
@@ -1145,9 +1140,9 @@ private fun DetailCompactHero(
                     overflow = TextOverflow.Ellipsis
                 )
                 DetailMetaChips(anime, displayEpisodes, sourceAvailability, activeSourceShortName, onOpenSourceSheet)
-                DetailSynopsis(anime, isSynopsisExpanded, onToggleSynopsis, collapsedLines = 5)
             }
         }
+        DetailSynopsis(anime, isSynopsisExpanded, onToggleSynopsis, collapsedLines = 3)
         DetailLoadingBar(isLoadingDetails)
         DetailActionRow(
             isInWatchlist = isInWatchlist,
@@ -1175,67 +1170,123 @@ private fun DetailTabBar(
         stringResource(R.string.detail_tab_details),
         stringResource(R.string.detail_tab_more_info)
     )
-    val icons = listOf(
-        Icons.Default.PlayArrow,
-        Icons.Outlined.Info,
-        Icons.AutoMirrored.Filled.FormatListBulleted
-    )
 
-    GlassSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = PillShape
+    PrimaryTabRow(
+        selectedTabIndex = selectedTab.coerceIn(0, labels.lastIndex),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.primary,
+        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)) }
+    ) {
+        labels.forEachIndexed { idx, label ->
+            val selected = selectedTab == idx
+            Tab(
+                selected = selected,
+                onClick = { onSelectTab(idx) },
+                text = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailSourceSelectorBar(
+    activeSourceShortName: String,
+    sourceAvailability: SourceAvailabilityState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accentBg = MaterialTheme.colorScheme.primaryContainer
+    val accentFg = MaterialTheme.colorScheme.onPrimaryContainer
+
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            labels.forEachIndexed { idx, label ->
-                val selected = selectedTab == idx
-                val tint by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    label = "DetailTabTint"
-                )
-                val indicatorWidth by animateDpAsState(
-                    targetValue = if (selected) 44.dp else 0.dp,
-                    label = "DetailTabIndicator"
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                        .clip(PillShape)
-                        .clickable(role = Role.Tab) { onSelectTab(idx) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = icons[idx],
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(20.dp)
+            Surface(
+                shape = CircleShape,
+                color = accentBg,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (sourceAvailability is SourceAvailabilityState.Checking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accentFg
                         )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Extension,
+                            contentDescription = null,
+                            tint = accentFg,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 5.dp)
-                            .width(indicatorWidth)
-                            .height(3.dp)
-                            .clip(PillShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_plugin_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                Text(
+                    text = activeSourceShortName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SwapHoriz,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.detail_switch_plugin),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1
                     )
                 }
             }
@@ -1248,6 +1299,7 @@ private fun LazyListScope.detailTabItems(
     anime: Anime,
     displayEpisodes: List<Episode>,
     sourceAvailability: SourceAvailabilityState,
+    activeSourceShortName: String,
     isLoadingExtras: Boolean,
     extras: AnimeExtras,
     onPlayEpisode: (Episode) -> Unit,
@@ -1261,6 +1313,18 @@ private fun LazyListScope.detailTabItems(
 ) {
     // Tab 0: Episodes
     if (selectedTab == 0) {
+        if (sourceAvailability is SourceAvailabilityState.Checking ||
+            sourceAvailability is SourceAvailabilityState.Available
+        ) {
+            item(key = "plugin_selector_bar", contentType = "plugin_selector_bar") {
+                DetailSourceSelectorBar(
+                    activeSourceShortName = activeSourceShortName,
+                    sourceAvailability = sourceAvailability,
+                    onClick = onOpenSourceSheet,
+                    modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)
+                )
+            }
+        }
         when (sourceAvailability) {
             is SourceAvailabilityState.Checking -> {
                 items(4) {
@@ -1293,7 +1357,6 @@ private fun LazyListScope.detailTabItems(
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPadding, vertical = 8.dp)
@@ -1307,29 +1370,24 @@ private fun LazyListScope.detailTabItems(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
-                                text = stringResource(R.string.detail_source_switch_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
 
                             val alts = sourceAvailability.verifiedAlternatives.ifEmpty {
                                 sourceAvailability.otherInstalledPlugins
                             }
                             alts.forEach { alt ->
-                                GlassButton(
+                                KanimeButton(
                                     text = stringResource(R.string.detail_switch_to, alt.name),
                                     icon = Icons.Default.SwapHoriz,
-                                    style = GlassButtonStyle.Primary,
+                                    style = KanimeButtonStyle.Primary,
                                     onClick = { onSwitchPlugin(alt) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
 
-                            GlassButton(
+                            KanimeButton(
                                 text = stringResource(R.string.detail_choose_source),
                                 icon = Icons.Default.Extension,
-                                style = GlassButtonStyle.Glass,
+                                style = KanimeButtonStyle.Outlined,
                                 onClick = onOpenSourceSheet,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1343,7 +1401,6 @@ private fun LazyListScope.detailTabItems(
                     EmptyStateView(
                         icon = Icons.Default.ExtensionOff,
                         title = stringResource(R.string.detail_no_plugin_title),
-                        subtitle = sourceAvailability.message,
                         actionLabel = stringResource(R.string.detail_choose_source),
                         onAction = onOpenSourceSheet
                     )
@@ -1352,15 +1409,27 @@ private fun LazyListScope.detailTabItems(
         }
     }
 
-    // Tab 1: Details — seasons, cast, recommendations
+    // Tab 1: Details — seasons, movies, cast, recommendations
     if (selectedTab == 1) {
-        // Seasons row (franchise chain) — only when the anime actually has other seasons / movies
+        // Seasons row (franchise chain) — only when the anime actually has other seasons / chain entries
         if (extras.seasons.size > 1) {
             item(key = "seasons_row", contentType = "seasons_row") {
                 SeasonsSection(
                     seasons = extras.seasons,
                     onSelect = { season ->
                         if (!season.isCurrent) onOpenAnimeByMalId(season.malId, season.title, season.coverUrl)
+                    },
+                    horizontalPadding = horizontalPadding
+                )
+            }
+        }
+        // Movies row — related anime movies across the franchise
+        if (extras.movies.isNotEmpty()) {
+            item(key = "movies_row", contentType = "movies_row") {
+                MoviesSection(
+                    movies = extras.movies,
+                    onSelect = { movie ->
+                        if (!movie.isCurrent) onOpenAnimeByMalId(movie.malId, movie.title, movie.coverUrl)
                     },
                     horizontalPadding = horizontalPadding
                 )
@@ -1521,8 +1590,13 @@ private fun LazyListScope.detailTabItems(
                             horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                         ) {
                             items(extras.pictures, key = { it.image }) { pic ->
+                                val picRequest = rememberBoundedImageRequest(
+                                    url = pic.image,
+                                    widthDp = 126.dp,
+                                    heightDp = 189.dp
+                                )
                                 AsyncImage(
-                                    model = pic.image,
+                                    model = picRequest,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .width(126.dp)
@@ -1585,7 +1659,6 @@ private fun DetailInfoSection(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -1657,7 +1730,8 @@ private fun SourcePickerSheetBody(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
             .padding(horizontal = KanimeSpacing.lg)
     ) {
         Text(
@@ -1669,12 +1743,12 @@ private fun SourcePickerSheetBody(
         Spacer(modifier = Modifier.height(KanimeSpacing.md))
 
         Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-            GlassChip(
+            KanimeFilterChip(
                 label = stringResource(R.string.filter_all),
                 selected = !filterInstalled,
                 onClick = { filterInstalled = false }
             )
-            GlassChip(
+            KanimeFilterChip(
                 label = stringResource(R.string.plugins_active),
                 selected = filterInstalled,
                 onClick = { filterInstalled = true }
@@ -1683,12 +1757,12 @@ private fun SourcePickerSheetBody(
 
         Spacer(modifier = Modifier.height(KanimeSpacing.md))
 
-        GlassSurface(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
             shape = PillShape,
-            showShadow = false
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Row(
                 modifier = Modifier
@@ -1730,7 +1804,9 @@ private fun SourcePickerSheetBody(
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
             contentPadding = PaddingValues(bottom = 24.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
         ) {
             items(displayed, key = { it.id }) { plugin ->
                 val isActive = activeSourceId == plugin.id
@@ -1742,11 +1818,6 @@ private fun SourcePickerSheetBody(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1800,7 +1871,6 @@ private fun CharacterRowCard(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1814,8 +1884,13 @@ private fun CharacterRowCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
+                val charImgRequest = rememberBoundedImageRequest(
+                    url = character.image,
+                    widthDp = 48.dp,
+                    heightDp = 48.dp
+                )
                 AsyncImage(
-                    model = character.image,
+                    model = charImgRequest,
                     contentDescription = character.name,
                     modifier = Modifier
                         .size(48.dp)
@@ -1865,8 +1940,13 @@ private fun CharacterRowCard(
                     }
                     if (!jpVa.image.isNullOrBlank()) {
                         Spacer(modifier = Modifier.width(8.dp))
+                        val vaImgRequest = rememberBoundedImageRequest(
+                            url = jpVa.image,
+                            widthDp = 38.dp,
+                            heightDp = 38.dp
+                        )
                         AsyncImage(
-                            model = jpVa.image,
+                            model = vaImgRequest,
                             contentDescription = jpVa.name,
                             modifier = Modifier
                                 .size(38.dp)
@@ -1891,7 +1971,11 @@ private fun CharacterDetailsSheetBody(
 ) {
     var showSpoilers by remember(character?.characterId) { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 620.dp)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1927,7 +2011,9 @@ private fun CharacterDetailsSheetBody(
             LazyColumn(
                 contentPadding = PaddingValues(KanimeSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
             ) {
                 item {
                     Row(
@@ -1935,8 +2021,13 @@ private fun CharacterDetailsSheetBody(
                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
                     ) {
                         if (!character.image.isNullOrBlank()) {
+                            val portraitRequest = rememberBoundedImageRequest(
+                                url = character.image,
+                                widthDp = 72.dp,
+                                heightDp = 72.dp
+                            )
                             AsyncImage(
-                                model = character.image,
+                                model = portraitRequest,
                                 contentDescription = character.name,
                                 modifier = Modifier
                                     .size(72.dp)
@@ -1982,14 +2073,14 @@ private fun CharacterDetailsSheetBody(
 
                 if (character.spoilers.isNotEmpty()) {
                     item {
-                        GlassButton(
+                        KanimeButton(
                             text = if (showSpoilers) {
                                 stringResource(R.string.detail_spoilers_hide)
                             } else {
                                 stringResource(R.string.detail_spoilers_show, character.spoilers.size)
                             },
                             icon = if (showSpoilers) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            style = GlassButtonStyle.Tonal,
+                            style = KanimeButtonStyle.Tonal,
                             onClick = { showSpoilers = !showSpoilers }
                         )
                         if (showSpoilers) {
@@ -2024,8 +2115,13 @@ private fun CharacterDetailsSheetBody(
                         Spacer(modifier = Modifier.height(KanimeSpacing.sm))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                             items(pictures, key = { it.image }) { pic ->
+                                val picRequest = rememberBoundedImageRequest(
+                                    url = pic.image,
+                                    widthDp = 92.dp,
+                                    heightDp = 138.dp
+                                )
                                 AsyncImage(
-                                    model = pic.image,
+                                    model = picRequest,
                                     contentDescription = character.name,
                                     modifier = Modifier
                                         .width(92.dp)
@@ -2059,8 +2155,13 @@ private fun CharacterDetailsSheetBody(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (!va.image.isNullOrBlank()) {
+                                            val vaRequest = rememberBoundedImageRequest(
+                                                url = va.image,
+                                                widthDp = 36.dp,
+                                                heightDp = 36.dp
+                                            )
                                             AsyncImage(
-                                                model = va.image,
+                                                model = vaRequest,
                                                 contentDescription = va.name,
                                                 modifier = Modifier
                                                     .size(36.dp)
@@ -2105,8 +2206,13 @@ private fun CharacterDetailsSheetBody(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         if (!entry.image.isNullOrBlank()) {
+                                            val entryRequest = rememberBoundedImageRequest(
+                                                url = entry.image,
+                                                widthDp = 38.dp,
+                                                heightDp = 57.dp
+                                            )
                                             AsyncImage(
-                                                model = entry.image,
+                                                model = entryRequest,
                                                 contentDescription = entry.title,
                                                 modifier = Modifier
                                                     .width(38.dp)
@@ -2153,7 +2259,6 @@ private fun ThemeSongCard(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -2184,12 +2289,13 @@ private fun ThemeSongCard(
             }
             if (!theme.spotifyUrl.isNullOrBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
-                GlassIconButton(
-                    icon = Icons.Default.MusicNote,
-                    contentDescription = "Listen",
-                    size = 40.dp,
-                    onClick = { onSpotifyClick(theme.spotifyUrl) }
-                )
+                IconButton(onClick = { onSpotifyClick(theme.spotifyUrl) }) {
+                    Icon(
+                        imageVector = Icons.Default.MusicNote,
+                        contentDescription = "Listen",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }
@@ -2200,11 +2306,25 @@ private fun VideoCard(
     video: MalVideo,
     onClick: () -> Unit
 ) {
+    val windowSize = LocalWindowSizeClass.current
+    val cardWidth = when (windowSize.widthSizeClass) {
+        KanimeWindowWidthSizeClass.Compact -> if (windowSize.isCompactWidth) 180.dp else 208.dp
+        KanimeWindowWidthSizeClass.Medium -> 228.dp
+        KanimeWindowWidthSizeClass.Expanded -> 248.dp
+    }
+    val containerShape = remember {
+        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+    }
     val thumbUrl = video.youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
+    val thumbRequest = rememberBoundedImageRequest(
+        url = thumbUrl,
+        widthDp = cardWidth,
+        heightDp = cardWidth * (9f / 16f)
+    )
     Column(
         modifier = Modifier
-            .width(204.dp)
-            .clip(MaterialTheme.shapes.medium)
+            .width(cardWidth)
+            .clip(containerShape)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -2216,35 +2336,39 @@ private fun VideoCard(
         ) {
             if (thumbUrl != null) {
                 AsyncImage(
-                    model = thumbUrl,
+                    model = thumbRequest,
                     contentDescription = video.label,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
             }
-            GlassSurface(
+            Surface(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(40.dp),
                 shape = CircleShape,
-                overMedia = true,
-                showShadow = false
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
+                contentColor = MaterialTheme.colorScheme.onSurface
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = stringResource(R.string.action_play),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.action_play),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
         Text(
             text = video.songTitle ?: video.label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)
         )
     }
 }
@@ -2276,7 +2400,7 @@ private fun LinkChipSection(
                 .padding(horizontal = horizontalPadding)
         ) {
             links.forEach { link ->
-                GlassChip(
+                KanimeFilterChip(
                     label = link.name,
                     leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
                     selected = false,
@@ -2292,10 +2416,24 @@ private fun RecommendationCard(
     rec: MalRecommendation,
     onClick: () -> Unit
 ) {
+    val windowSize = LocalWindowSizeClass.current
+    val cardWidth = when (windowSize.widthSizeClass) {
+        KanimeWindowWidthSizeClass.Compact -> if (windowSize.isCompactWidth) 118.dp else 132.dp
+        KanimeWindowWidthSizeClass.Medium -> 146.dp
+        KanimeWindowWidthSizeClass.Expanded -> 160.dp
+    }
+    val containerShape = remember {
+        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+    }
+    val recRequest = rememberBoundedImageRequest(
+        url = rec.image,
+        widthDp = cardWidth,
+        heightDp = cardWidth * 1.5f
+    )
     Column(
         modifier = Modifier
-            .width(128.dp)
-            .clip(MaterialTheme.shapes.medium)
+            .width(cardWidth)
+            .clip(containerShape)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -2306,19 +2444,26 @@ private fun RecommendationCard(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             AsyncImage(
-                model = rec.image,
+                model = recRequest,
                 contentDescription = rec.title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
         Text(
             text = rec.title,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = FontWeight.Medium,
+                lineHeight = 19.sp
+            ),
             color = MaterialTheme.colorScheme.onSurface,
+            minLines = 2,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, bottom = 8.dp)
         )
     }
 }
@@ -2359,7 +2504,7 @@ private fun DetailScreenPreview() {
         Episode("2", 2, "It Didn't Have to Be Magic", "24m", sample.bannerUrl)
     )
     KAnimeTheme(animateTransition = false) {
-        KanimeAmbientBackdrop {
+        Surface(color = MaterialTheme.colorScheme.background) {
             DetailScreenContent(
                 anime = sample,
                 displayEpisodes = eps,

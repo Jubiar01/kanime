@@ -319,6 +319,9 @@ object SubtitleOffsetHelper {
         return THIRD_PARTY_SUB_HOSTS.none { host.contains(it) }
     }
 
+    internal fun fetchRawSubtitleText(url: String, referer: String?): String? =
+        downloadSubtitleText(url, referer)
+
     private fun downloadSubtitleText(url: String, referer: String?): String? {
         rawTextCache[url]?.let { return it }
         var conn: HttpURLConnection? = null

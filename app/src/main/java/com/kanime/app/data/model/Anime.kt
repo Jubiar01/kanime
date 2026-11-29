@@ -172,6 +172,12 @@ data class AnimeSeasonEntry(
 )
 
 @Immutable
+data class AnimeFranchiseSections(
+    val seasons: List<AnimeSeasonEntry> = emptyList(),
+    val movies: List<AnimeSeasonEntry> = emptyList()
+)
+
+@Immutable
 data class AnimeExtras(
     val characters: List<MalCharacter> = emptyList(),
     val themes: MalThemes = MalThemes(),
@@ -181,6 +187,7 @@ data class AnimeExtras(
     val externalLinks: List<MalLink> = emptyList(),
     val streamingPlatforms: List<MalLink> = emptyList(),
     val seasons: List<AnimeSeasonEntry> = emptyList(),
+    val movies: List<AnimeSeasonEntry> = emptyList(),
     val charactersLoaded: Boolean = false,
     val mediaLoaded: Boolean = false,
     val moreLoaded: Boolean = false,

@@ -1,16 +1,20 @@
 package com.kanime.app.ui.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kanime.app.data.api.AniListApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
+@Immutable
 data class ScheduleUiState(
     val isLoading: Boolean = true,
     val hasError: Boolean = false,
@@ -39,21 +43,23 @@ class ScheduleViewModel : ViewModel() {
     fun load() {
         job?.cancel()
         job = viewModelScope.launch {
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+            val startMs = withContext(Dispatchers.Default) {
+                Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
             }
-            val startMs = cal.timeInMillis
-            cal.add(Calendar.DAY_OF_YEAR, 7)
-            val endMs = cal.timeInMillis
+            val endMs = startMs + 7L * 24L * 60L * 60L * 1000L
 
             _state.update { it.copy(isLoading = true, hasError = false, windowStartMs = startMs) }
-            val entries = try {
-                AniListApi.getAiringSchedule(startMs / 1000L, endMs / 1000L)
-            } catch (_: Exception) {
-                null
+            val entries = withContext(Dispatchers.IO) {
+                try {
+                    AniListApi.getAiringSchedule(startMs / 1000L, endMs / 1000L)
+                } catch (_: Exception) {
+                    null
+                }
             }
             if (entries != null) lastLoadedMs = System.currentTimeMillis()
             _state.update {

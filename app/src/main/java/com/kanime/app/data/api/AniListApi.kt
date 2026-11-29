@@ -57,6 +57,7 @@ object AniListApi {
     )
 
     /** One scheduled (or just-aired) episode from AniList's airing schedule. */
+    @androidx.compose.runtime.Immutable
     data class AniListAiringEntry(
         val airingAtSec: Long,
         val episode: Int,
@@ -68,10 +69,19 @@ object AniListApi {
         val totalEpisodes: Int?
     )
 
+    /** Combined main-line franchise chain + related movies resolved from AniList relations. */
+    @androidx.compose.runtime.Immutable
+    data class AniListFranchiseResult(
+        val chain: List<AniListFranchiseEntry>,
+        val movies: List<AniListFranchiseEntry>
+    )
+
     private data class FranchiseNode(
         val entry: AniListFranchiseEntry,
         val prequels: List<Pair<Int, String?>>,
-        val sequels: List<Pair<Int, String?>>
+        val sequels: List<Pair<Int, String?>>,
+        val parents: List<Pair<Int, String?>>,
+        val relatedMovies: List<AniListFranchiseEntry>
     )
 
     data class AniListSeasonResult(
@@ -500,7 +510,7 @@ object AniListApi {
         return result
     }
 
-    // ── Franchise chain (prequel -> sequel) for the Seasons row ──────────────
+    // ── Franchise chain (prequel -> sequel) & related movies ─────────────────
 
     private const val FRANCHISE_FIELDS = """
         id
@@ -510,15 +520,26 @@ object AniListApi {
         format
         episodes
         seasonYear
-        relations { edges { relationType node { id type format } } }
+        relations {
+            edges {
+                relationType
+                node {
+                    id
+                    idMal
+                    type
+                    format
+                    title { romaji english }
+                    coverImage { large extraLarge }
+                    episodes
+                    seasonYear
+                    isAdult
+                }
+            }
+        }
     """
 
-    private suspend fun fetchFranchiseNode(argName: String, value: Int): FranchiseNode? {
-        val query = "query (\$v: Int) { Media($argName: \$v, type: ANIME) { $FRANCHISE_FIELDS } }"
-        val vars = JSONObject().apply { put("v", value) }
-        val media = executeGraphQl(query, vars)?.optJSONObject("Media") ?: return null
+    private fun parseFranchiseEntry(media: JSONObject): AniListFranchiseEntry? {
         val id = media.optInt("id").takeIf { it > 0 } ?: return null
-
         val titleObj = media.optJSONObject("title")
         val title = titleObj?.optString("english")?.takeIf { it.isNotBlank() && it != "null" }
             ?: titleObj?.optString("romaji")?.takeIf { it.isNotBlank() && it != "null" }
@@ -527,7 +548,7 @@ object AniListApi {
         val cover = coverObj?.optString("extraLarge")?.takeIf { it.isNotBlank() && it != "null" }
             ?: coverObj?.optString("large")?.takeIf { it.isNotBlank() && it != "null" }
 
-        val entry = AniListFranchiseEntry(
+        return AniListFranchiseEntry(
             anilistId = id,
             malId = if (media.isNull("idMal")) null else media.optInt("idMal").takeIf { it > 0 },
             title = title,
@@ -536,72 +557,152 @@ object AniListApi {
             episodes = if (media.isNull("episodes")) null else media.optInt("episodes").takeIf { it > 0 },
             year = if (media.isNull("seasonYear")) null else media.optInt("seasonYear").takeIf { it > 0 }
         )
+    }
+
+    private suspend fun fetchFranchiseNode(argName: String, value: Int): FranchiseNode? {
+        val query = "query (\$v: Int) { Media($argName: \$v, type: ANIME) { $FRANCHISE_FIELDS } }"
+        val vars = JSONObject().apply { put("v", value) }
+        val media = executeGraphQl(query, vars)?.optJSONObject("Media") ?: return null
+        val entry = parseFranchiseEntry(media) ?: return null
 
         val prequels = ArrayList<Pair<Int, String?>>()
         val sequels = ArrayList<Pair<Int, String?>>()
+        val parents = ArrayList<Pair<Int, String?>>()
+        val relatedMovies = ArrayList<AniListFranchiseEntry>()
         val edges = media.optJSONObject("relations")?.optJSONArray("edges")
         if (edges != null) {
             for (i in 0 until edges.length()) {
                 val edge = edges.optJSONObject(i) ?: continue
                 val node = edge.optJSONObject("node") ?: continue
-                if (node.optString("type") != "ANIME") continue
+                if (node.optString("type") != "ANIME" || node.optBoolean("isAdult", false)) continue
                 val nodeId = node.optInt("id").takeIf { it > 0 } ?: continue
                 val nodeFormat = node.optString("format").takeIf { it.isNotBlank() && it != "null" }
                 when (edge.optString("relationType")) {
                     "PREQUEL" -> prequels.add(nodeId to nodeFormat)
                     "SEQUEL" -> sequels.add(nodeId to nodeFormat)
+                    "PARENT" -> parents.add(nodeId to nodeFormat)
+                }
+                if (nodeFormat == "MOVIE") {
+                    parseFranchiseEntry(node)?.takeIf { it.malId != null }?.let { relatedMovies.add(it) }
                 }
             }
         }
-        return FranchiseNode(entry, prequels, sequels)
+        return FranchiseNode(entry, prequels, sequels, parents, relatedMovies)
     }
+
+    private fun isMainSeriesFormat(format: String?): Boolean =
+        format == "TV" || format == "TV_SHORT" || format == "ONA"
 
     /** Prefer a main-line show (TV / short / ONA) over movies, OVAs and specials when a node has several links. */
     private fun pickFranchiseLink(links: List<Pair<Int, String?>>, visited: Set<Int>): Int? {
         val open = links.filter { it.first !in visited }
         if (open.isEmpty()) return null
-        return (open.firstOrNull { it.second == "TV" || it.second == "TV_SHORT" || it.second == "ONA" } ?: open.first()).first
+        return (open.firstOrNull { isMainSeriesFormat(it.second) } ?: open.first()).first
     }
 
     /**
-     * The whole prequel -> sequel chain this anime belongs to, oldest first (including this anime).
-     * Keyless; one small AniList request per hop, cached for 24h.
+     * Walks the prequel -> sequel chain around [malId] and collects all related anime movies
+     * (`SIDE_STORY`, `SPIN_OFF`, `SEQUEL`, `PREQUEL`, `PARENT`, `ALTERNATIVE`, `SUMMARY`, `OTHER`).
+     * Keyless; cached for 24h under v2.
      */
-    suspend fun getFranchise(malId: Int): List<AniListFranchiseEntry> {
-        val cacheKey = "anilist:franchise:v1:mal:$malId"
-        CatalogCache.get<List<AniListFranchiseEntry>>(cacheKey)?.let { return it }
+    suspend fun getFranchiseWithMovies(malId: Int): AniListFranchiseResult {
+        val cacheKey = "anilist:franchise:v2:mal:$malId"
+        CatalogCache.get<AniListFranchiseResult>(cacheKey)?.let { return it }
 
-        val start = fetchFranchiseNode("idMal", malId) ?: return emptyList()
-        val visited = mutableSetOf(start.entry.anilistId)
+        val start = fetchFranchiseNode("idMal", malId)
+            ?: return AniListFranchiseResult(emptyList(), emptyList())
 
+        val moviesByMalId = LinkedHashMap<Int, AniListFranchiseEntry>()
+        fun recordNodeMovies(node: FranchiseNode) {
+            if (node.entry.format == "MOVIE") {
+                node.entry.malId?.let { id -> moviesByMalId.putIfAbsent(id, node.entry) }
+            }
+            for (movie in node.relatedMovies) {
+                movie.malId?.let { id -> moviesByMalId.putIfAbsent(id, movie) }
+            }
+        }
+
+        recordNodeMovies(start)
+
+        // If opened directly on a movie/OVA with a TV PARENT (side-story link), anchor on the TV series
+        // so both Seasons and sibling Movies across the franchise populate automatically.
+        val hasDirectSeriesChain = isMainSeriesFormat(start.entry.format) ||
+            start.prequels.any { isMainSeriesFormat(it.second) } ||
+            start.sequels.any { isMainSeriesFormat(it.second) }
+        val anchor: FranchiseNode = if (!hasDirectSeriesChain && start.parents.isNotEmpty()) {
+            val parentId = pickFranchiseLink(start.parents, setOf(start.entry.anilistId))
+            val parentNode = parentId?.let { fetchFranchiseNode("id", it) }
+            if (parentNode != null) {
+                recordNodeMovies(parentNode)
+                parentNode
+            } else {
+                start
+            }
+        } else {
+            start
+        }
+
+        val visited = mutableSetOf(anchor.entry.anilistId)
         val before = ArrayList<AniListFranchiseEntry>()
-        var cursor = start
+        var cursor = anchor
         var hops = 0
         while (hops < 8) {
             val prevId = pickFranchiseLink(cursor.prequels, visited) ?: break
             val prev = fetchFranchiseNode("id", prevId) ?: break
             visited += prev.entry.anilistId
+            recordNodeMovies(prev)
             before.add(0, prev.entry)
             cursor = prev
             hops++
         }
 
         val chain = ArrayList<AniListFranchiseEntry>(before)
-        chain += start.entry
-        cursor = start
+        chain += anchor.entry
+        cursor = anchor
         hops = 0
         while (hops < 12) {
             val nextId = pickFranchiseLink(cursor.sequels, visited) ?: break
             val next = fetchFranchiseNode("id", nextId) ?: break
             visited += next.entry.anilistId
+            recordNodeMovies(next)
             chain += next.entry
             cursor = next
             hops++
         }
 
-        CatalogCache.set(cacheKey, chain, CatalogCache.Bucket.MAPPING)
-        return chain
+        // If opened directly on a movie that chained to other movies (e.g. a multi-part movie trilogy)
+        // and anchor switched to its parent TV show, also walk any movie sequels/prequels from start.
+        if (anchor.entry.anilistId != start.entry.anilistId && start.entry.format == "MOVIE") {
+            val movieVisited = mutableSetOf(start.entry.anilistId)
+            for (forward in listOf(false, true)) {
+                var mCursor = start
+                var mHops = 0
+                while (mHops < 6) {
+                    val links = if (forward) mCursor.sequels else mCursor.prequels
+                    val nextId = links.firstOrNull { it.second == "MOVIE" && it.first !in movieVisited }?.first ?: break
+                    val nextNode = fetchFranchiseNode("id", nextId) ?: break
+                    movieVisited += nextNode.entry.anilistId
+                    recordNodeMovies(nextNode)
+                    mCursor = nextNode
+                    mHops++
+                }
+            }
+        }
+
+        val sortedMovies = moviesByMalId.values.sortedWith(
+            compareBy<AniListFranchiseEntry>({ it.year ?: Int.MAX_VALUE }, { it.anilistId })
+        )
+        val result = AniListFranchiseResult(chain = chain, movies = sortedMovies)
+        CatalogCache.set(cacheKey, result, CatalogCache.Bucket.MAPPING)
+        return result
     }
+
+    /**
+     * The whole prequel -> sequel chain this anime belongs to, oldest first (including this anime).
+     * Keyless; one small AniList request per hop, cached for 24h.
+     */
+    suspend fun getFranchise(malId: Int): List<AniListFranchiseEntry> =
+        getFranchiseWithMovies(malId).chain
 
     // ── Top Banners (malId -> bannerImage) ───────────────────────────────────
 

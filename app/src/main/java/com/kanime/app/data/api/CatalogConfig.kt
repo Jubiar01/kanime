@@ -11,6 +11,7 @@ import com.kanime.app.ui.player.CaptionPosition
 import com.kanime.app.ui.player.CaptionStyleSettings
 import com.kanime.app.ui.player.CaptionTextSize
 import com.kanime.app.ui.player.SoundBoostLevel
+import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,11 @@ object CatalogConfig {
     private const val KEY_SHARPEN_STRENGTH = "anime_sharpen_strength"
     private const val KEY_ANIME_DEBAND = "anime4k_deband_enabled"
     private const val KEY_ANIME_TARGET_4K = "anime4k_target_4k_enabled"
+    private const val KEY_ANIME_COLOR_PROFILE = "anime_color_profile"
+    private const val KEY_MATCH_FRAME_RATE = "match_display_frame_rate"
+    private const val KEY_NIGHT_MODE_AUDIO = "night_mode_audio"
+    private const val KEY_AUTO_SKIP_SEGMENTS = "auto_skip_intro_outro"
+    private const val KEY_REMEMBER_ANIME_PREFS = "remember_anime_prefs"
     private const val KEY_SHADERS_DEFAULT_OFF_MIGRATED = "anime_shaders_default_off_v1"
     private const val KEY_CAPTION_FONT = "caption_font"
     private const val KEY_CAPTION_SIZE = "caption_size"
@@ -45,6 +51,7 @@ object CatalogConfig {
     private const val KEY_CAPTION_BG = "caption_bg"
     private const val KEY_CAPTION_POSITION = "caption_position"
     private const val KEY_CAPTION_BOLD = "caption_bold"
+    private const val KEY_CAPTION_PRESERVE_STYLES = "caption_preserve_styles"
 
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -109,6 +116,36 @@ object CatalogConfig {
     val animeTarget4kEnabled: Boolean
         get() = _animeTarget4kEnabled.value
 
+    private val _animeColorProfile = MutableStateFlow(AnimeColorProfile.NATURAL)
+    val animeColorProfileFlow: StateFlow<AnimeColorProfile> = _animeColorProfile.asStateFlow()
+
+    val animeColorProfile: AnimeColorProfile
+        get() = _animeColorProfile.value
+
+    private val _matchDisplayFrameRate = MutableStateFlow(true)
+    val matchDisplayFrameRateFlow: StateFlow<Boolean> = _matchDisplayFrameRate.asStateFlow()
+
+    val matchDisplayFrameRate: Boolean
+        get() = _matchDisplayFrameRate.value
+
+    private val _nightModeAudio = MutableStateFlow(false)
+    val nightModeAudioFlow: StateFlow<Boolean> = _nightModeAudio.asStateFlow()
+
+    val nightModeAudio: Boolean
+        get() = _nightModeAudio.value
+
+    private val _autoSkipIntroOutro = MutableStateFlow(false)
+    val autoSkipIntroOutroFlow: StateFlow<Boolean> = _autoSkipIntroOutro.asStateFlow()
+
+    val autoSkipIntroOutro: Boolean
+        get() = _autoSkipIntroOutro.value
+
+    private val _rememberAnimePrefs = MutableStateFlow(true)
+    val rememberAnimePrefsFlow: StateFlow<Boolean> = _rememberAnimePrefs.asStateFlow()
+
+    val rememberAnimePrefs: Boolean
+        get() = _rememberAnimePrefs.value
+
     private val _captionStyle = MutableStateFlow(CaptionStyleSettings())
     val captionStyleFlow: StateFlow<CaptionStyleSettings> = _captionStyle.asStateFlow()
 
@@ -152,6 +189,11 @@ object CatalogConfig {
         _animeSharpenStrength.value = AnimeSharpenStrength.fromId(sp.getString(KEY_SHARPEN_STRENGTH, null))
         _animeDebandEnabled.value = sp.getBoolean(KEY_ANIME_DEBAND, true)
         _animeTarget4kEnabled.value = sp.getBoolean(KEY_ANIME_TARGET_4K, false)
+        _animeColorProfile.value = AnimeColorProfile.fromId(sp.getString(KEY_ANIME_COLOR_PROFILE, null))
+        _matchDisplayFrameRate.value = sp.getBoolean(KEY_MATCH_FRAME_RATE, true)
+        _nightModeAudio.value = sp.getBoolean(KEY_NIGHT_MODE_AUDIO, false)
+        _autoSkipIntroOutro.value = sp.getBoolean(KEY_AUTO_SKIP_SEGMENTS, false)
+        _rememberAnimePrefs.value = sp.getBoolean(KEY_REMEMBER_ANIME_PREFS, true)
         _captionStyle.value = CaptionStyleSettings(
             font = CaptionFont.fromId(sp.getString(KEY_CAPTION_FONT, null)),
             textSize = CaptionTextSize.fromId(sp.getString(KEY_CAPTION_SIZE, null)),
@@ -159,7 +201,8 @@ object CatalogConfig {
             edgeStyle = CaptionEdgeStyle.fromId(sp.getString(KEY_CAPTION_EDGE, null)),
             background = CaptionBackground.fromId(sp.getString(KEY_CAPTION_BG, null)),
             position = CaptionPosition.fromId(sp.getString(KEY_CAPTION_POSITION, null)),
-            isBold = sp.getBoolean(KEY_CAPTION_BOLD, true)
+            isBold = sp.getBoolean(KEY_CAPTION_BOLD, true),
+            preserveEmbeddedStyles = sp.getBoolean(KEY_CAPTION_PRESERVE_STYLES, false)
         )
     }
 
@@ -174,6 +217,7 @@ object CatalogConfig {
             ?.putString(KEY_CAPTION_BG, updated.background.id)
             ?.putString(KEY_CAPTION_POSITION, updated.position.id)
             ?.putBoolean(KEY_CAPTION_BOLD, updated.isBold)
+            ?.putBoolean(KEY_CAPTION_PRESERVE_STYLES, updated.preserveEmbeddedStyles)
             ?.apply()
     }
 
@@ -224,6 +268,31 @@ object CatalogConfig {
     fun setAnimeTarget4kEnabled(enabled: Boolean) {
         _animeTarget4kEnabled.value = enabled
         prefs?.edit()?.putBoolean(KEY_ANIME_TARGET_4K, enabled)?.apply()
+    }
+
+    fun setAnimeColorProfile(profile: AnimeColorProfile) {
+        _animeColorProfile.value = profile
+        prefs?.edit()?.putString(KEY_ANIME_COLOR_PROFILE, profile.id)?.apply()
+    }
+
+    fun setMatchDisplayFrameRate(enabled: Boolean) {
+        _matchDisplayFrameRate.value = enabled
+        prefs?.edit()?.putBoolean(KEY_MATCH_FRAME_RATE, enabled)?.apply()
+    }
+
+    fun setNightModeAudio(enabled: Boolean) {
+        _nightModeAudio.value = enabled
+        prefs?.edit()?.putBoolean(KEY_NIGHT_MODE_AUDIO, enabled)?.apply()
+    }
+
+    fun setAutoSkipIntroOutro(enabled: Boolean) {
+        _autoSkipIntroOutro.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AUTO_SKIP_SEGMENTS, enabled)?.apply()
+    }
+
+    fun setRememberAnimePrefs(enabled: Boolean) {
+        _rememberAnimePrefs.value = enabled
+        prefs?.edit()?.putBoolean(KEY_REMEMBER_ANIME_PREFS, enabled)?.apply()
     }
 
     fun setTmdbApiKey(key: String) {
