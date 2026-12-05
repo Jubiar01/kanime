@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kanime.app.data.api.CatalogCache
 import com.kanime.app.data.api.CatalogConfig
+import com.kanime.app.data.api.CatalogDiskCache
 import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.model.Anime
@@ -17,6 +18,7 @@ import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class NavTab {
     HOME, EXPLORE, SCHEDULE, WATCHLIST, SETTINGS
@@ -44,6 +47,7 @@ data class AnimeUiState(
     val showCharacterSheet: Boolean = false,
     val playingEpisode: Pair<Anime, Episode>? = null,
     val playingInitialPositionMs: Long = 0L,
+    val isPlayerFullscreen: Boolean = false,
     val searchQuery: String = "",
     val searchSource: String = "AniList",
     val recentSearches: List<String> = emptyList(),
@@ -55,6 +59,8 @@ data class AnimeUiState(
     val isDarkTheme: Boolean = true,
     val isSearching: Boolean = false,
     val isBrowsingCatalog: Boolean = false,
+    val isLoadingMoreExplore: Boolean = false,
+    val canLoadMoreExplore: Boolean = true,
     val searchResults: List<Anime> = emptyList(),
     val exploreCatalog: List<Anime> = emptyList(),
     val trendingAnime: List<Anime> = AnimeRepository.sampleAnimes.filter { it.isTrending },
@@ -73,6 +79,8 @@ class AnimeViewModel : ViewModel() {
     val allAnimeFlow: StateFlow<List<Anime>> = _allAnime.asStateFlow()
     private var searchJob: Job? = null
     private var browseJob: Job? = null
+    private var loadMoreBrowseJob: Job? = null
+    private var explorePage: Int = 1
     private var detailJob: Job? = null
     private var extrasJob: Job? = null
     private var characterJob: Job? = null
@@ -104,22 +112,49 @@ class AnimeViewModel : ViewModel() {
             }
         }
 
-        // Fetch live Trending, Top Airing, Current Season & Explore catalog in parallel
-        // (AniList GraphQL primary -> Kitsu fallback -> sample fallback)
+        // Stale-while-revalidate: hydrate Home & Explore immediately from disk cache, then
+        // revalidate Trending, Top Airing & Seasonal in parallel from live sources.
         viewModelScope.launch {
             try {
-                val liveTrending = async { AnimeRepository.getTrending() }.await()
+                val diskSnapshot = withContext(Dispatchers.IO) { CatalogDiskCache.readSnapshot() }
+                if (diskSnapshot != null) {
+                    val cachedExplore = (diskSnapshot.trending + diskSnapshot.seasonal + diskSnapshot.topAiring)
+                        .distinctBy { it.id }
+                    rememberAnimeAll(cachedExplore)
+                    _uiState.update { current ->
+                        current.copy(
+                            trendingAnime = diskSnapshot.trending.ifEmpty { current.trendingAnime },
+                            topAiringAnime = diskSnapshot.topAiring.ifEmpty { current.topAiringAnime },
+                            seasonalAnime = diskSnapshot.seasonal.ifEmpty { current.seasonalAnime },
+                            exploreCatalog = cachedExplore.ifEmpty { current.exploreCatalog }
+                        )
+                    }
+                }
+
+                val trendingDeferred = async { AnimeRepository.getTrending() }
+                val airingDeferred = async { AnimeRepository.getTopAiring() }
+                val seasonalDeferred = async { AnimeRepository.getSeasonal() }
+
+                val liveTrending = trendingDeferred.await()
                 rememberAnimeAll(liveTrending)
                 _uiState.update { current -> current.copy(trendingAnime = liveTrending.ifEmpty { current.trendingAnime }) }
 
-                val liveAiring = async { AnimeRepository.getTopAiring() }.await()
+                val liveAiring = airingDeferred.await()
                 rememberAnimeAll(liveAiring)
                 _uiState.update { current -> current.copy(topAiringAnime = liveAiring.ifEmpty { current.topAiringAnime }) }
 
-                val liveSeasonal = async { AnimeRepository.getSeasonal() }.await()
+                val liveSeasonal = seasonalDeferred.await()
                 rememberAnimeAll(liveSeasonal)
                 val combinedExplore = (liveTrending + liveSeasonal + liveAiring).distinctBy { it.id }
-                _uiState.update { current -> current.copy(seasonalAnime = liveSeasonal.ifEmpty { current.seasonalAnime }, exploreCatalog = combinedExplore.ifEmpty { current.exploreCatalog }) }
+                _uiState.update { current ->
+                    current.copy(
+                        seasonalAnime = liveSeasonal.ifEmpty { current.seasonalAnime },
+                        exploreCatalog = combinedExplore.ifEmpty { current.exploreCatalog }
+                    )
+                }
+                if (liveTrending.isNotEmpty() || liveAiring.isNotEmpty() || liveSeasonal.isNotEmpty()) {
+                    CatalogDiskCache.saveSnapshotAsync(liveTrending, liveAiring, liveSeasonal)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -146,6 +181,9 @@ class AnimeViewModel : ViewModel() {
             it.copy(
                 currentTab = tab,
                 selectedAnime = null,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false,
                 showPluginsScreen = false,
                 showCharacterSheet = false
             )
@@ -171,6 +209,7 @@ class AnimeViewModel : ViewModel() {
         seasonsJob?.cancel()
 
         _uiState.update {
+            val keepPlayback = it.playingEpisode?.first?.id == initial.id
             it.copy(
                 selectedAnime = initial,
                 isLoadingDetails = !initial.isDetailsLoaded,
@@ -182,7 +221,10 @@ class AnimeViewModel : ViewModel() {
                 isLoadingExtras = false,
                 selectedCharacter = null,
                 selectedCharacterPictures = emptyList(),
-                showCharacterSheet = false
+                showCharacterSheet = false,
+                playingEpisode = if (keepPlayback) it.playingEpisode else null,
+                playingInitialPositionMs = if (keepPlayback) it.playingInitialPositionMs else 0L,
+                isPlayerFullscreen = if (keepPlayback) it.isPlayerFullscreen else false
             )
         }
 
@@ -230,12 +272,23 @@ class AnimeViewModel : ViewModel() {
                     val withEps = enriched.copy(episodeList = resolvedEpisodes)
                     knownAnimeMap[withEps.id] = withEps
                     _uiState.update { current ->
+                        val active = current.playingEpisode
+                        val updatedPlaying = if (active != null && active.first.id == withEps.id) {
+                            val updatedEp = withEps.episodeList.firstOrNull { it.episodeNumber == active.second.episodeNumber }
+                                ?: active.second
+                            withEps to updatedEp
+                        } else {
+                            active
+                        }
                         if (current.selectedAnime?.id == initial.id) {
                             current.copy(
                                 selectedAnime = withEps,
-                                isLoadingCatalogEpisodes = false
+                                isLoadingCatalogEpisodes = false,
+                                playingEpisode = updatedPlaying
                             )
-                        } else current
+                        } else {
+                            current.copy(playingEpisode = updatedPlaying)
+                        }
                     }
                 } else {
                     _uiState.update { current ->
@@ -469,7 +522,10 @@ class AnimeViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 selectedAnime = null,
-                showCharacterSheet = false
+                showCharacterSheet = false,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false
             )
         }
     }
@@ -484,11 +540,32 @@ class AnimeViewModel : ViewModel() {
             positionMs = resumeMs,
             durationMs = 0L,
         )
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val preserveFullscreen = current.playingEpisode?.first?.id == anime.id && current.isPlayerFullscreen
+            current.copy(
                 playingEpisode = anime to episode,
                 playingInitialPositionMs = resumeMs,
+                isPlayerFullscreen = preserveFullscreen
             )
+        }
+    }
+
+    fun setPlayerFullscreen(fullscreen: Boolean) {
+        _uiState.update { current ->
+            current.copy(isPlayerFullscreen = fullscreen && current.playingEpisode != null)
+        }
+    }
+
+    fun updatePlayingAnimeEpisodes(animeWithEpisodes: Anime) {
+        knownAnimeMap[animeWithEpisodes.id] = animeWithEpisodes
+        _uiState.update { current ->
+            val active = current.playingEpisode ?: return@update current
+            if (active.first.id != animeWithEpisodes.id || animeWithEpisodes.episodeList.isEmpty()) {
+                return@update current
+            }
+            val updatedEp = animeWithEpisodes.episodeList.firstOrNull { it.episodeNumber == active.second.episodeNumber }
+                ?: active.second
+            current.copy(playingEpisode = animeWithEpisodes to updatedEp)
         }
     }
 
@@ -497,30 +574,8 @@ class AnimeViewModel : ViewModel() {
         val matchedEpisode = baseAnime.episodeList.firstOrNull { it.episodeNumber == entry.episodeNumber }
             ?: entry.toEpisode()
         val resumeMs = if (entry.isNearlyFinished) 0L else entry.positionMs.coerceAtLeast(0L)
+        openAnime(baseAnime)
         playEpisode(baseAnime, matchedEpisode, startPositionMs = resumeMs)
-
-        // If episode list wasn't loaded yet (e.g. cold restart), enrich in the background so Next/Prev works
-        if (baseAnime.episodeList.isEmpty()) {
-            viewModelScope.launch {
-                try {
-                    val enriched = if (baseAnime.isDetailsLoaded) baseAnime else AnimeRepository.enrichAnimeDetails(baseAnime)
-                    val resolvedEpisodes = AnimeRepository.getResolvedEpisodes(enriched)
-                    val withEps = if (resolvedEpisodes.isNotEmpty()) enriched.copy(episodeList = resolvedEpisodes) else enriched
-                    knownAnimeMap[withEps.id] = withEps
-                    _uiState.update { current ->
-                        val active = current.playingEpisode
-                        if (active != null && active.first.id == withEps.id) {
-                            val updatedEp = withEps.episodeList.firstOrNull { it.episodeNumber == active.second.episodeNumber }
-                                ?: active.second
-                            current.copy(playingEpisode = withEps to updatedEp)
-                        } else {
-                            current
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-            }
-        }
     }
 
     fun saveWatchProgress(anime: Anime, episode: Episode, positionMs: Long, durationMs: Long) {
@@ -545,7 +600,13 @@ class AnimeViewModel : ViewModel() {
     }
 
     fun closePlayer() {
-        _uiState.update { it.copy(playingEpisode = null, playingInitialPositionMs = 0L) }
+        _uiState.update {
+            it.copy(
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false
+            )
+        }
     }
 
     fun toggleWatchlist(animeId: String) {
@@ -632,14 +693,56 @@ class AnimeViewModel : ViewModel() {
         val genre = _uiState.value.selectedGenre
         val status = _uiState.value.selectedStatus
         browseJob?.cancel()
+        loadMoreBrowseJob?.cancel()
+        explorePage = 1
         browseJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBrowsingCatalog = true) }
+            _uiState.update {
+                it.copy(
+                    isBrowsingCatalog = true,
+                    isLoadingMoreExplore = false,
+                    canLoadMoreExplore = true
+                )
+            }
             try {
-                val items = AnimeRepository.browseCatalog(genre = genre, status = status)
-                items.forEach { knownAnimeMap[it.id] = it }
-                _uiState.update { it.copy(exploreCatalog = items, isBrowsingCatalog = false) }
+                val items = AnimeRepository.browseCatalog(genre = genre, status = status, page = 1)
+                rememberAnimeAll(items)
+                _uiState.update {
+                    it.copy(
+                        exploreCatalog = items,
+                        isBrowsingCatalog = false,
+                        canLoadMoreExplore = items.size >= 20
+                    )
+                }
             } catch (_: Exception) {
                 _uiState.update { it.copy(isBrowsingCatalog = false) }
+            }
+        }
+    }
+
+    fun loadMoreExplore() {
+        val snapshot = _uiState.value
+        if (snapshot.searchQuery.isNotBlank()) return
+        if (snapshot.isBrowsingCatalog || snapshot.isLoadingMoreExplore || !snapshot.canLoadMoreExplore) return
+        val genre = snapshot.selectedGenre
+        val status = snapshot.selectedStatus
+        val nextPage = explorePage + 1
+        loadMoreBrowseJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreExplore = true) }
+            try {
+                val pageItems = AnimeRepository.browseCatalog(genre = genre, status = status, page = nextPage)
+                rememberAnimeAll(pageItems)
+                explorePage = nextPage
+                _uiState.update { current ->
+                    val merged = (current.exploreCatalog + pageItems).distinctBy { it.id }
+                    val addedNew = merged.size > current.exploreCatalog.size
+                    current.copy(
+                        exploreCatalog = merged,
+                        isLoadingMoreExplore = false,
+                        canLoadMoreExplore = addedNew && pageItems.size >= 20
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMoreExplore = false) }
             }
         }
     }
@@ -678,6 +781,7 @@ class AnimeViewModel : ViewModel() {
 
     fun clearCatalogCache() {
         CatalogCache.clear()
+        CatalogDiskCache.clear()
     }
 
     fun toggleTheme() {

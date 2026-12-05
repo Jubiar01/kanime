@@ -29,6 +29,12 @@ enum class AnimeUpscaleQuality(
         shortLabel = "Fast",
         description = "Lightweight CNN-S + fast sharpening — 60+ FPS & low battery",
     ),
+    KANIME_CNN(
+        id = "kanime_cnn",
+        label = "KAnime AI (CNN)",
+        shortLabel = "KCNN",
+        description = "Trained KAnime 32-ch residual CNN — crisp lines & smooth deblocking for mid-high GPUs",
+    ),
     HIGH(
         id = "high",
         label = "Balanced (HQ)",
@@ -89,6 +95,7 @@ enum class AnimeSharpenStrength(
 
 internal enum class EffectiveShaderTier(val badge: String) {
     ULTRA("M+"),
+    KANIME_CNN("KCNN"),
     HIGH("HQ"),
     FAST("Fast"),
     ULTRA_LIGHT("Lite"),
@@ -127,6 +134,8 @@ internal object AnimeShaders {
     private const val UPSCALE_S_SHADER = "Anime4K_Upscale_CNN_x2_S.glsl"
     private const val UPSCALE_M_SHADER = "Anime4K_Upscale_CNN_x2_M.glsl"
     private const val UPSCALE_DENOISE_M_SHADER = "Anime4K_Upscale_Denoise_CNN_x2_M.glsl"
+    private const val KANIME_RESTORE_CNN_SHADER = "KAnime_MidHigh_Restore_CNN.glsl"
+    private const val KANIME_UPSCALE_CNN_SHADER = "KAnime_MidHigh_Upscale_CNN_x2.glsl"
     private const val FINAL_SHARPEN_SHADER = "Nuvio_Line_Sharpen.glsl"
     private const val UPSCALE_CONDITION = "//!WHEN OUTPUT.w MAIN.w / 1.200 > OUTPUT.h MAIN.h / 1.200 > *"
     const val MINIMUM_UPSCALE_LONG_SIDE = 1920
@@ -134,7 +143,12 @@ internal object AnimeShaders {
     const val ULTRA_4K_LONG_SIDE = 3840
     const val ULTRA_4K_SHORT_SIDE = 2160
 
-    private val UPSCALE_SHADERS = setOf(UPSCALE_S_SHADER, UPSCALE_M_SHADER, UPSCALE_DENOISE_M_SHADER)
+    private val UPSCALE_SHADERS = setOf(
+        UPSCALE_S_SHADER,
+        UPSCALE_M_SHADER,
+        UPSCALE_DENOISE_M_SHADER,
+        KANIME_UPSCALE_CNN_SHADER,
+    )
 
     fun shaderNames(
         upscaleEnabled: Boolean,
@@ -146,6 +160,7 @@ internal object AnimeShaders {
         val tier = when (quality) {
             AnimeUpscaleQuality.AUTO -> EffectiveShaderTier.HIGH
             AnimeUpscaleQuality.FAST -> EffectiveShaderTier.FAST
+            AnimeUpscaleQuality.KANIME_CNN -> EffectiveShaderTier.KANIME_CNN
             AnimeUpscaleQuality.HIGH -> EffectiveShaderTier.HIGH
             AnimeUpscaleQuality.ULTRA -> EffectiveShaderTier.ULTRA
         }
@@ -181,6 +196,15 @@ internal object AnimeShaders {
                     add(FINAL_SHARPEN_SHADER)
                 }
                 if (upscaleEnabled) add(UPSCALE_S_SHADER)
+            }
+            EffectiveShaderTier.KANIME_CNN -> {
+                add(CLAMP_HIGHLIGHTS_SHADER)
+                if (lineSharpenEnabled) {
+                    add(KANIME_RESTORE_CNN_SHADER)
+                    add(DARKEN_SHADER)
+                    add(FINAL_SHARPEN_SHADER)
+                }
+                if (upscaleEnabled) add(KANIME_UPSCALE_CNN_SHADER)
             }
             EffectiveShaderTier.HIGH -> {
                 add(CLAMP_HIGHLIGHTS_SHADER)
@@ -230,36 +254,94 @@ internal object AnimeShaders {
         requestedQuality: AnimeUpscaleQuality,
         gpuTier: GpuTier,
         highResInput: Boolean,
-    ): List<EffectiveShaderTier> = when (requestedQuality) {
-        AnimeUpscaleQuality.AUTO -> when (gpuTier) {
-            GpuTier.HIGH -> listOf(
-                EffectiveShaderTier.ULTRA,
-                EffectiveShaderTier.HIGH,
-                EffectiveShaderTier.FAST,
-                EffectiveShaderTier.ULTRA_LIGHT,
-            )
-            GpuTier.MEDIUM -> if (highResInput) {
-                listOf(
-                    EffectiveShaderTier.HIGH,
-                    EffectiveShaderTier.FAST,
-                    EffectiveShaderTier.ULTRA_LIGHT,
-                )
-            } else {
-                listOf(
-                    EffectiveShaderTier.ULTRA,
-                    EffectiveShaderTier.HIGH,
-                    EffectiveShaderTier.FAST,
-                    EffectiveShaderTier.ULTRA_LIGHT,
-                )
-            }
-            GpuTier.LOW -> listOf(
-                EffectiveShaderTier.FAST,
-                EffectiveShaderTier.ULTRA_LIGHT,
-            )
+        inputLongSide: Int = if (highResInput) 1920 else 1280,
+    ): List<EffectiveShaderTier> {
+        if (inputLongSide >= 3000) {
+            return listOf(EffectiveShaderTier.ULTRA_LIGHT)
         }
-        AnimeUpscaleQuality.FAST -> listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
-        AnimeUpscaleQuality.HIGH -> listOf(EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
-        AnimeUpscaleQuality.ULTRA -> listOf(EffectiveShaderTier.ULTRA, EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+        val qhdInput = inputLongSide >= 2200
+        return when (requestedQuality) {
+            AnimeUpscaleQuality.AUTO -> when (gpuTier) {
+                GpuTier.HIGH -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+                } else {
+                    listOf(
+                        EffectiveShaderTier.ULTRA,
+                        EffectiveShaderTier.HIGH,
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+                GpuTier.MEDIUM -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+                } else if (highResInput) {
+                    listOf(
+                        EffectiveShaderTier.HIGH,
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                } else {
+                    listOf(
+                        EffectiveShaderTier.KANIME_CNN,
+                        EffectiveShaderTier.HIGH,
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+                GpuTier.LOW -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.ULTRA_LIGHT)
+                } else {
+                    listOf(
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+            }
+            AnimeUpscaleQuality.FAST -> if (qhdInput && gpuTier == GpuTier.LOW) {
+                listOf(EffectiveShaderTier.ULTRA_LIGHT)
+            } else {
+                listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            }
+            AnimeUpscaleQuality.KANIME_CNN -> when (gpuTier) {
+                GpuTier.HIGH -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+                } else {
+                    listOf(
+                        EffectiveShaderTier.KANIME_CNN,
+                        EffectiveShaderTier.HIGH,
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+                GpuTier.MEDIUM -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+                } else {
+                    listOf(
+                        EffectiveShaderTier.KANIME_CNN,
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+                GpuTier.LOW -> if (qhdInput) {
+                    listOf(EffectiveShaderTier.ULTRA_LIGHT)
+                } else {
+                    listOf(
+                        EffectiveShaderTier.FAST,
+                        EffectiveShaderTier.ULTRA_LIGHT,
+                    )
+                }
+            }
+            AnimeUpscaleQuality.HIGH -> if (qhdInput) {
+                listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            } else {
+                listOf(EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            }
+            AnimeUpscaleQuality.ULTRA -> if (qhdInput) {
+                listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            } else {
+                listOf(EffectiveShaderTier.ULTRA, EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            }
+        }
     }
 
     internal fun buildCandidates(
@@ -274,8 +356,9 @@ internal object AnimeShaders {
         debandEnabled: Boolean = false,
         target4kEnabled: Boolean = false,
     ): List<ShaderTierCandidate> {
-        val highResInput = max(inputWidth, inputHeight) >= 1600
-        val ladder = resolveTierLadder(requestedQuality, gpuTier, highResInput)
+        val inputLongSide = max(inputWidth, inputHeight)
+        val highResInput = inputLongSide >= 1600
+        val ladder = resolveTierLadder(requestedQuality, gpuTier, highResInput, inputLongSide)
         val (gpuMaxLong, gpuMaxShort) = DeviceGpuProfiler.maxUpscaleTarget(gpuTier, prefer4k = target4kEnabled)
         val isAuto = requestedQuality == AnimeUpscaleQuality.AUTO
 
@@ -399,7 +482,10 @@ internal object AnimeShaders {
     ): AnimeEnhancementStatus? {
         val upscaleEnabled = shaderPaths.any { path -> UPSCALE_SHADERS.any { path.endsWith("/$it") } }
         val lineSharpenEnabled = shaderPaths.any {
-            it.endsWith("/$RESTORE_S_SHADER") || it.endsWith("/$RESTORE_M_SHADER") || it.endsWith("/$FINAL_SHARPEN_SHADER")
+            it.endsWith("/$RESTORE_S_SHADER") ||
+                it.endsWith("/$RESTORE_M_SHADER") ||
+                it.endsWith("/$KANIME_RESTORE_CNN_SHADER") ||
+                it.endsWith("/$FINAL_SHARPEN_SHADER")
         }
         if (!upscaleEnabled && !lineSharpenEnabled) return null
         if (videoWidth <= 0 || videoHeight <= 0 || outputWidth <= 0 || outputHeight <= 0) return null

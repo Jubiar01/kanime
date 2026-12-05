@@ -77,7 +77,7 @@ object FlixProxyServer {
 
     private fun handleClient(client: Socket) {
         try {
-            client.soTimeout = 15_000
+            client.soTimeout = 45_000
             val input = client.getInputStream()
             val output = client.getOutputStream()
 
@@ -203,7 +203,7 @@ object FlixProxyServer {
         return rawText
     }
 
-    private fun rewriteMasterManifest(
+    internal fun rewriteMasterManifest(
         manifest: String,
         baseUrl: String,
         keyB64: String,
@@ -241,7 +241,7 @@ object FlixProxyServer {
         return sb.toString()
     }
 
-    private fun rewriteChildManifest(
+    internal fun rewriteChildManifest(
         manifest: String,
         baseUrl: String,
         proxyPort: Int
@@ -263,12 +263,19 @@ object FlixProxyServer {
                     """URI="$proxiedKey""""
                 }
                 sb.append(rewrittenLine).append("\n")
+            } else if (trimmed.startsWith("#EXT-X-MAP") && trimmed.contains("URI=\"")) {
+                val rewrittenLine = Regex("""URI="([^"]+)"""").replace(trimmed) { match ->
+                    val relUri = match.groupValues[1]
+                    val absUri = URI(baseUrl).resolve(relUri).toString()
+                    """URI="$absUri""""
+                }
+                sb.append(rewrittenLine).append("\n")
             } else if (!trimmed.startsWith("#")) {
                 // Segment URL line: resolve to absolute URL so ExoPlayer fetches directly with referer
                 val absUri = URI(baseUrl).resolve(trimmed).toString()
-                sb.append(absUri).append("\n")
+                sb.append(absUri).append('\n')
             } else {
-                sb.append(line).append("\n")
+                sb.append(line).append('\n')
             }
         }
         return sb.toString()
@@ -277,8 +284,8 @@ object FlixProxyServer {
     private fun fetchBytes(urlStr: String, referer: String? = null): ByteArray {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 15_000
+            connectTimeout = 20_000
+            readTimeout = 45_000
             useCaches = false
             setRequestProperty("User-Agent", UA)
             setRequestProperty("Accept", "*/*")

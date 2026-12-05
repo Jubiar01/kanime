@@ -124,17 +124,84 @@ internal fun resolveCaptionLayout(
     }
 
     if (isLandscape) {
-        val bottomDp = when (position) {
-            CaptionPosition.LOW -> 18
-            CaptionPosition.NORMAL -> 30
-            CaptionPosition.HIGH -> 48
+        val safeWidthDp = viewportWidthDp.takeIf { it > 0f } ?: 844f
+        val safeHeightDp = viewportHeightDp.takeIf { it > 0f } ?: 390f
+
+        if (!isFullscreen) {
+            val inlineHorizontalDp = (safeWidthDp * 0.05f).roundToInt().coerceIn(14, 32)
+            val inlineBottomDp = when (position) {
+                CaptionPosition.LOW -> 10
+                CaptionPosition.NORMAL -> 16
+                CaptionPosition.HIGH -> 26
+            }
+            val inlineScale = (safeHeightDp / 240f).coerceIn(0.85f, 1.15f)
+            return ResolvedCaptionLayout(
+                margins = CaptionViewMarginsDp(horizontal = inlineHorizontalDp, top = 8, bottom = inlineBottomDp),
+                useFixedSpTextSize = false,
+                textSizeSp = 0f,
+                fractionalTextSize = (textSize.fractionalSize * inlineScale).coerceIn(0.042f, 0.11f),
+                bottomPaddingFraction = 0f
+            )
         }
+
+        val isCompactLandscape = safeWidthDp < 680f || safeHeightDp < 370f
+        val isTabletLandscape = safeHeightDp >= 600f && safeWidthDp >= 600f
+        val aspectRatio = safeWidthDp / safeHeightDp.coerceAtLeast(1f)
+
+        val horizontalDp = when {
+            isTabletLandscape -> (safeWidthDp * 0.11f).roundToInt().coerceIn(48, 156)
+            aspectRatio >= 1.95f -> (safeWidthDp * 0.095f).roundToInt().coerceIn(40, 112)
+            isCompactLandscape -> (safeWidthDp * 0.055f).roundToInt().coerceIn(24, 48)
+            else -> (safeWidthDp * 0.075f).roundToInt().coerceIn(32, 88)
+        }
+        val topDp = (safeHeightDp * 0.035f).roundToInt().coerceIn(10, 26)
+
+        val baseLow = (safeHeightDp * 0.045f).roundToInt().coerceIn(16, 36)
+        val baseNormal = (safeHeightDp * 0.075f).roundToInt().coerceIn(baseLow + 8, 60)
+        val baseHigh = (safeHeightDp * 0.125f).roundToInt().coerceIn(baseNormal + 12, 108)
+
+        val maxHudFloor = (safeHeightDp * 0.34f).roundToInt().coerceAtLeast(baseLow)
+        val hudFloor = when {
+            isTabletLandscape -> 118
+            isCompactLandscape -> 92
+            else -> 106
+        }.coerceAtMost(maxHudFloor)
+
+        val bottomDp = if (areControlsVisible) {
+            val lowHud = maxOf(baseLow, hudFloor)
+            val normalHud = maxOf(baseNormal, lowHud + 10)
+            val highHud = maxOf(baseHigh, normalHud + 14)
+            when (position) {
+                CaptionPosition.LOW -> lowHud
+                CaptionPosition.NORMAL -> normalHud
+                CaptionPosition.HIGH -> highHud
+            }
+        } else {
+            when (position) {
+                CaptionPosition.LOW -> baseLow
+                CaptionPosition.NORMAL -> baseNormal
+                CaptionPosition.HIGH -> baseHigh
+            }
+        }
+
+        // Compress growth on large tablets and gently boost on cramped multi-window panes,
+        // then compensate for active top/bottom padding so captions never resize when the HUD fades.
+        val heightScaleMultiplier = when {
+            safeHeightDp > 450f -> ((450f + (safeHeightDp - 450f) * 0.35f) / safeHeightDp).coerceIn(0.62f, 1.0f)
+            safeHeightDp < 340f -> (340f / safeHeightDp).coerceIn(1.0f, 1.12f)
+            else -> 1.0f
+        }
+        val contentHeightDp = (safeHeightDp - topDp - bottomDp).coerceAtLeast(safeHeightDp * 0.45f)
+        val paddingCompensation = safeHeightDp / contentHeightDp
+        val responsiveFraction = (textSize.fractionalSize * heightScaleMultiplier * paddingCompensation)
+            .coerceIn(0.036f, 0.145f)
+
         return ResolvedCaptionLayout(
-            margins = CaptionViewMarginsDp(horizontal = 32, top = 14, bottom = bottomDp),
+            margins = CaptionViewMarginsDp(horizontal = horizontalDp, top = topDp, bottom = bottomDp),
             useFixedSpTextSize = false,
             textSizeSp = 0f,
-            fractionalTextSize = textSize.fractionalSize,
-            bottomPaddingFraction = position.bottomPaddingFraction
+            fractionalTextSize = responsiveFraction,
+            bottomPaddingFraction = 0f
         )
     }
 

@@ -71,7 +71,7 @@ class MpvUserShaderTest {
     @Test
     fun plansFullHighChainWithPrekernelHighlightClamp() {
         val chain = clampHighlights + restoreM + darken + thin + upscaleM + finalSharpen
-        val plan = AnimeShaderEffect.planFor(chain, 1920, 1080, 2712, 1220)
+        val plan = AnimeShaderEffect.planFor(chain, 1920, 1080, 2560, 1440)
         assertEquals(chain.size, plan.passes.size)
         // PREKERNEL clamp pass must execute LAST at upscaled 3840x2160 resolution
         assertEquals("PREKERNEL", plan.passes.last().pass.hook)
@@ -202,6 +202,55 @@ class MpvUserShaderTest {
     }
 
     @Test
+    fun parsesAndPlansTrainedKAnimeMidHighCnnShaders() {
+        val kanimeRestore = shader("KAnime_MidHigh_Restore_CNN.glsl")
+        val kanimeUpscale = upscaleShader("KAnime_MidHigh_Upscale_CNN_x2.glsl")
+
+        assertEquals(5, kanimeRestore.size)
+        assertEquals(listOf("kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3", "MAIN"), kanimeRestore.map { it.save })
+        assertEquals(listOf("MAIN", "kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3"), kanimeRestore.last().binds)
+
+        assertEquals(6, kanimeUpscale.size)
+        assertEquals("kanime_subpix", kanimeUpscale[4].save)
+        assertEquals("kanime_subpix.w 2 *", kanimeUpscale.last().width)
+        assertTrue(kanimeRestore.all { it.hook == "MAIN" && it.body.contains("vec4 hook()") })
+        assertTrue(kanimeUpscale.all { it.hook == "MAIN" && it.body.contains("vec4 hook()") })
+
+        val chain = clampHighlights + kanimeRestore + darken + finalSharpen + kanimeUpscale
+        val plan = AnimeShaderEffect.planFor(chain, 1280, 720, 2560, 1440)
+        assertEquals(chain.size, plan.passes.size)
+        assertEquals(MpvTextureSize(2560, 1440), plan.outputSize)
+
+        val slots = planTargetSlots(plan.passes, plan.outputSize)
+        assertEquals(plan.passes.size, slots.size)
+        val activeSlotByName = mutableMapOf("MAIN" to -1)
+        plan.passes.forEachIndexed { idx, planned ->
+            val writeSlot = slots[idx]?.slotIndex ?: -2
+            planned.binds.forEach { bindName ->
+                val readSlot = activeSlotByName[bindName] ?: -1
+                if (readSlot >= 0 && writeSlot >= 0) {
+                    assertNotEquals(readSlot, writeSlot)
+                }
+            }
+            if (writeSlot >= 0) activeSlotByName[planned.target] = writeSlot
+        }
+
+        // Verify KAnime CNN preset routes Mid/High GPUs to KANIME_CNN and Low GPUs safely to FAST
+        assertEquals(
+            listOf(EffectiveShaderTier.KANIME_CNN, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.MEDIUM, highResInput = true)
+        )
+        assertEquals(
+            listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.LOW, highResInput = true)
+        )
+        assertTrue(
+            AnimeShaders.shaderNames(true, true, AnimeUpscaleQuality.KANIME_CNN)
+                .containsAll(listOf("KAnime_MidHigh_Restore_CNN.glsl", "KAnime_MidHigh_Upscale_CNN_x2.glsl"))
+        )
+    }
+
+    @Test
     fun debandShaderAnd4kSuperSamplingPlanCleanly() {
         assertEquals(1, debandFast.size)
         assertEquals("MAIN", debandFast.single().hook)
@@ -227,5 +276,57 @@ class MpvUserShaderTest {
         )
         assertEquals(MpvTextureSize(3840, 2160), plan4k.outputSize)
         assertEquals("A4K 4K • SHARP", AnimeEnhancementStatus(true, true, 1920, 1080, 3840, 2160).badgeLabel())
+    }
+
+    @Test
+    fun uhd2160AndQhd1440InputsStepDownShaderTiersSafely() {
+        val upscaleS = MpvUserShaderParser.parse(assetFile("Anime4K_Upscale_CNN_x2_S.glsl").readText())
+
+        // 2160p (3840x2160) UHD inputs must route straight to single-pass ULTRA_LIGHT
+        // so heavy multi-pass RGBA16F CNN FBOs never stall or OOM mobile GPUs.
+        listOf(
+            AnimeUpscaleQuality.AUTO,
+            AnimeUpscaleQuality.KANIME_CNN,
+            AnimeUpscaleQuality.ULTRA,
+            AnimeUpscaleQuality.HIGH,
+            AnimeUpscaleQuality.FAST,
+        ).forEach { quality ->
+            listOf(GpuTier.HIGH, GpuTier.MEDIUM, GpuTier.LOW).forEach { gpu ->
+                assertEquals(
+                    listOf(EffectiveShaderTier.ULTRA_LIGHT),
+                    AnimeShaders.resolveTierLadder(quality, gpu, highResInput = true, inputLongSide = 3840),
+                )
+            }
+        }
+
+        // 1440p (2560x1440) QHD inputs step down to FAST -> ULTRA_LIGHT (or ULTRA_LIGHT on LOW GPU)
+        assertEquals(
+            listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.HIGH, highResInput = true, inputLongSide = 2560),
+        )
+        assertEquals(
+            listOf(EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.LOW, highResInput = true, inputLongSide = 2560),
+        )
+
+        // 1080p (1920x1080) preserves full KANIME_CNN quality
+        assertEquals(
+            listOf(EffectiveShaderTier.KANIME_CNN, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.MEDIUM, highResInput = true, inputLongSide = 1920),
+        )
+
+        // When 2160p input enters ULTRA_LIGHT (FINAL_SHARPEN + UPSCALE_S) with display cap 1920x1080,
+        // UPSCALE_S's WHEN condition skips 2x FBO allocation (>7K) and preserves native 3840x2160 output.
+        val plan2160 = AnimeShaderEffect.planFor(
+            passes = finalSharpen + upscaleS,
+            inputWidth = 3840,
+            inputHeight = 2160,
+            displayLongSide = 1920,
+            displayShortSide = 1080,
+            minUpscaleLongSide = 1920,
+            minUpscaleShortSide = 1080,
+        )
+        assertEquals(MpvTextureSize(3840, 2160), plan2160.outputSize)
+        assertEquals(1, plan2160.passes.size)
     }
 }

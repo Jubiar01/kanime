@@ -95,5 +95,6 @@ internal data class SettlarVariant(
     val referer: String,
     val embedUrl: String,
     val audioLang: String?,
-    val subtitles: List<AnipmSubtitle>
+    val subtitles: List<AnipmSubtitle>,
+    val qualityScore: Int = 0
 )

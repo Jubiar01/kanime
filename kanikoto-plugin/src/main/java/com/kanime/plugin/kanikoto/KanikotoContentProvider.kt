@@ -16,10 +16,17 @@ class KanikotoContentProvider : ContentProvider() {
         val bundle = Bundle()
         when (method) {
             "ping" -> {
+                val appVersion = try {
+                    context?.let { ctx ->
+                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                    }
+                } catch (_: Exception) {
+                    null
+                } ?: "1.0.6"
                 bundle.putBoolean("active", true)
                 bundle.putString("id", "kanikoto")
                 bundle.putString("name", "KAnikoto Extractor")
-                bundle.putString("version", "1.0.3")
+                bundle.putString("version", appVersion)
                 bundle.putString("lang", "EN")
                 bundle.putString("author", "KAnime Official")
             }

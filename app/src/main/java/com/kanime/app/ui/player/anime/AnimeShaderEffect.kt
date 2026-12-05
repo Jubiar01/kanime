@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.kanime.app.ui.theme.DevicePerformanceTier
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -263,7 +264,8 @@ internal class AnimeShaderProgram(
 
         if (!disabled && !useHdr && isGlSupported()) {
             try {
-                val gpuTier = DeviceGpuProfiler.detectCurrentGlTier(appContext)
+                val detectedGpuTier = DeviceGpuProfiler.detectCurrentGlTier(appContext)
+                val gpuTier = if (DevicePerformanceTier.isLowTier(appContext)) GpuTier.LOW else detectedGpuTier
                 candidates = AnimeShaders.buildCandidates(
                     context = appContext,
                     upscaleEnabled = upscaleEnabled,
@@ -431,8 +433,9 @@ internal class AnimeShaderProgram(
             }
 
             if (needsComposite) {
-                val enhancedTexId = if (finalPassDestTexId != null && finalPassDestTexId!! > 0) {
-                    finalPassDestTexId!!
+                val destTexId = finalPassDestTexId
+                val enhancedTexId = if (destTexId != null && destTexId > 0) {
+                    destTexId
                 } else {
                     textures.getValue(MAIN).first
                 }

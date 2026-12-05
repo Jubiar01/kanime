@@ -1,0 +1,26 @@
+# KAnime ART Baseline Profile Rules (startup, browsing, playback & CNN shaders)
+
+# App entry, theme & startup stores
+Lcom/kanime/app/MainActivity;
+Lcom/kanime/app/MainActivityKt;
+HSPLcom/kanime/app/MainActivity;->**(**)**
+HSPLcom/kanime/app/MainActivityKt;->**(**)**
+HSPLcom/kanime/app/ui/theme/*;->**(**)**
+HSPLcom/kanime/app/data/api/CatalogConfig;->**(**)**
+HSPLcom/kanime/app/data/api/CatalogCache;->**(**)**
+HSPLcom/kanime/app/data/api/CatalogDiskCache;->**(**)**
+HSPLcom/kanime/app/data/api/WatchHistoryStore;->**(**)**
+HSPLcom/kanime/app/data/api/AnimePlaybackPrefsStore;->**(**)**
+HSPLcom/kanime/app/ui/viewmodel/AnimeViewModel;->**(**)**
+HSPLcom/kanime/app/ui/viewmodel/AnimeViewModel$*;->**(**)**
+
+# Core browsing screens & cards (scroll jank elimination)
+HPLcom/kanime/app/ui/screens/HomeScreenKt;->**(**)**
+HPLcom/kanime/app/ui/screens/ExploreScreenKt;->**(**)**
+HPLcom/kanime/app/ui/screens/DetailScreenKt;->**(**)**
+HPLcom/kanime/app/ui/components/*;->**(**)**
+
+# Player HUD, subtitle lookup & GPU CNN shader pipeline
+HPLcom/kanime/app/ui/screens/PlayerDialogKt;->**(**)**
+HPLcom/kanime/app/ui/player/*;->**(**)**
+HPLcom/kanime/app/ui/player/anime/*;->**(**)**

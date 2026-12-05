@@ -3,7 +3,7 @@ package com.kanime.app.ui.components
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +72,7 @@ fun AnimeCard(
     val windowSize = LocalWindowSizeClass.current
     val fontScale = LocalDensity.current.fontScale
     val colorScheme = MaterialTheme.colorScheme
-    val isDark = isSystemInDarkTheme() || colorScheme.background.red < 0.3f
+    val isDark = colorScheme.background.luminance() < 0.5f
 
     val isLargeFont = fontScale >= 1.35f
     val cardContainerShape = remember {

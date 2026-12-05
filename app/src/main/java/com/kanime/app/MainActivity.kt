@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -80,6 +81,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kanime.app.data.api.AnimePlaybackPrefsStore
 import com.kanime.app.data.api.CatalogConfig
+import com.kanime.app.data.api.CatalogDiskCache
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.notify.EpisodeAlertPreferences
 import com.kanime.app.data.notify.EpisodeAlerts
@@ -90,12 +92,13 @@ import com.kanime.app.ui.components.KanimeNavigationBar
 import com.kanime.app.ui.components.KanimeNavigationRail
 import com.kanime.app.ui.components.KanimeTopAppBar
 import com.kanime.app.ui.components.ProvideEpisodeSpoilers
+import com.kanime.app.ui.player.InlinePlayerSlots
 import com.kanime.app.ui.screens.DetailScreen
 import com.kanime.app.ui.screens.ExploreScreen
 import com.kanime.app.ui.screens.HomeScreen
 import com.kanime.app.ui.screens.MainUpdatePopupHost
 import com.kanime.app.ui.screens.OnboardingScreen
-import com.kanime.app.ui.screens.PlayerDialog
+import com.kanime.app.ui.screens.PlayerSessionHost
 import com.kanime.app.ui.screens.PluginsScreen
 import com.kanime.app.ui.screens.ScheduleScreen
 import com.kanime.app.ui.screens.SettingsScreen
@@ -105,6 +108,7 @@ import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeImageLoader
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.OnboardingPreferences
@@ -114,6 +118,7 @@ import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import com.kanime.app.ui.viewmodel.NavTab
 import com.kanime.app.ui.viewmodel.ScheduleViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,9 +160,13 @@ class MainActivity : ComponentActivity() {
         ThemePreferences.init(applicationContext)
         OnboardingPreferences.init(applicationContext)
         CatalogConfig.init(applicationContext)
-        WatchHistoryStore.init(applicationContext)
-        AnimePlaybackPrefsStore.init(applicationContext)
+        CatalogDiskCache.init(applicationContext)
         EpisodeAlertPreferences.init(applicationContext)
+        // Hydrate large JSON history/prefs caches off the main thread so cold start reaches first frame faster.
+        lifecycleScope.launch(Dispatchers.IO) {
+            WatchHistoryStore.init(applicationContext)
+            AnimePlaybackPrefsStore.init(applicationContext)
+        }
         if (EpisodeAlertPreferences.isEnabled()) EpisodeAlerts.schedule(applicationContext)
         handleNotificationIntent(intent)
 
@@ -283,11 +292,18 @@ private fun WarmTabHost(
     reducedMotion: Boolean,
     tabContent: @Composable (tab: NavTab, isSelected: Boolean) -> Unit
 ) {
+    val lowPowerDevice = LocalLowPowerDevice.current
     val visitedTabs = remember { mutableStateSetOf(currentTab) }
     if (currentTab !in visitedTabs) {
         visitedTabs.add(currentTab)
     }
-    val renderedTabs = remember(visitedTabs.size) {
+    if (lowPowerDevice && visitedTabs.size > 2) {
+        visitedTabs.removeAll { it != currentTab && it != NavTab.HOME }
+        if (visitedTabs.size > 2) {
+            visitedTabs.removeAll { it != currentTab }
+        }
+    }
+    val renderedTabs = remember(visitedTabs.size, currentTab, lowPowerDevice) {
         NavTab.entries.filter { it in visitedTabs }
     }
     val transition = updateTransition(targetState = currentTab, label = "WarmTabCrossfade")
@@ -323,8 +339,13 @@ private fun WarmTabHost(
             }
         }
     ) { measurables, constraints ->
-        val measured = measurables.map { measurable ->
-            measurable.measure(constraints) to (measurable.layoutId as WarmTabSlot)
+        val measured = measurables.mapNotNull { measurable ->
+            val slot = measurable.layoutId as WarmTabSlot
+            if (!slot.isSelected && slot.alphaProvider() <= 0.01f) {
+                null
+            } else {
+                measurable.measure(constraints) to slot
+            }
         }
         layout(constraints.maxWidth, constraints.maxHeight) {
             // Place fading-out tabs underneath, settled hidden tabs unplaced, active tab on top
@@ -362,14 +383,24 @@ fun KAnimeApp(
     isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
-    val reducedMotion = LocalReducedMotion.current
-    val windowSize = LocalWindowSizeClass.current
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
     val playing = uiState.playingEpisode
 
     LaunchedEffect(Unit) {
         if (isNetworkAvailable(context)) {
             PluginManager.autoCheckUpdatesOnStartup(context)
+        }
+    }
+
+    val appShellContent = remember(viewModel, scheduleViewModel) {
+        movableContentOf { currentState: AnimeUiState, dark: Boolean, inlineSlots: InlinePlayerSlots? ->
+            AppContentShell(
+                viewModel = viewModel,
+                scheduleViewModel = scheduleViewModel,
+                uiState = currentState,
+                isDarkTheme = dark,
+                inlinePlayerSlots = inlineSlots
+            )
         }
     }
 
@@ -380,39 +411,55 @@ fun KAnimeApp(
         val nextEp = sortedEps.firstOrNull { it.episodeNumber > currentEp.episodeNumber }
         val prevEp = sortedEps.lastOrNull { it.episodeNumber < currentEp.episodeNumber }
 
-        KAnimeTheme(
-            darkTheme = true,
+        PlayerSessionHost(
+            anime = anime,
+            episode = currentEp,
+            initialPositionMs = uiState.playingInitialPositionMs,
+            isFullscreen = uiState.isPlayerFullscreen,
+            appDarkTheme = isDarkTheme,
             dynamicColor = dynamicColor,
-            updateSystemBars = false,
-            animateTransition = false
-        ) {
-            PlayerDialog(
-                anime = anime,
-                episode = currentEp,
-                initialPositionMs = uiState.playingInitialPositionMs,
-                autoPlayNext = autoPlayNext,
-                isInPipMode = isInPipMode,
-                onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
-                onSaveProgress = { posMs, durMs -> viewModel.saveWatchProgress(anime, currentEp, posMs, durMs) },
-                onDismiss = { viewModel.closePlayer() },
-                onNextEpisode = if (nextEp != null) {
-                    { viewModel.playEpisode(anime, nextEp) }
-                } else null,
-                onPreviousEpisode = if (prevEp != null) {
-                    { viewModel.playEpisode(anime, prevEp) }
-                } else null,
-                onSelectEpisode = { ep ->
-                    viewModel.playEpisode(anime, ep)
-                }
-            )
+            autoPlayNext = autoPlayNext,
+            isInPipMode = isInPipMode,
+            canRenderInlineInDetail = uiState.selectedAnime?.id == anime.id,
+            onSetFullscreen = { viewModel.setPlayerFullscreen(it) },
+            onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
+            onSaveProgress = { posMs, durMs -> viewModel.saveWatchProgress(anime, currentEp, posMs, durMs) },
+            onDismiss = { viewModel.closePlayer() },
+            onNextEpisode = if (nextEp != null) {
+                { viewModel.playEpisode(anime, nextEp) }
+            } else null,
+            onPreviousEpisode = if (prevEp != null) {
+                { viewModel.playEpisode(anime, prevEp) }
+            } else null,
+            onSelectEpisode = { ep ->
+                viewModel.playEpisode(anime, ep)
+            }
+        ) { inlineSlots ->
+            appShellContent(uiState, isDarkTheme, inlineSlots)
         }
-        return
+    } else {
+        appShellContent(uiState, isDarkTheme, null)
     }
+
+    MainUpdatePopupHost(visible = !isInPipMode && !uiState.showPluginsScreen && !uiState.isPlayerFullscreen)
+}
+
+@Composable
+private fun AppContentShell(
+    viewModel: AnimeViewModel,
+    scheduleViewModel: ScheduleViewModel,
+    uiState: AnimeUiState,
+    isDarkTheme: Boolean,
+    inlinePlayerSlots: InlinePlayerSlots?
+) {
+    val context = LocalContext.current
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
+    val windowSize = LocalWindowSizeClass.current
 
     BackHandler(enabled = uiState.showPluginsScreen && uiState.selectedAnime == null) {
         viewModel.closePlugins()
     }
-    BackHandler(enabled = uiState.selectedAnime != null) {
+    BackHandler(enabled = uiState.selectedAnime != null && uiState.playingEpisode == null) {
         viewModel.closeAnime()
     }
 
@@ -432,7 +479,8 @@ fun KAnimeApp(
                 anime = selected,
                 viewModel = viewModel,
                 uiState = uiState,
-                onBackClick = { viewModel.closeAnime() }
+                onBackClick = { viewModel.closeAnime() },
+                inlinePlayerSlots = inlinePlayerSlots
             )
         } else if (uiState.showPluginsScreen) {
             PluginsScreen(onBackClick = { viewModel.closePlugins() })
@@ -485,8 +533,6 @@ fun KAnimeApp(
             }
         }
     }
-
-    MainUpdatePopupHost(visible = !isInPipMode && !uiState.showPluginsScreen)
 }
 
 @Composable
@@ -653,7 +699,7 @@ private fun BrandWordmark() {
                     fontWeight = FontWeight.SemiBold
                 )
             ) {
-                append("anime")
+                append("Anime")
             }
         },
         style = MaterialTheme.typography.titleLarge
@@ -681,7 +727,7 @@ private fun KAnimeShellPreview() {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Kanime",
+                    text = "KAnime",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )

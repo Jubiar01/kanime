@@ -257,9 +257,10 @@ object AnimeRepository {
         return if (online.isNotEmpty()) online else sampleAnimes.filter { it.isSeasonal }
     }
 
-    suspend fun browseCatalog(genre: String, status: String): List<Anime> {
-        val online = AnimeCatalogService.browseCatalog(genre = genre, status = status, limit = 30)
+    suspend fun browseCatalog(genre: String, status: String, page: Int = 1): List<Anime> {
+        val online = AnimeCatalogService.browseCatalog(genre = genre, status = status, limit = 30, page = page)
         if (online.isNotEmpty()) return online
+        if (page > 1) return emptyList()
         return sampleAnimes.filter { anime ->
             val matchesGenre = genre == "All" || anime.genres.any { it.equals(genre, ignoreCase = true) }
             val matchesStatus = status == "All" || anime.status.equals(status, ignoreCase = true)

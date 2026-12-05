@@ -1250,6 +1250,20 @@ object KAnimeRevival {
                     val hostSuffix = if (host == "abysscdn.com" || host == "www.abysscdn.com") "" else "::$host"
                     servers.add(
                         AnimeRevivalServer(
+                            name = "Abyss - 2160p (Tagalog Dub)",
+                            sourceId = "abyss::$v::2160$hostSuffix",
+                            type = "dub"
+                        )
+                    )
+                    servers.add(
+                        AnimeRevivalServer(
+                            name = "Abyss - 1440p (Tagalog Dub)",
+                            sourceId = "abyss::$v::1440$hostSuffix",
+                            type = "dub"
+                        )
+                    )
+                    servers.add(
+                        AnimeRevivalServer(
                             name = "Abyss - 1080p (Tagalog Dub)",
                             sourceId = "abyss::$v::1080$hostSuffix",
                             type = "dub"
@@ -1361,7 +1375,7 @@ object KAnimeRevival {
                     val host = parts.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "abysscdn.com"
 
                     val embedUrl = "https://$host/?v=$v"
-                    val file = resolveAbyssFile(v, desiredQuality, host) ?: run {
+                    val (file, resolvedLabel) = resolveAbyssFileWithLabel(v, desiredQuality, host) ?: run {
                         Log.w(TAG, "Abyss: no playable source for $v ($host)")
                         return null
                     }
@@ -1372,7 +1386,7 @@ object KAnimeRevival {
                         return null
                     }
 
-                    val label = desiredQuality?.let { "${it}p" } ?: "Auto"
+                    val label = resolvedLabel.ifBlank { desiredQuality?.let { "${it}p" } ?: "Auto" }
                     AnimeRevivalStream(
                         embedUrl = embedUrl,
                         streamUrl = localUrl,
@@ -1595,7 +1609,14 @@ object KAnimeRevival {
      * Finds an Abyss / PlayHydrax source that really answers: tries requested quality first (H.264 preferred),
      * then other qualities from high to low, probing each for real MP4 bytes.
      */
-    private fun resolveAbyssFile(v: String, desiredQuality: String?, host: String = "abysscdn.com"): PieceFile? {
+    private fun resolveAbyssFile(v: String, desiredQuality: String?, host: String = "abysscdn.com"): PieceFile? =
+        resolveAbyssFileWithLabel(v, desiredQuality, host)?.first
+
+    private fun resolveAbyssFileWithLabel(
+        v: String,
+        desiredQuality: String?,
+        host: String = "abysscdn.com"
+    ): Pair<PieceFile, String>? {
         val embedUrl = "https://$host/?v=$v"
         val key = "abyss-embed::$host::$v"
         val embedHtml = cached(key, 3 * 60_000L, { h: String -> h.isNotBlank() }) {
@@ -1652,7 +1673,7 @@ object KAnimeRevival {
             }
 
             var probes = 0
-            var reachable: PieceFile? = null
+            var reachable: Pair<PieceFile, String>? = null
             for (src in ordered) {
                 for (file in AbyssLayout.candidates(src, media.domains, md5Id, abyssHeaders(host))) {
                     if (probes >= 16) break
@@ -1661,9 +1682,9 @@ object KAnimeRevival {
                     val pr = StreamProxy.probeFile(file)
                     if (pr.ok) {
                         Log.w(TAG, "Abyss chosen: label=${src.label} res=${src.resId} size=${src.size} codec=${src.codec}")
-                        return file
+                        return file to src.label
                     }
-                    if (pr.reachable && reachable == null) reachable = file
+                    if (pr.reachable && reachable == null) reachable = file to src.label
                 }
                 if (probes >= 16) break
             }

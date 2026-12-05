@@ -78,4 +78,95 @@ class CaptionStyleConfigTest {
         assertTrue(CaptionPosition.NORMAL.bottomPaddingFraction > CaptionPosition.LOW.bottomPaddingFraction)
         assertTrue(CaptionPosition.HIGH.bottomPaddingFraction > CaptionPosition.NORMAL.bottomPaddingFraction)
     }
+
+    @Test
+    fun landscapeFullscreenClearsHudControlsAndAdaptsAcrossScreenSizes() {
+        val compact = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.NORMAL,
+            isLandscape = true,
+            isFullscreen = true,
+            viewportWidthDp = 640f,
+            viewportHeightDp = 360f,
+            areControlsVisible = true
+        )
+        val phoneHidden = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.NORMAL,
+            isLandscape = true,
+            isFullscreen = true,
+            viewportWidthDp = 844f,
+            viewportHeightDp = 390f,
+            areControlsVisible = false
+        )
+        val phoneVisible = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.NORMAL,
+            isLandscape = true,
+            isFullscreen = true,
+            viewportWidthDp = 844f,
+            viewportHeightDp = 390f,
+            areControlsVisible = true
+        )
+        val phoneHighVisible = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.HIGH,
+            isLandscape = true,
+            isFullscreen = true,
+            viewportWidthDp = 844f,
+            viewportHeightDp = 390f,
+            areControlsVisible = true
+        )
+        val tablet = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.NORMAL,
+            isLandscape = true,
+            isFullscreen = true,
+            viewportWidthDp = 1280f,
+            viewportHeightDp = 800f,
+            areControlsVisible = false
+        )
+
+        // HUD visibility lifts bottom margin cleanly above seekbar + pill dock
+        assertTrue(compact.margins.bottom >= 92)
+        assertTrue(phoneVisible.margins.bottom > phoneHidden.margins.bottom)
+        assertTrue(phoneVisible.margins.bottom >= 106)
+        assertTrue(phoneHighVisible.margins.bottom > phoneVisible.margins.bottom)
+
+        // Horizontal cutout & readable line width margins scale across screen sizes
+        assertTrue(phoneHidden.margins.horizontal >= 72)
+        assertTrue(tablet.margins.horizontal > phoneHidden.margins.horizontal)
+
+        // Text pixel size stays constant when controls show/hide instead of shrinking
+        val hiddenContentH = 390f - phoneHidden.margins.top - phoneHidden.margins.bottom
+        val visibleContentH = 390f - phoneVisible.margins.top - phoneVisible.margins.bottom
+        assertEquals(
+            phoneHidden.fractionalTextSize * hiddenContentH,
+            phoneVisible.fractionalTextSize * visibleContentH,
+            0.25f
+        )
+
+        // Tablet subtitles stay proportionally compressed instead of oversized linear growth
+        val phoneCaptionDp = phoneHidden.fractionalTextSize * hiddenContentH
+        val tabletContentH = 800f - tablet.margins.top - tablet.margins.bottom
+        val tabletCaptionDp = tablet.fractionalTextSize * tabletContentH
+        assertTrue(tabletCaptionDp > phoneCaptionDp)
+        assertTrue(tabletCaptionDp < 40f)
+    }
+
+    @Test
+    fun landscapeInlinePlayerKeepsCompactMarginsWithoutFullscreenHudFloor() {
+        val inlineLandscape = resolveCaptionLayout(
+            textSize = CaptionTextSize.MEDIUM,
+            position = CaptionPosition.NORMAL,
+            isLandscape = true,
+            isFullscreen = false,
+            viewportWidthDp = 460f,
+            viewportHeightDp = 259f,
+            areControlsVisible = true
+        )
+        assertFalse(inlineLandscape.useFixedSpTextSize)
+        assertTrue(inlineLandscape.margins.bottom <= 20)
+        assertTrue(inlineLandscape.margins.horizontal in 14..32)
+    }
 }

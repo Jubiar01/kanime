@@ -33,8 +33,8 @@ android {
         applicationId = "com.kanime.plugin.kanikoto"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 7
+        versionName = "1.0.6"
     }
 
     signingConfigs {

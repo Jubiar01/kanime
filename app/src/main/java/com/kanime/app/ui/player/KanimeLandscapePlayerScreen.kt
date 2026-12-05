@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -811,7 +812,9 @@ private fun PlaybackSettingsModal(
                 onClick = {}
             ),
         shape = modalShape,
-        color = LandscapeHudTokens.ModalSurface
+        color = LandscapeHudTokens.ModalSurface,
+        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 16.dp
     ) {
         Column(
             modifier = Modifier

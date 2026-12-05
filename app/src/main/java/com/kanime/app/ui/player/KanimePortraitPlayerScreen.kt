@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownChip
+import com.kanime.app.ui.components.KanimeSlider
 import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.GeistFontFamily
@@ -666,7 +667,7 @@ private fun VideoControlsOverlay(
                 fontWeight = FontWeight.Medium
             )
 
-            Slider(
+            KanimeSlider(
                 value = displayedProgress,
                 onValueChange = { fraction ->
                     isScrubbing = true

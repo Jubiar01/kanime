@@ -485,8 +485,8 @@ object KAnimeHeaven {
                     el.attr("type").contains("mp4", ignoreCase = true)
                 val isHardsub = meta.contains("hardsub")
                 val resScore = when {
-                    Regex("""\b(2160|4k)\b|2160p""").containsMatchIn(meta) -> 500
-                    Regex("""\b1440p?\b""").containsMatchIn(meta) -> 400
+                    Regex("""\b(2160p?|4k|uhd)\b""").containsMatchIn(meta) -> 500
+                    Regex("""\b(1440p?|qhd|2k)\b""").containsMatchIn(meta) -> 400
                     Regex("""\b1080p?\b|fhd""").containsMatchIn(meta) -> 300
                     Regex("""\b720p?\b|\bhd\b""").containsMatchIn(meta) -> 200
                     Regex("""\b480p?\b|\bsd\b""").containsMatchIn(meta) -> 100

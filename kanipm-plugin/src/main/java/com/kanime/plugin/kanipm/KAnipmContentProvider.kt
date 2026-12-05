@@ -16,10 +16,17 @@ class KAnipmContentProvider : ContentProvider() {
         val bundle = Bundle()
         when (method) {
             "ping" -> {
+                val appVersion = try {
+                    context?.let { ctx ->
+                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                    }
+                } catch (_: Exception) {
+                    null
+                } ?: "1.0.2"
                 bundle.putBoolean("active", true)
                 bundle.putString("id", "kanipm")
                 bundle.putString("name", "KAnipm Extractor")
-                bundle.putString("version", "1.0.0")
+                bundle.putString("version", appVersion)
                 bundle.putString("lang", "EN")
                 bundle.putString("author", "KAnime Official")
             }

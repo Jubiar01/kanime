@@ -79,12 +79,14 @@ object AnimeCatalogService {
     suspend fun browseCatalog(
         genre: String = "All",
         status: String = "All",
-        limit: Int = 30
+        limit: Int = 30,
+        page: Int = 1
     ): List<Anime> = withContext(Dispatchers.IO) {
-        val aniList = AniListApi.browseCatalog(genre = genre, status = status, perPage = limit)
+        val aniList = AniListApi.browseCatalog(genre = genre, status = status, page = page, perPage = limit)
         if (aniList.isNotEmpty()) {
             return@withContext aniList.map { it.toAnime() }
         }
+        if (page > 1) return@withContext emptyList()
         if (!genre.equals("All", ignoreCase = true)) {
             KitsuAnimeApi.getByCategory(genre, limit)
         } else {

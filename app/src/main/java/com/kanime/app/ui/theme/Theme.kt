@@ -127,9 +127,12 @@ fun KAnimeTheme(
         }
     }
 
+    val appContext = LocalContext.current
+    val lowPowerDevice = DevicePerformanceTier.isLowTier(appContext)
     CompositionLocalProvider(
         LocalWindowSizeClass provides windowSize,
-        LocalReducedMotion provides reducedMotion
+        LocalReducedMotion provides reducedMotion,
+        LocalLowPowerDevice provides lowPowerDevice
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

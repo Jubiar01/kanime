@@ -10,8 +10,12 @@ import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.allowRgb565
 import coil3.request.crossfade
+import com.kanime.app.data.api.CatalogConfig
 import okio.Path.Companion.toOkioPath
 import java.io.File
 
@@ -29,19 +33,32 @@ object KanimeImageLoader {
             if (initialized) return
             val appCtx = context.applicationContext
             SingletonImageLoader.setSafe {
+                val tier = DevicePerformanceTier.tier(appCtx)
+                val profile = DevicePerformanceTier.imageLoaderProfile(tier)
                 ImageLoader.Builder(appCtx)
+                    .components {
+                        add(
+                            OkHttpNetworkFetcherFactory(
+                                callFactory = { CatalogConfig.httpClient.newBuilder().cache(null).build() }
+                            )
+                        )
+                    }
                     .memoryCache {
                         MemoryCache.Builder()
-                            .maxSizePercent(appCtx, 0.20)
+                            .maxSizePercent(appCtx, profile.memoryCachePercent)
                             .build()
                     }
                     .diskCache {
                         DiskCache.Builder()
                             .directory(File(appCtx.cacheDir, "kanime_image_cache").toOkioPath())
-                            .maxSizeBytes(100L * 1024L * 1024L)
+                            .maxSizeBytes(profile.diskCacheSizeBytes)
                             .build()
                     }
-                    .crossfade(120)
+                    .allowRgb565(profile.allowRgb565)
+                    .allowHardware(profile.allowHardwareBitmaps)
+                    .apply {
+                        if (profile.crossfadeMs > 0) crossfade(profile.crossfadeMs) else crossfade(false)
+                    }
                     .build()
             }
             initialized = true
@@ -64,11 +81,16 @@ fun rememberBoundedImageRequest(
     val widthPx = with(density) { widthDp.roundToPx().coerceAtLeast(64) }
     val heightPx = with(density) { heightDp.roundToPx().coerceAtLeast(64) }
     return remember(url, widthPx, heightPx) {
+        val profile = DevicePerformanceTier.imageLoaderProfile(DevicePerformanceTier.tier(context))
         ImageRequest.Builder(context)
             .data(url)
             .size(widthPx, heightPx)
             .memoryCacheKey(url?.takeIf { it.isNotBlank() }?.let { "${it}_${widthPx}x${heightPx}" })
-            .crossfade(120)
+            .allowRgb565(profile.allowRgb565)
+            .allowHardware(profile.allowHardwareBitmaps)
+            .apply {
+                if (profile.crossfadeMs > 0) crossfade(profile.crossfadeMs) else crossfade(false)
+            }
             .build()
     }
 }

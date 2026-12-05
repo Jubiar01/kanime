@@ -78,6 +78,7 @@ internal class AudioDelayProcessor : BaseAudioProcessor() {
     // slider adjustments take effect immediately without rebuilding DefaultAudioSink.
     override fun isActive(): Boolean = super.isActive()
 
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     @Synchronized
     override fun onFlush() {
         bytesPerFrame = inputAudioFormat.bytesPerFrame.coerceAtLeast(1)

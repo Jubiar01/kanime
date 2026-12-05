@@ -1,8 +1,10 @@
 package com.kanime.plugin.kanikoto
 
-import android.util.Base64
 import android.util.Log
 import com.kanime.plugin.kanikoto.models.*
+import com.kanime.plugin.kanikoto.proxy.AnikotoEmbedHelper
+import com.kanime.plugin.kanikoto.proxy.AnikotoStreamCrypto
+import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.IOException
@@ -25,23 +27,22 @@ object KAnikoto {
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    private val KIWI_MAPPER_URLS = listOf(
-        "https://mapper.nekostream.site/api/mal",
-        "https://mapper.mewcdn.online/api/mal"
-    )
+    private const val MAPPER_API_BASE = "https://mapper.nekostream.site/api/mal"
+    private const val MAPPER_TIMEOUT_MS = 5_000
 
     private fun openConnection(
         url: String,
         method: String = "GET",
         referer: String? = null,
-        isAjax: Boolean = false
+        isAjax: Boolean = false,
+        timeoutMs: Int = CONNECT_TIMEOUT_MS
     ): HttpURLConnection {
         var currentUrl = url
         repeat(MAX_REDIRECTS + 1) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+                connectTimeout = timeoutMs
+                readTimeout = if (timeoutMs < READ_TIMEOUT_MS) timeoutMs else READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 useCaches = false
                 setRequestProperty("User-Agent", UA)
@@ -71,8 +72,13 @@ object KAnikoto {
         throw IOException("Too many redirects for $url")
     }
 
-    private fun httpGet(url: String, referer: String? = null, isAjax: Boolean = false): String {
-        val conn = openConnection(url, method = "GET", referer = referer, isAjax = isAjax)
+    private fun httpGet(
+        url: String,
+        referer: String? = null,
+        isAjax: Boolean = false,
+        timeoutMs: Int = CONNECT_TIMEOUT_MS
+    ): String {
+        val conn = openConnection(url, method = "GET", referer = referer, isAjax = isAjax, timeoutMs = timeoutMs)
         return try {
             if (conn.responseCode !in 200..299) return ""
             val rawStream = conn.inputStream
@@ -219,11 +225,12 @@ object KAnikoto {
                 val dataIds = el.attr("data-ids").ifBlank { el.attr("data-id") }
                 val dataMal = el.attr("data-mal")
                 val dataTimestamp = el.attr("data-timestamp")
+                val dataSlug = el.attr("data-slug").ifBlank { epNumRaw.trim() }
 
                 episodes.add(
                     AnikotoEpisode(
                         num = num,
-                        id = "$slug::$num::$dataIds::$dataMal::$dataTimestamp",
+                        id = "$slug::$num::$dataIds::$dataMal::$dataTimestamp::$dataSlug",
                         title = epTitle
                     )
                 )
@@ -283,9 +290,32 @@ object KAnikoto {
             }
         }
 
-        if (dataMal.isNotBlank() && dataTimestamp.isNotBlank()) {
-            servers.add(AnikotoServer("Kiwi Stream (sub)", "kiwi::$dataMal::$epNumStr::$dataTimestamp::sub", "sub"))
-            servers.add(AnikotoServer("Kiwi Stream (dub)", "kiwi::$dataMal::$epNumStr::$dataTimestamp::dub", "dub"))
+        val mapperEpSlug = AnikotoEmbedHelper.normalizeEpisodeMapperSlug(parts, epNumStr)
+        if (dataMal.isNotBlank() && dataTimestamp.isNotBlank() && mapperEpSlug.isNotBlank()) {
+            try {
+                val mapperUrl = "$MAPPER_API_BASE/$dataMal/$mapperEpSlug/$dataTimestamp"
+                val mapperJson = httpGet(mapperUrl, "$baseUrl/", timeoutMs = MAPPER_TIMEOUT_MS)
+                val candidates = AnikotoEmbedHelper.parseMapperCandidates(mapperJson)
+                for (cand in candidates) {
+                    val alreadyListed = servers.any {
+                        it.type.equals(cand.audioType, ignoreCase = true) &&
+                            it.name.equals(cand.displayName, ignoreCase = true)
+                    }
+                    if (!alreadyListed) {
+                        val encodedKey = URLEncoder.encode(cand.sourceKey, "UTF-8")
+                        val display = "${cand.displayName} (${cand.audioType})"
+                        servers.add(
+                            AnikotoServer(
+                                name = display,
+                                sourceId = "kiwi::$dataMal::$mapperEpSlug::$dataTimestamp::${cand.audioType}::$encodedKey",
+                                type = cand.audioType
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Mapper lookup failed: ${e.message}")
+            }
         }
 
         // Rank master-HLS HD servers ahead of single-bitrate fallbacks
@@ -341,15 +371,25 @@ object KAnikoto {
                 obj.optString("quality"),
                 file
             ).joinToString(" ").lowercase()
+            val explicitUrlRes = Regex("""\b(2160p|1440p|1080p|720p|480p|360p|4k)\b""")
+                .findAll(file.lowercase())
+                .joinToString(" ") { it.value }
+            val meta = listOf(
+                obj.optString("label"),
+                obj.optString("res"),
+                obj.optString("quality"),
+                explicitUrlRes
+            ).joinToString(" ").lowercase()
             val isDefault = if (obj.optBoolean("default", false)) 2 else 0
             val score = when {
-                label.contains("2160") || label.contains("4k") -> 110
-                label.contains("1080") -> 100
+                meta.contains("2160") || meta.contains("4k") || meta.contains("uhd") -> 110
+                meta.contains("1440") || meta.contains("qhd") || meta.contains("2k") -> 105
+                meta.contains("1080") || meta.contains("fhd") -> 100
                 (label.contains("auto") || file.contains(".m3u8", ignoreCase = true)) &&
-                    !Regex("""\b(360|480|720)p?\b""").containsMatchIn(label) -> 95
-                label.contains("720") -> 75
-                label.contains("480") -> 50
-                label.contains("360") -> 30
+                    !Regex("""\b(360|480|720)p?\b""").containsMatchIn(meta) -> 95
+                meta.contains("720") -> 75
+                meta.contains("480") -> 50
+                meta.contains("360") -> 30
                 else -> 60
             } + isDefault
             if (score > bestScore) {
@@ -367,10 +407,13 @@ object KAnikoto {
 
         if (parts[0] == "kiwi" && parts.size >= 5) {
             val malId = parts[1]
-            val epNum = parts[2]
+            val epSlug = parts[2].trim().let { if (it.endsWith(".0")) it.removeSuffix(".0") else it }
             val timestamp = parts[3]
             val type = parts[4]
-            return resolveKiwi(malId, epNum, timestamp, type)
+            val preferredKey = parts.getOrNull(5)?.let {
+                try { URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { null }
+            }
+            return resolveKiwi(malId, epSlug, timestamp, type, preferredKey)
         }
 
         val slug = parts.getOrNull(0) ?: return null
@@ -402,50 +445,85 @@ object KAnikoto {
         }
     }
 
-    private fun resolveKiwi(malId: String, epNum: String, timestamp: String, type: String): AnikotoStream? {
-        for (mapperBase in KIWI_MAPPER_URLS) {
-            try {
-                val mapperUrl = "$mapperBase/$malId/$epNum/$timestamp"
-                val jsonStr = httpGet(mapperUrl, "$baseUrl/")
-                val data = JSONObject(jsonStr)
-
-                var serverCode: String? = null
-                var directUrl: String? = null
-
-                val keys = data.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    if (key == "status") continue
-                    val entry = data.optJSONObject(key)?.optJSONObject(type) ?: continue
-                    val u = entry.optString("url", "")
-                    if (u.isNotBlank()) {
-                        if (!u.startsWith("http")) serverCode = u else directUrl = u
-                    }
-                }
-
-                if (serverCode != null) {
-                    val serverRes = httpGet("$baseUrl/ajax/server?get=$serverCode", "$baseUrl/", isAjax = true)
-                    var embed = JSONObject(serverRes).optJSONObject("result")?.optString("url")
-                    if (!embed.isNullOrBlank()) {
-                        if (embed.contains("#")) {
-                            val fragment = embed.substringAfter("#")
-                            embed = String(Base64.decode(fragment, Base64.DEFAULT), Charsets.UTF_8)
-                        }
-                        val ref = "https://kwik.cx2.mewcdn.online/"
-                        val subs = parseM3u8Subtitles(embed, ref)
-                        return AnikotoStream(embedUrl = embed, m3u8 = embed, referer = ref, subtitles = subs, serverName = "Kiwi Stream")
-                    }
-                }
-
-                if (directUrl != null) {
-                    val stream = resolveAnikotoEmbed(directUrl, "Kiwi Stream")
-                    if (stream != null) return stream
-                }
-            } catch (e: Exception) {
-                // Try next mapper mirror
+    private fun resolveDirectOrEmbedUrl(url: String, referer: String, serverName: String): AnikotoStream? {
+        if (AnikotoEmbedHelper.isExternalBlockedDownloadUrl(url)) return null
+        val streamType = AnikotoStreamCrypto.inferStreamType(url)
+        if (streamType == "hls" || streamType == "mp4") {
+            val subs = if (streamType == "hls") parseM3u8Subtitles(url, referer) else emptyList()
+            return AnikotoEmbedHelper.buildPlayableStream(
+                embedUrl = url,
+                streamUrl = url,
+                referer = referer,
+                subtitles = subs,
+                serverName = serverName
+            )
+        }
+        val lower = url.lowercase()
+        if (lower.contains("vidstream") || lower.contains("vidplay") || lower.contains("vid-")) {
+            val vidStream = resolveVidstream(url, referer)
+            if (vidStream != null && !vidStream.m3u8.isNullOrBlank()) {
+                return vidStream.copy(serverName = serverName)
             }
         }
-        return null
+        val stream = resolveAnikotoEmbed(url, serverName)
+        return if (stream != null && !stream.m3u8.isNullOrBlank() && !stream.type.equals("iframe", ignoreCase = true)) {
+            stream
+        } else {
+            null
+        }
+    }
+
+    private fun resolveKiwi(
+        malId: String,
+        epSlug: String,
+        timestamp: String,
+        type: String,
+        preferredKey: String? = null
+    ): AnikotoStream? {
+        return try {
+            val mapperUrl = "$MAPPER_API_BASE/$malId/$epSlug/$timestamp"
+            val jsonStr = httpGet(mapperUrl, "$baseUrl/", timeoutMs = 8_000)
+            val candidates = AnikotoEmbedHelper.parseMapperCandidates(jsonStr)
+                .filter { it.audioType.equals(type, ignoreCase = true) }
+                .sortedByDescending {
+                    if (!preferredKey.isNullOrBlank() && it.sourceKey.equals(preferredKey, ignoreCase = true)) 1 else 0
+                }
+
+            for (cand in candidates) {
+                val urlOrCode = cand.url
+                if (!urlOrCode.isNullOrBlank()) {
+                    if (!urlOrCode.startsWith("http", ignoreCase = true)) {
+                        val encodedCode = URLEncoder.encode(urlOrCode, "UTF-8")
+                        val ajaxUrls = buildList {
+                            if (cand.svId.isNotBlank()) {
+                                add("$baseUrl/ajax/server?get=$encodedCode&sv=${cand.svId}")
+                            }
+                            add("$baseUrl/ajax/server?get=$encodedCode")
+                        }
+                        for (ajaxUrl in ajaxUrls) {
+                            val serverRes = runCatching { httpGet(ajaxUrl, "$baseUrl/", isAjax = true) }.getOrDefault("")
+                            val rawEmbed = runCatching {
+                                JSONObject(serverRes).optJSONObject("result")?.optString("url")
+                            }.getOrNull()
+                            val unwrapped = AnikotoEmbedHelper.unwrapKiwiAjaxResult(rawEmbed) ?: continue
+                            val ref = "$baseUrl/"
+                            resolveDirectOrEmbedUrl(unwrapped, ref, cand.displayName)?.let { return it }
+                        }
+                    } else {
+                        resolveDirectOrEmbedUrl(urlOrCode, "$baseUrl/", cand.displayName)?.let { return it }
+                    }
+                }
+
+                val bestDownload = AnikotoEmbedHelper.selectBestDownloadUrl(cand.downloadUrls)
+                if (!bestDownload.isNullOrBlank()) {
+                    resolveDirectOrEmbedUrl(bestDownload, "$baseUrl/", cand.displayName)?.let { return it }
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "resolveKiwi failed: ${e.message}")
+            null
+        }
     }
 
     private fun resolveVidstream(embedUrl: String, referer: String): AnikotoStream? {
@@ -464,7 +542,13 @@ object KAnikoto {
             val m3u8 = selectBestSourceFile(sources) ?: return null
 
             val subs = extractSubtitlesFromTracks(data.optJSONArray("tracks"))
-            AnikotoStream(embedUrl = embedUrl, m3u8 = m3u8, referer = "$domain2/", subtitles = subs, serverName = "Vidstream")
+            AnikotoEmbedHelper.buildPlayableStream(
+                embedUrl = embedUrl,
+                streamUrl = m3u8,
+                referer = "$domain2/",
+                subtitles = subs,
+                serverName = "Vidstream"
+            )
         } catch (e: Exception) {
             null
         }
@@ -504,41 +588,16 @@ object KAnikoto {
     }
 
     private fun doMegaplay(embedUrl: String, host: String, html: String, referer: String, serverName: String): AnikotoStream {
-        val fileMatch = Regex("""<title>\s*File\s*([0-9]+)""", RegexOption.IGNORE_CASE).find(html)
-        val id = fileMatch?.groupValues?.get(1)
-            ?: Regex("""["']id["']\s*:\s*["']?(\d+)["']?""").find(html)?.groupValues?.get(1)
-            ?: embedUrl.split("/").firstOrNull { it.all { c -> c.isDigit() } }
-
-        val subs = mutableListOf<AnikotoSubtitle>()
-        var m3u8: String? = null
-
-        if (!id.isNullOrBlank()) {
-            val getSourcesUrl = "https://$host/stream/getSources?id=$id"
-            try {
-                val dataStr = httpGet(getSourcesUrl, referer, isAjax = true)
-                val data = JSONObject(dataStr)
-
-                m3u8 = data.optJSONObject("sources")?.optString("file")?.takeIf { it.isNotBlank() }
-                    ?: selectBestSourceFile(data.optJSONArray("sources"))
-
-                if (!m3u8.isNullOrBlank() && m3u8.contains("mewstream.buzz")) {
-                    m3u8 = m3u8.replace("mewstream.buzz", "1oe.lostproject.club")
-                }
-
-                subs.addAll(extractSubtitlesFromTracks(data.optJSONArray("tracks")))
-            } catch (e: Exception) {
-                Log.e(TAG, "doMegaplay getSources error", e)
-            }
-        }
-
-        val type = if (!m3u8.isNullOrBlank()) "hls" else "iframe"
-        return AnikotoStream(
+        return AnikotoEmbedHelper.resolveMegaplayStream(
             embedUrl = embedUrl,
-            m3u8 = m3u8,
+            host = host,
+            html = html,
             referer = referer,
-            subtitles = subs,
             serverName = serverName,
-            type = type
+            localDefaultKeys = null,
+            httpGet = { url, ref, ajax -> httpGet(url, ref, ajax) },
+            selectBestSourceFile = ::selectBestSourceFile,
+            extractSubtitlesFromTracks = ::extractSubtitlesFromTracks
         )
     }
 
@@ -557,11 +616,19 @@ object KAnikoto {
         val data = JSONObject(dataStr)
 
         val sources = data.optJSONArray("sources")
-        val m3u8 = selectBestSourceFile(sources) ?: return null
+        val m3u8 = selectBestSourceFile(sources)
+            ?: data.optString("sources", "").trim().takeIf { it.startsWith("http", ignoreCase = true) }
+            ?: return null
 
         val subs = extractSubtitlesFromTracks(data.optJSONArray("tracks"))
 
-        return AnikotoStream(embedUrl = embedUrl, m3u8 = m3u8, referer = referer, subtitles = subs, serverName = serverName)
+        return AnikotoEmbedHelper.buildPlayableStream(
+            embedUrl = embedUrl,
+            streamUrl = m3u8,
+            referer = referer,
+            subtitles = subs,
+            serverName = serverName
+        )
     }
 
     private fun parseM3u8Subtitles(m3u8Url: String, referer: String): List<AnikotoSubtitle> {

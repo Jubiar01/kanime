@@ -21,4 +21,24 @@ class KAnimeHeavenQualityTest {
         val doc = Jsoup.parse(html)
         assertEquals("https://cdn.example/ep1-1080p.mp4", KAnimeHeaven.selectBestVideoSource(doc))
     }
+
+    @Test
+    fun selects1440pAnd2160pSoftsubWhenAvailable() {
+        val htmlQhd = """
+            <html><body><video>
+              <source src="https://cdn.example/ep1-1080p.mp4" label="1080p" type="video/mp4" />
+              <source src="https://cdn.example/ep1-1440p.mp4" label="1440p" type="video/mp4" />
+              <source src="https://cdn.example/ep1-2160p-hardsub.mp4" label="2160p Hardsub" type="video/mp4" />
+            </video></body></html>
+        """.trimIndent()
+        assertEquals("https://cdn.example/ep1-1440p.mp4", KAnimeHeaven.selectBestVideoSource(Jsoup.parse(htmlQhd)))
+
+        val htmlUhd = """
+            <html><body><video>
+              <source src="https://cdn.example/ep1-1440p.mp4" label="1440p" type="video/mp4" />
+              <source src="https://cdn.example/ep1-2160p.mp4" label="2160p" type="video/mp4" />
+            </video></body></html>
+        """.trimIndent()
+        assertEquals("https://cdn.example/ep1-2160p.mp4", KAnimeHeaven.selectBestVideoSource(Jsoup.parse(htmlUhd)))
+    }
 }

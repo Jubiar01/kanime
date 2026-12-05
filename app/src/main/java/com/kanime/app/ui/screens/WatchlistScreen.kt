@@ -304,6 +304,7 @@ internal fun WatchlistScreenContent(
         AlertDialog(
             onDismissRequest = { showClearHistoryDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = { Text(stringResource(R.string.library_clear_history_title)) },
             text = { Text(stringResource(R.string.library_clear_history_body)) },
             confirmButton = {

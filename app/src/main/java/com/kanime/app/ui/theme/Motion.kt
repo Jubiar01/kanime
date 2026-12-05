@@ -51,6 +51,7 @@ object KanimeMotion {
 }
 
 val LocalReducedMotion = staticCompositionLocalOf { false }
+val LocalLowPowerDevice = staticCompositionLocalOf { false }
 
 @Composable
 fun rememberReduceMotion(): Boolean {
