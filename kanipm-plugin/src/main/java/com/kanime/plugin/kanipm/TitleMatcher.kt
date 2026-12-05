@@ -13,9 +13,10 @@ object TitleMatcher {
 
     private val TITLE_STOP_WORDS = setOf(
         "a", "an", "and", "of", "the", "to", "in", "on", "for", "no", "wa",
-        "season", "part", "stage", "cour", "chapter", "chapters", "episode",
+        "season", "series", "part", "stage", "cour", "chapter", "chapters", "episode",
         "episodes", "movie", "film", "tv", "ova", "ona", "special", "specials",
-        "final", "finale", "arc"
+        "final", "finale", "arc",
+        "ファイナルシリーズ", "ファイナルシーズン", "ファイナル"
     )
 
     private val ORDINAL_VALUES = mapOf(
@@ -52,9 +53,9 @@ object TitleMatcher {
 
     private fun titleText(value: String): String {
         val decomposed = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFKD)
-        return COMBINING_DIACRITICS.replace(decomposed, "")
-            .replace(NON_LETTER_OR_DIGIT, " ")
-            .trim()
+        val withoutLatinAccents = COMBINING_DIACRITICS.replace(decomposed, "")
+        val recomposed = Normalizer.normalize(withoutLatinAccents, Normalizer.Form.NFKC)
+        return NON_LETTER_OR_DIGIT.replace(recomposed, " ").trim()
     }
 
     private fun stripAudioVariant(value: String): String =
@@ -141,9 +142,21 @@ object TitleMatcher {
         }
 
         val finalMarkers = LinkedHashSet<String>()
-        Regex("final(season|chapters?|part|arc)").findAll(text).forEach { m ->
+        Regex("final(season|seasons|series|chapters?|part|arc)").findAll(text).forEach { m ->
             val v = m.groupValues[1]
-            finalMarkers.add(if (v.startsWith("chapter")) "chapters" else v)
+            finalMarkers.add(
+                when {
+                    v.startsWith("chapter") -> "chapters"
+                    v.startsWith("series") || v.startsWith("season") -> "season"
+                    else -> v
+                }
+            )
+        }
+        if (text.contains("ファイナルシリーズ") || text.contains("ファイナルシーズン") || text.contains("完結編")) {
+            finalMarkers.add("season")
+        }
+        if (text.contains("最終章")) {
+            finalMarkers.add("chapters")
         }
         if (finalMarkers.isNotEmpty()) markers["final"] = finalMarkers
 
@@ -345,26 +358,25 @@ object TitleMatcher {
         val cleanQuery = stripAudioVariant(query)
         val cleanCandidate = stripAudioVariant(candidate)
         val cleanSlug = stripAudioVariant(slug.replace('-', ' '))
-        val base = if (cleanSlug.isNotBlank()) {
-            maxOf(diceCoeff(cleanQuery, cleanCandidate), diceCoeff(cleanQuery, cleanSlug))
-        } else {
-            diceCoeff(cleanQuery, cleanCandidate)
-        }
+        val candBase = diceCoeff(cleanQuery, cleanCandidate)
+        val slugBase = if (cleanSlug.isNotBlank()) diceCoeff(cleanQuery, cleanSlug) else 0.0
+        val useCandidateAsRef = candBase >= slugBase || cleanSlug.isBlank()
+        val base = maxOf(candBase, slugBase)
+        val numRef = if (useCandidateAsRef) cleanCandidate else cleanSlug
         val queryFirstNum = Regex("\\d+").find(norm(cleanQuery))?.value.orEmpty()
-        val slugRef = cleanSlug.ifBlank { cleanCandidate }
-        val slugFirstNum = Regex("\\d+").find(norm(slugRef))?.value.orEmpty()
-        if (queryFirstNum.isNotEmpty() && slugFirstNum.isNotEmpty() && queryFirstNum != slugFirstNum) return base * 0.65
-        if (queryFirstNum.isNotEmpty() && slugFirstNum.isEmpty()) return base * 0.65
-        if (queryFirstNum.isEmpty() && slugFirstNum.isNotEmpty()) {
-            val n = slugFirstNum.toIntOrNull()
-            if (n != null && n > 1 && n < 1900) return base * (1.0 - 0.06 * (n - 1))
+        val refFirstNum = Regex("\\d+").find(norm(numRef))?.value.orEmpty()
+        if (queryFirstNum.isNotEmpty() && refFirstNum.isNotEmpty() && queryFirstNum != refFirstNum) return base * 0.65
+        if (queryFirstNum.isNotEmpty() && refFirstNum.isEmpty()) return base * 0.65
+        if (queryFirstNum.isEmpty() && refFirstNum.isNotEmpty()) {
+            val n = refFirstNum.toIntOrNull()
+            if (n != null && n in 2..20) return base * maxOf(0.60, 1.0 - 0.06 * (n - 1))
         }
         val isMovieQuery = Regex("\\b(movie|film|the movie)\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleanQuery)
         val isMovieMatch = Regex("\\b(movie|film)\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleanCandidate) ||
-            slugRef.lowercase(Locale.ROOT).let { it.contains("movie") || it.contains("film") }
+            cleanSlug.ifBlank { cleanCandidate }.lowercase(Locale.ROOT).let { it.contains("movie") || it.contains("film") }
         if (isMovieQuery && !isMovieMatch) return base * 0.4
         val qLen = norm(cleanQuery).length
-        val sLen = norm(slugRef).length
+        val sLen = norm(numRef).length
         return if (sLen > qLen * 1.6 + 4) base * 0.8 else base
     }
 
@@ -451,13 +463,22 @@ object TitleMatcher {
         return queries.values.take(limit)
     }
 
+    internal fun extractYear(value: String): Int? {
+        val parenYear = Regex("""\(\s*((?:19|20)\d{2})\s*\)""").find(value)?.groupValues?.get(1)?.toIntOrNull()
+        if (parenYear != null) return parenYear
+        val trailingYear = Regex("""\b((?:19|20)\d{2})\b\s*$""").find(value.trim())?.groupValues?.get(1)?.toIntOrNull()
+        return trailingYear
+    }
+
     /**
      * Scores and ranks [candidates] against [queryTitle], rejecting conflicting season/part/spinoff markers
      * and preferring items with available episodes.
      */
-    fun pickBestMatch(queryTitle: String, candidates: List<AnipmSearchResult>): AnipmSearchResult? {
-        if (queryTitle.isBlank() || candidates.isEmpty()) return null
+    fun rankMatches(queryTitle: String, candidates: List<AnipmSearchResult>): List<AnipmSearchResult> {
+        if (queryTitle.isBlank() || candidates.isEmpty()) return emptyList()
         val targets = listOf(queryTitle)
+        val queryNorm = norm(queryTitle)
+        val queryYear = extractYear(queryTitle)
 
         data class Scored(val item: AnipmSearchResult, val score: Double, val identity: Double)
 
@@ -474,7 +495,13 @@ object TitleMatcher {
             val allCandidateNames = (candidateTitles + slugTitle).filter { it.isNotBlank() }.distinct()
             if (allCandidateNames.isEmpty()) continue
 
-            if (titleMarkersConflict(targets, candidateTitles.ifEmpty { allCandidateNames }, allowMissing = true)) {
+            val yearQualifiedExactAlias = queryYear != null &&
+                (item.year == null || item.year == queryYear) &&
+                allCandidateNames.any { norm(it) == queryNorm }
+
+            if (!yearQualifiedExactAlias &&
+                titleMarkersConflict(targets, candidateTitles.ifEmpty { allCandidateNames }, allowMissing = true)
+            ) {
                 continue
             }
 
@@ -483,19 +510,33 @@ object TitleMatcher {
                 bestLexical = maxOf(bestLexical, titleScore(queryTitle, cand, slugTitle))
             }
             val identity = titleIdentityScore(targets, allCandidateNames)
-            val exactBonus = if (allCandidateNames.any { norm(it) == norm(queryTitle) }) 0.15 else 0.0
+            val exactBonus = if (allCandidateNames.any { norm(it) == queryNorm }) 0.15 else 0.0
             val populatedBonus = if (item.hasAnyEpisodes) 0.08 else -0.25
+            val settlarBonus = if (item.source.equals("settlar", ignoreCase = true)) 0.05 else 0.0
+            val yearAdjust = when {
+                queryYear == null || item.year == null -> 0.0
+                item.year == queryYear -> 0.25
+                else -> -0.50
+            }
 
             if (identity >= 0.60 && bestLexical >= 0.50) {
-                val combined = bestLexical * 0.65 + identity * 0.35 + exactBonus + populatedBonus
+                val combined = bestLexical * 0.65 + identity * 0.35 + exactBonus + populatedBonus + settlarBonus + yearAdjust
                 scored.add(Scored(item, combined, identity))
             }
         }
 
-        return scored.maxWithOrNull(
-            compareBy<Scored> { it.item.hasAnyEpisodes }
-                .thenBy { it.score }
-                .thenBy { it.identity }
-        )?.item
+        return scored.sortedWith(
+            compareByDescending<Scored> { it.item.hasAnyEpisodes }
+                .thenByDescending { it.score }
+                .thenByDescending { it.identity }
+        ).map { it.item }
+    }
+
+    /**
+     * Scores and ranks [candidates] against [queryTitle], rejecting conflicting season/part/spinoff markers
+     * and preferring items with available episodes.
+     */
+    fun pickBestMatch(queryTitle: String, candidates: List<AnipmSearchResult>): AnipmSearchResult? {
+        return rankMatches(queryTitle, candidates).firstOrNull()
     }
 }

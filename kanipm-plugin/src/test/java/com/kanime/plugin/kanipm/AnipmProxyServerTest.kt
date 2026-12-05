@@ -136,4 +136,99 @@ class AnipmProxyServerTest {
         assertEquals(404, badConn.responseCode)
         badConn.disconnect()
     }
+
+    @Test
+    fun proxyPreserves1440pAnd2160pVariantsAndExtXMap() {
+        val uhdMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080
+            1080p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6500000,RESOLUTION=2560x1440
+            1440p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160
+            2160p/index.m3u8
+        """.trimIndent()
+        val child2160 = """
+            #EXTM3U
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:4.0,
+            seg_0001.m4s
+        """.trimIndent()
+
+        AnipmProxyServer.clearForTests()
+        AnipmProxyServer.fetcher = ProxyFetcher { url, _ ->
+            when (url) {
+                "https://cdn.example/uhd/master.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), uhdMaster.byteInputStream()) {}
+                "https://cdn.example/uhd/2160p/index.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), child2160.byteInputStream()) {}
+                else -> ProxyUpstreamResponse(404, "Not Found", emptyMap(), null) {}
+            }
+        }
+
+        val proxiedMasterUrl = AnipmProxyServer.registerManifest(
+            url = "https://cdn.example/uhd/master.m3u8",
+            referer = "https://embed.settlar.io/"
+        )
+        val body = URL(proxiedMasterUrl).readText()
+        assertTrue(body.contains("RESOLUTION=1920x1080"))
+        assertTrue(body.contains("RESOLUTION=2560x1440"))
+        assertTrue(body.contains("RESOLUTION=3840x2160"))
+
+        val childUrls = body.lines().filter { it.startsWith("http://127.0.0.1:") }
+        assertEquals(3, childUrls.size)
+        val proxied2160Body = URL(childUrls[2]).readText()
+        assertTrue(proxied2160Body.contains("#EXT-X-MAP:URI=\"http://127.0.0.1:"))
+        assertTrue(proxied2160Body.contains("/seg/"))
+    }
+
+    @Test
+    fun loadingThousandsOf1080pAndAudioSegmentsNeverEvicts2160pManifest() {
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a1",NAME="Japanese",LANGUAGE="jpn",DEFAULT=YES,URI="https://cdn.example/movie/audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=46788151,RESOLUTION=3840x2160,AUDIO="a1"
+            https://cdn.example/movie/2160p.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=19085477,RESOLUTION=1920x1080,AUDIO="a1"
+            https://cdn.example/movie/1080p.m3u8
+        """.trimIndent()
+
+        fun buildChildPlaylist(prefix: String, count: Int): String = buildString {
+            appendLine("#EXTM3U")
+            for (i in 0 until count) {
+                appendLine("#EXTINF:4.0,")
+                appendLine("https://cdn.example/movie/${prefix}_seg_$i.ts")
+            }
+            appendLine("#EXT-X-ENDLIST")
+        }
+
+        val audioChild = buildChildPlaylist("aud", 1600)
+        val child1080 = buildChildPlaylist("1080", 1600)
+        val child2160 = buildChildPlaylist("2160", 1600)
+
+        AnipmProxyServer.clearForTests()
+        AnipmProxyServer.fetcher = ProxyFetcher { url, _ ->
+            when {
+                url == "https://cdn.example/movie/master.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), master.byteInputStream()) {}
+                url == "https://cdn.example/movie/audio.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), audioChild.byteInputStream()) {}
+                url == "https://cdn.example/movie/1080p.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), child1080.byteInputStream()) {}
+                url == "https://cdn.example/movie/2160p.m3u8" -> ProxyUpstreamResponse(200, "OK", emptyMap(), child2160.byteInputStream()) {}
+                url.contains("2160_seg_") -> ProxyUpstreamResponse(200, "OK", mapOf("content-type" to "video/mp2t"), "UHD_SEG".byteInputStream()) {}
+                else -> ProxyUpstreamResponse(404, "Not Found", emptyMap(), null) {}
+            }
+        }
+
+        val proxiedMaster = AnipmProxyServer.registerManifest("https://cdn.example/movie/master.m3u8", "https://embed.settlar.io/")
+        val masterBody = URL(proxiedMaster).readText()
+        val audioProxyUrl = Regex("""URI="(http://127\.0\.0\.1:[^"]+)"""").find(masterBody)!!.groupValues[1]
+        val variantProxyUrls = masterBody.lines().filter { it.startsWith("http://127.0.0.1:") }
+        assertEquals(2, variantProxyUrls.size)
+
+        // Simulate startup: player loads 1,600 audio segments + 1,600 1080p segments (> 3,200 total entries)
+        URL(audioProxyUrl).readText()
+        URL(variantProxyUrls[1]).readText()
+
+        // Switching to 2160p later MUST still fetch both the 2160p manifest and its segments with 200 OK
+        val uhdBody = URL(variantProxyUrls[0]).readText()
+        val uhdSegUrl = uhdBody.lines().first { it.startsWith("http://127.0.0.1:") && it.contains("/seg/") }
+        assertEquals("UHD_SEG", URL(uhdSegUrl).readText())
+    }
 }

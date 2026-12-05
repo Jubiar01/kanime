@@ -14,6 +14,8 @@ import com.kanime.app.ui.player.SoundBoostLevel
 import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
+import com.kanime.app.ui.theme.DevicePerformanceTier
+import com.kanime.app.ui.theme.PerformanceTier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +47,7 @@ object CatalogConfig {
     private const val KEY_AUTO_SKIP_SEGMENTS = "auto_skip_intro_outro"
     private const val KEY_REMEMBER_ANIME_PREFS = "remember_anime_prefs"
     private const val KEY_SHADERS_DEFAULT_OFF_MIGRATED = "anime_shaders_default_off_v1"
+    private const val KEY_GPU_TIER_GATED_V2 = "kanime_gpu_tier_gated_v2"
     private const val KEY_CAPTION_FONT = "caption_font"
     private const val KEY_CAPTION_SIZE = "caption_size"
     private const val KEY_CAPTION_COLOR = "caption_color"
@@ -159,12 +162,20 @@ object CatalogConfig {
     val recentSearchesFlow: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
     val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .cache(Cache(File(requireNotNull(appCacheDir), "http_cache"), 50L * 1024L * 1024L))            .connectTimeout(12, TimeUnit.SECONDS)
+        OkHttpClient.Builder().apply {
+            appCacheDir?.let { dir ->
+                cache(Cache(File(dir, "http_cache"), 50L * 1024L * 1024L))
+            }
+        }
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
+    }
+
+    internal fun resetForTests() {
+        prefs = null
     }
 
     fun init(context: Context) {
@@ -178,11 +189,18 @@ object CatalogConfig {
         } else if (BuildConfig.TMDB_API_KEY.isNotBlank()) {
             _tmdbApiKey.value = BuildConfig.TMDB_API_KEY.trim()
         }
-        if (!sp.getBoolean(KEY_SHADERS_DEFAULT_OFF_MIGRATED, false)) {
+        if (!sp.getBoolean(KEY_GPU_TIER_GATED_V2, false)) {
+            val enableDefaultEnhancement = DevicePerformanceTier.tier(context) != PerformanceTier.LOW
             sp.edit()
-                .putBoolean(KEY_ANIME4K_UPSCALE, false)
-                .putBoolean(KEY_LINE_SHARPENING, false)
+                .putBoolean(KEY_ANIME4K_UPSCALE, enableDefaultEnhancement)
+                .putBoolean(KEY_LINE_SHARPENING, enableDefaultEnhancement)
+                .putBoolean(KEY_ANIME_DEBAND, enableDefaultEnhancement)
+                .putString(
+                    KEY_ANIME4K_QUALITY,
+                    if (enableDefaultEnhancement) AnimeUpscaleQuality.KANIME_CNN.id else AnimeUpscaleQuality.FAST.id
+                )
                 .putBoolean(KEY_SHADERS_DEFAULT_OFF_MIGRATED, true)
+                .putBoolean(KEY_GPU_TIER_GATED_V2, true)
                 .apply()
         }
         _autoPlayNext.value = sp.getBoolean(KEY_AUTO_PLAY_NEXT, true)

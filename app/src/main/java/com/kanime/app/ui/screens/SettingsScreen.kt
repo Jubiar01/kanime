@@ -745,6 +745,7 @@ internal fun SettingsScreenContent(
         AlertDialog(
             onDismissRequest = { showTmdbDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = { Text(stringResource(R.string.settings_tmdb_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {

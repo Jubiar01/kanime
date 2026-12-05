@@ -104,6 +104,13 @@ object WatchHistoryStore {
         return result
     }
 
+    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "KAnime-WatchHistoryIO").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+
     private fun publishProgress() {
         val snapshot = synchronized(episodePositions) {
             episodePositions.mapValues { (_, v) -> EpisodeProgress(v.first, v.second) }
@@ -115,33 +122,51 @@ object WatchHistoryStore {
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs = sp
 
         val savedWatchlist = decodeWatchlist(sp.getString(KEY_WATCHLIST, null))
-        _watchlist.value = savedWatchlist
-        _watchlistIds.value = savedWatchlist.map { it.id }.toSet()
-
         val savedHistory = decodeHistory(sp.getString(KEY_HISTORY, null))
-        _history.value = savedHistory
+        val savedPositions = decodeEpisodePositions(sp.getString(KEY_EPISODE_POSITIONS, null))
+        val storedWatched = sp.getStringSet(KEY_WATCHED_EPISODES, null)
+
+        // Merge with any in-memory updates made while IO init was in flight.
+        val currentWatchlist = _watchlist.value
+        val mergedWatchlist = if (currentWatchlist.isEmpty()) {
+            savedWatchlist
+        } else {
+            (currentWatchlist + savedWatchlist).distinctBy { it.id }
+        }
+        _watchlist.value = mergedWatchlist
+        _watchlistIds.value = mergedWatchlist.map { it.id }.toSet()
+
+        val currentHistory = _history.value
+        val mergedHistory = if (currentHistory.isEmpty()) {
+            savedHistory
+        } else {
+            (currentHistory + savedHistory).distinctBy { it.anime.id }.take(MAX_HISTORY_ITEMS)
+        }
+        _history.value = mergedHistory
 
         synchronized(episodePositions) {
-            episodePositions.clear()
-            episodePositions.putAll(decodeEpisodePositions(sp.getString(KEY_EPISODE_POSITIONS, null)))
+            savedPositions.forEach { (k, v) -> episodePositions.putIfAbsent(k, v) }
             // Seed from history if not already present
-            savedHistory.forEach { entry ->
+            mergedHistory.forEach { entry ->
                 val key = positionKey(entry.anime.id, entry.episodeNumber)
-                if (key !in episodePositions) {
-                    episodePositions[key] = entry.positionMs to entry.durationMs
-                }
+                episodePositions.putIfAbsent(key, entry.positionMs to entry.durationMs)
             }
         }
         publishProgress()
-        val stored = sp.getStringSet(KEY_WATCHED_EPISODES, null)
-        val watched = stored ?: _episodeProgress.value.filterValues { it.isWatched }.keys.toSet()
+        val watched = (storedWatched ?: _episodeProgress.value.filterValues { it.isWatched }.keys.toSet()) +
+            _watchedEpisodeKeys.value
         _watchedEpisodeKeys.value = watched
-        if (stored == null) sp.edit().putStringSet(KEY_WATCHED_EPISODES, watched).apply()
+        prefs = sp
+        if (storedWatched == null) {
+            persistExecutor.execute {
+                sp.edit().putStringSet(KEY_WATCHED_EPISODES, watched).apply()
+            }
+        }
     }
 
+    @Synchronized
     fun toggleWatchlist(anime: Anime): Set<String> {
         val current = _watchlist.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == anime.id }
@@ -150,19 +175,31 @@ object WatchHistoryStore {
         } else {
             current.add(0, anime)
         }
-        _watchlist.value = current
-        val ids = current.map { it.id }.toSet()
+        val snapshot = current.toList()
+        _watchlist.value = snapshot
+        val ids = snapshot.map { it.id }.toSet()
         _watchlistIds.value = ids
-        prefs?.edit()?.putString(KEY_WATCHLIST, encodeWatchlist(current))?.apply()
+        val targetPrefs = prefs
+        if (targetPrefs != null) {
+            persistExecutor.execute {
+                targetPrefs.edit().putString(KEY_WATCHLIST, encodeWatchlist(snapshot)).apply()
+            }
+        }
         return ids
     }
 
+    @Synchronized
     fun removeFromWatchlist(animeId: String): Set<String> {
         val updated = _watchlist.value.filterNot { it.id == animeId }
         _watchlist.value = updated
         val ids = updated.map { it.id }.toSet()
         _watchlistIds.value = ids
-        prefs?.edit()?.putString(KEY_WATCHLIST, encodeWatchlist(updated))?.apply()
+        val targetPrefs = prefs
+        if (targetPrefs != null) {
+            persistExecutor.execute {
+                targetPrefs.edit().putString(KEY_WATCHLIST, encodeWatchlist(updated)).apply()
+            }
+        }
         return ids
     }
 
@@ -179,7 +216,7 @@ object WatchHistoryStore {
         val safeDur = durationMs.coerceAtLeast(0L)
         val key = positionKey(anime.id, episode.episodeNumber)
 
-        val positionsJson = synchronized(episodePositions) {
+        val positionsSnapshot: LinkedHashMap<String, Pair<Long, Long>> = synchronized(episodePositions) {
             val existing = episodePositions.remove(key)
             // Starting playback "touches" the entry with an unknown duration. Keep what we already know so
             // opening an episode never wipes its watched mark / progress bar.
@@ -192,11 +229,10 @@ object WatchHistoryStore {
                 val oldestKey = episodePositions.keys.firstOrNull() ?: break
                 episodePositions.remove(oldestKey)
             }
-            encodeEpisodePositions(episodePositions)
+            LinkedHashMap(episodePositions)
         }
 
-        val editor = prefs?.edit()
-        if (updateRecentHistory) {
+        val updatedHistory: List<WatchHistoryEntry>? = if (updateRecentHistory) {
             val entry = WatchHistoryEntry(
                 anime = anime,
                 episodeNumber = episode.episodeNumber,
@@ -206,22 +242,33 @@ object WatchHistoryStore {
                 durationMs = safeDur,
                 watchedAtMs = nowMs,
             )
-            val updatedHistory = buildList {
+            buildList {
                 add(entry)
                 _history.value.forEach { existing ->
                     if (existing.anime.id != anime.id && size < MAX_HISTORY_ITEMS) add(existing)
                 }
-            }
-            _history.value = updatedHistory
-            editor?.putString(KEY_HISTORY, encodeHistory(updatedHistory))
+            }.also { _history.value = it }
+        } else {
+            null
         }
-        if (key !in _watchedEpisodeKeys.value && EpisodeProgress(safePos, safeDur).isWatched) {
-            val watched = _watchedEpisodeKeys.value + key
-            _watchedEpisodeKeys.value = watched
-            editor?.putStringSet(KEY_WATCHED_EPISODES, watched)
+        val newWatchedSet: Set<String>? = if (key !in _watchedEpisodeKeys.value && EpisodeProgress(safePos, safeDur).isWatched) {
+            (_watchedEpisodeKeys.value + key).also { _watchedEpisodeKeys.value = it }
+        } else {
+            null
         }
-        editor?.putString(KEY_EPISODE_POSITIONS, positionsJson)?.apply()
         publishProgress()
+
+        val targetPrefs = prefs ?: return
+        persistExecutor.execute {
+            val editor = targetPrefs.edit()
+            if (updatedHistory != null) {
+                editor.putString(KEY_HISTORY, encodeHistory(updatedHistory))
+            }
+            if (newWatchedSet != null) {
+                editor.putStringSet(KEY_WATCHED_EPISODES, newWatchedSet)
+            }
+            editor.putString(KEY_EPISODE_POSITIONS, encodeEpisodePositions(positionsSnapshot)).apply()
+        }
     }
 
     /**
@@ -248,19 +295,22 @@ object WatchHistoryStore {
     fun removeHistoryItem(animeId: String) {
         val updated = _history.value.filterNot { it.anime.id == animeId }
         _history.value = updated
-        val positionsJson = synchronized(episodePositions) {
+        val positionsSnapshot = synchronized(episodePositions) {
             val prefix = "$animeId:"
             episodePositions.keys.filter { it.startsWith(prefix) }.forEach { episodePositions.remove(it) }
-            encodeEpisodePositions(episodePositions)
+            LinkedHashMap(episodePositions)
         }
         val watched = _watchedEpisodeKeys.value.filterNot { it.substringBeforeLast(':') == animeId }.toSet()
         _watchedEpisodeKeys.value = watched
-        prefs?.edit()
-            ?.putStringSet(KEY_WATCHED_EPISODES, watched)
-            ?.putString(KEY_HISTORY, encodeHistory(updated))
-            ?.putString(KEY_EPISODE_POSITIONS, positionsJson)
-            ?.apply()
         publishProgress()
+        val targetPrefs = prefs ?: return
+        persistExecutor.execute {
+            targetPrefs.edit()
+                .putStringSet(KEY_WATCHED_EPISODES, watched)
+                .putString(KEY_HISTORY, encodeHistory(updated))
+                .putString(KEY_EPISODE_POSITIONS, encodeEpisodePositions(positionsSnapshot))
+                .apply()
+        }
     }
 
     @Synchronized
@@ -270,12 +320,15 @@ object WatchHistoryStore {
         synchronized(episodePositions) {
             episodePositions.clear()
         }
-        prefs?.edit()
-            ?.remove(KEY_WATCHED_EPISODES)
-            ?.remove(KEY_HISTORY)
-            ?.remove(KEY_EPISODE_POSITIONS)
-            ?.apply()
         publishProgress()
+        val targetPrefs = prefs ?: return
+        persistExecutor.execute {
+            targetPrefs.edit()
+                .remove(KEY_WATCHED_EPISODES)
+                .remove(KEY_HISTORY)
+                .remove(KEY_EPISODE_POSITIONS)
+                .apply()
+        }
     }
 
     internal fun positionKey(animeId: String, episodeNumber: Int): String = "$animeId:$episodeNumber"

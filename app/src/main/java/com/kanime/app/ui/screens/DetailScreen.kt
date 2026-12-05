@@ -12,18 +12,23 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,11 +36,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -58,6 +65,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.ExtensionOff
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -94,6 +102,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -128,6 +137,7 @@ import com.kanime.app.ui.components.EpisodeCard
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.KanimeBottomSheet
+import com.kanime.app.ui.components.KanimeBottomSheetHeader
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
@@ -135,11 +145,14 @@ import com.kanime.app.ui.components.KanimeMediaIconButton
 import com.kanime.app.ui.components.MoviesSection
 import com.kanime.app.ui.components.SeasonsSection
 import com.kanime.app.ui.components.ShimmerBox
+import com.kanime.app.ui.components.rememberSharedShimmerPhase
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
+import com.kanime.app.ui.player.InlinePlayerSlots
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowHeightSizeClass
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
@@ -178,7 +191,8 @@ fun DetailScreen(
     anime: Anime,
     viewModel: AnimeViewModel,
     uiState: AnimeUiState,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    inlinePlayerSlots: InlinePlayerSlots? = null
 ) {
     val context = LocalContext.current
     var selectedTab by remember(anime.id) { mutableIntStateOf(0) }
@@ -391,6 +405,12 @@ fun DetailScreen(
         anime.copy(episodeList = displayEpisodes)
     }
 
+    LaunchedEffect(anime.id, displayEpisodes, uiState.playingEpisode?.first?.id) {
+        if (displayEpisodes.isNotEmpty() && uiState.playingEpisode?.first?.id == anime.id) {
+            viewModel.updatePlayingAnimeEpisodes(animeForPlayback)
+        }
+    }
+
     val allEpisodeProgress by WatchHistoryStore.episodeProgressFlow.collectAsStateWithLifecycle()
     val episodeProgress = remember(allEpisodeProgress, anime.id) {
         WatchHistoryStore.progressByEpisode(allEpisodeProgress, anime.id)
@@ -462,6 +482,7 @@ fun DetailScreen(
         },
         episodeProgress = episodeProgress,
         resumeTarget = resumeTarget,
+        inlinePlayerSlots = inlinePlayerSlots,
         onCountdownElapsed = {
             viewModel.refreshNextAiringForSelected()
             coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
@@ -501,9 +522,11 @@ internal fun DetailScreenContent(
     onShare: () -> Unit = {},
     episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
     resumeTarget: ResumeTarget? = null,
-    onCountdownElapsed: () -> Unit = {}
+    onCountdownElapsed: () -> Unit = {},
+    inlinePlayerSlots: InlinePlayerSlots? = null
 ) {
     val windowSize = LocalWindowSizeClass.current
+    val lowPowerDevice = LocalLowPowerDevice.current
     var isSynopsisExpanded by remember(anime.id) { mutableStateOf(false) }
     val compactListState = rememberLazyListState()
     LaunchedEffect(anime.id) { compactListState.scrollToItem(0) }
@@ -514,10 +537,42 @@ internal fun DetailScreenContent(
         }
     }
     val topBarBgColor = MaterialTheme.colorScheme.background
+    val playingEpisodeNumber = inlinePlayerSlots?.playingEpisodeNumber
+    val episodePageSize = if (lowPowerDevice) 40 else 60
+    val activeEpisodeIndex = remember(displayEpisodes, playingEpisodeNumber, resumeTarget) {
+        val targetEp = playingEpisodeNumber ?: resumeTarget?.episode?.episodeNumber
+        if (targetEp != null) displayEpisodes.indexOfFirst { it.episodeNumber == targetEp } else -1
+    }
+    var episodeWindowLimit by remember(anime.id, displayEpisodes.size, episodePageSize) {
+        val initial = if (displayEpisodes.size <= episodePageSize) {
+            displayEpisodes.size
+        } else {
+            val activeFloor = if (activeEpisodeIndex >= 0) activeEpisodeIndex + 20 else episodePageSize
+            maxOf(episodePageSize, activeFloor).coerceAtMost(displayEpisodes.size)
+        }
+        mutableIntStateOf(initial)
+    }
+    val loadMoreEpisodes: () -> Unit = remember(displayEpisodes.size, episodePageSize) {
+        {
+            episodeWindowLimit = (episodeWindowLimit + episodePageSize).coerceAtMost(displayEpisodes.size)
+        }
+    }
+    LaunchedEffect(compactListState, displayEpisodes.size, selectedTab, windowSize.useTwoPaneDetail) {
+        if (windowSize.useTwoPaneDetail || selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
+        snapshotFlow {
+            val info = compactListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 6 && episodeWindowLimit < displayEpisodes.size) {
+                loadMoreEpisodes()
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (windowSize.useTwoPaneDetail) {
-            // Two-pane Detail layout for foldables & tablets: Left (poster + info) | Right (tabs + episodes)
+            // Two-pane Detail layout for foldables & tablets: Left (player/poster + info) | Right (tabs + episodes)
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -528,34 +583,54 @@ internal fun DetailScreenContent(
             ) {
                 Column(
                     modifier = Modifier
-                        .weight(0.42f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .navigationBarsPadding()
-                        .padding(bottom = KanimeSpacing.xl),
+                        .weight(if (inlinePlayerSlots != null) 0.44f else 0.42f)
+                        .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
                 ) {
-                    DetailBackdropCard(anime = anime, height = 220.dp)
-                    DetailHeroMetaAndActions(
-                        anime = anime,
-                        displayEpisodes = displayEpisodes,
-                        isInWatchlist = isInWatchlist,
-                        isLoadingDetails = isLoadingDetails,
-                        isSynopsisExpanded = isSynopsisExpanded,
-                        onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
-                        sourceAvailability = sourceAvailability,
-                        activeSourceShortName = activeSourceShortName,
-                        onToggleWatchlist = onToggleWatchlist,
-                        onOpenSourceSheet = { onShowSourceSheet(true) },
-                        resumeTarget = resumeTarget,
-                        onPlayFirst = { (resumeTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
-                        onSwitchPlugin = onSwitchPlugin
-                    )
+                    if (inlinePlayerSlots != null) {
+                        inlinePlayerSlots.viewport(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(MaterialTheme.shapes.extraLarge)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
+                            .padding(bottom = KanimeSpacing.xl),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                    ) {
+                        if (inlinePlayerSlots != null) {
+                            inlinePlayerSlots.controlsBar()
+                        } else {
+                            DetailBackdropCard(anime = anime, height = 220.dp)
+                        }
+                        DetailHeroMetaAndActions(
+                            anime = anime,
+                            displayEpisodes = displayEpisodes,
+                            isInWatchlist = isInWatchlist,
+                            isLoadingDetails = isLoadingDetails,
+                            isSynopsisExpanded = isSynopsisExpanded,
+                            onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
+                            sourceAvailability = sourceAvailability,
+                            activeSourceShortName = activeSourceShortName,
+                            onToggleWatchlist = onToggleWatchlist,
+                            onOpenSourceSheet = { onShowSourceSheet(true) },
+                            resumeTarget = resumeTarget,
+                            onPlayFirst = { (resumeTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
+                            onSwitchPlugin = onSwitchPlugin
+                        )
+                    }
                 }
 
                 Column(
                     modifier = Modifier
-                        .weight(0.58f)
+                        .weight(if (inlinePlayerSlots != null) 0.56f else 0.58f)
                         .fillMaxHeight()
                 ) {
                     DetailTabBar(
@@ -585,13 +660,281 @@ internal fun DetailScreenContent(
                             onOpenExternalUrl = onOpenExternalUrl,
                             episodeProgress = episodeProgress,
                             onCountdownElapsed = onCountdownElapsed,
-                            horizontalPadding = 0.dp
+                            horizontalPadding = 0.dp,
+                            playingEpisodeNumber = playingEpisodeNumber
                         )
                     }
                 }
             }
+        } else if (inlinePlayerSlots != null && windowSize.isLandscape) {
+            // Compact landscape phone inline layout: keep side-by-side 16:9 player + tabs without forcing fullscreen
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
+            ) {
+                val maxVideoHeight = (maxHeight * 0.62f).coerceAtLeast(150.dp)
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.48f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                    ) {
+                        inlinePlayerSlots.viewport(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = maxVideoHeight)
+                                .aspectRatio(16f / 9f)
+                                .clip(MaterialTheme.shapes.large)
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(R.string.action_back),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = anime.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = stringResource(R.string.action_refresh),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = stringResource(R.string.cd_watchlist),
+                                        tint = if (isInWatchlist) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = stringResource(R.string.action_share),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            inlinePlayerSlots.controlsBar()
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.52f)
+                            .fillMaxHeight()
+                    ) {
+                        DetailTabBar(
+                            selectedTab = selectedTab,
+                            episodeCount = displayEpisodes.size,
+                            onSelectTab = onSelectTab
+                        )
+                        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
+                        val twoPaneListState = rememberLazyListState()
+                        LaunchedEffect(twoPaneListState, displayEpisodes.size, selectedTab) {
+                            if (selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
+                            snapshotFlow {
+                                val info = twoPaneListState.layoutInfo
+                                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                lastVisible to info.totalItemsCount
+                            }.collect { (lastVisible, total) ->
+                                if (total > 0 && lastVisible >= total - 6 && episodeWindowLimit < displayEpisodes.size) {
+                                    loadMoreEpisodes()
+                                }
+                            }
+                        }
+                        LazyColumn(
+                            state = twoPaneListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                        ) {
+                            detailTabItems(
+                                selectedTab = selectedTab,
+                                anime = anime,
+                                displayEpisodes = displayEpisodes,
+                                sourceAvailability = sourceAvailability,
+                                activeSourceShortName = activeSourceShortName,
+                                isLoadingExtras = isLoadingExtras,
+                                extras = extras,
+                                onPlayEpisode = onPlayEpisode,
+                                onSwitchPlugin = onSwitchPlugin,
+                                onOpenSourceSheet = { onShowSourceSheet(true) },
+                                onOpenCharacter = onOpenCharacter,
+                                onOpenAnimeByMalId = onOpenAnimeByMalId,
+                                onOpenExternalUrl = onOpenExternalUrl,
+                                episodeProgress = episodeProgress,
+                                onCountdownElapsed = onCountdownElapsed,
+                                horizontalPadding = 0.dp,
+                                playingEpisodeNumber = playingEpisodeNumber,
+                                episodeWindowLimit = episodeWindowLimit,
+                                onLoadMoreEpisodes = loadMoreEpisodes
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (inlinePlayerSlots != null) {
+            // Compact portrait phone inline layout: pinned 16:9 docked player above scrollable details & tabs
+            val compactHorizontalPad = windowSize.horizontalPadding
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .statusBarsPadding()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                ) {
+                    inlinePlayerSlots.viewport(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                    )
+                }
+
+                LazyColumn(
+                    state = compactListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 48.dp)
+                ) {
+                    item(key = "inline_hero", contentType = "inline_hero") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = compactHorizontalPad, vertical = KanimeSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                        ) {
+                            inlinePlayerSlots.controlsBar()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(R.string.action_back),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = anime.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = stringResource(R.string.action_refresh),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = stringResource(R.string.cd_watchlist),
+                                        tint = if (isInWatchlist) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = stringResource(R.string.action_share),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            DetailMetaChips(anime, displayEpisodes, sourceAvailability, activeSourceShortName, { onShowSourceSheet(true) })
+                            DetailLoadingBar(isLoadingDetails)
+                            DetailSynopsis(anime, isSynopsisExpanded, { isSynopsisExpanded = !isSynopsisExpanded }, collapsedLines = 2)
+                            DetailGenreRow(anime)
+
+                            DetailTabBar(
+                                selectedTab = selectedTab,
+                                episodeCount = displayEpisodes.size,
+                                onSelectTab = onSelectTab
+                            )
+                        }
+                    }
+
+                    detailTabItems(
+                        selectedTab = selectedTab,
+                        anime = anime,
+                        displayEpisodes = displayEpisodes,
+                        sourceAvailability = sourceAvailability,
+                        activeSourceShortName = activeSourceShortName,
+                        isLoadingExtras = isLoadingExtras,
+                        extras = extras,
+                        onPlayEpisode = onPlayEpisode,
+                        onSwitchPlugin = onSwitchPlugin,
+                        onOpenSourceSheet = { onShowSourceSheet(true) },
+                        onOpenCharacter = onOpenCharacter,
+                        onOpenAnimeByMalId = onOpenAnimeByMalId,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        episodeProgress = episodeProgress,
+                        onCountdownElapsed = onCountdownElapsed,
+                        horizontalPadding = compactHorizontalPad,
+                        playingEpisodeNumber = playingEpisodeNumber,
+                        episodeWindowLimit = episodeWindowLimit,
+                        onLoadMoreEpisodes = loadMoreEpisodes
+                    )
+                }
+            }
         } else {
-            // Single-column Compact phone or short-landscape layout
+            // Single-column Compact phone or short-landscape layout (no active inline player)
             val compactHorizontalPad = windowSize.horizontalPadding
             val compactBackdropHeight = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 220.dp else 320.dp
             val compactHeroTop = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 116.dp else 196.dp
@@ -657,50 +1000,55 @@ internal fun DetailScreenContent(
                     onOpenExternalUrl = onOpenExternalUrl,
                     episodeProgress = episodeProgress,
                     onCountdownElapsed = onCountdownElapsed,
-                    horizontalPadding = compactHorizontalPad
+                    horizontalPadding = compactHorizontalPad,
+                    playingEpisodeNumber = playingEpisodeNumber,
+                    episodeWindowLimit = episodeWindowLimit,
+                    onLoadMoreEpisodes = loadMoreEpisodes
                 )
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    val a = topBarScrimAlpha.value
-                    if (a > 0.01f) {
-                        drawRect(color = topBarBgColor.copy(alpha = a))
+        if (inlinePlayerSlots == null || windowSize.useTwoPaneDetail) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val a = topBarScrimAlpha.value
+                        if (a > 0.01f) {
+                            drawRect(color = topBarBgColor.copy(alpha = a))
+                        }
                     }
-                }
-                .statusBarsPadding()
-                .displayCutoutPadding()
-                .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            KanimeMediaIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBackClick
-            )
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
+                    .align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                KanimeMediaIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = onBackClick
+                )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                KanimeMediaIconButton(
-                    icon = Icons.Default.Refresh,
-                    contentDescription = stringResource(R.string.action_refresh),
-                    onClick = onRefresh
-                )
-                KanimeMediaIconButton(
-                    icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = stringResource(R.string.cd_watchlist),
-                    selected = isInWatchlist,
-                    onClick = onToggleWatchlist
-                )
-                KanimeMediaIconButton(
-                    icon = Icons.Default.Share,
-                    contentDescription = stringResource(R.string.action_share),
-                    onClick = onShare
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                    KanimeMediaIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.action_refresh),
+                        onClick = onRefresh
+                    )
+                    KanimeMediaIconButton(
+                        icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = stringResource(R.string.cd_watchlist),
+                        selected = isInWatchlist,
+                        onClick = onToggleWatchlist
+                    )
+                    KanimeMediaIconButton(
+                        icon = Icons.Default.Share,
+                        contentDescription = stringResource(R.string.action_share),
+                        onClick = onShare
+                    )
+                }
             }
         }
 
@@ -724,7 +1072,8 @@ internal fun DetailScreenContent(
             SourcePickerSheetBody(
                 availablePlugins = availablePlugins,
                 activeSourceId = activeSourceId,
-                onSelectPlugin = onSwitchPlugin
+                onSelectPlugin = onSwitchPlugin,
+                onDismiss = { onShowSourceSheet(false) }
             )
         }
     }
@@ -1345,7 +1694,10 @@ private fun LazyListScope.detailTabItems(
     onOpenExternalUrl: (String) -> Unit,
     episodeProgress: Map<Int, EpisodeProgress>,
     onCountdownElapsed: () -> Unit,
-    horizontalPadding: androidx.compose.ui.unit.Dp
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    playingEpisodeNumber: Int? = null,
+    episodeWindowLimit: Int = displayEpisodes.size,
+    onLoadMoreEpisodes: () -> Unit = {}
 ) {
     // Tab 0: Episodes
     if (selectedTab == 0) {
@@ -1393,27 +1745,53 @@ private fun LazyListScope.detailTabItems(
         }
         when (sourceAvailability) {
             is SourceAvailabilityState.Checking -> {
-                items(4) {
+                items(4, key = { "ep_skel_$it" }, contentType = { "ep_skeleton" }) {
+                    val sharedPhase = rememberSharedShimmerPhase()
                     Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp)) {
                         ShimmerBox(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(86.dp),
-                            shape = MaterialTheme.shapes.medium
+                            shape = MaterialTheme.shapes.medium,
+                            phaseState = sharedPhase
                         )
                     }
                 }
             }
 
             is SourceAvailabilityState.Available -> {
-                items(displayEpisodes, key = { "${it.id}_${it.episodeNumber}" }, contentType = { "episode_card" }) { episode ->
+                val windowedEpisodes = if (displayEpisodes.size <= episodeWindowLimit) {
+                    displayEpisodes
+                } else {
+                    displayEpisodes.subList(0, episodeWindowLimit.coerceAtLeast(1))
+                }
+                items(windowedEpisodes, key = { "${it.id}_${it.episodeNumber}" }, contentType = { "episode_card" }) { episode ->
                     Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 5.dp)) {
                         EpisodeCard(
                             episode = episode,
                             animeId = anime.id,
                             onClick = { onPlayEpisode(episode) },
-                            progress = episodeProgress[episode.episodeNumber]
+                            progress = episodeProgress[episode.episodeNumber],
+                            isPlaying = playingEpisodeNumber == episode.episodeNumber
                         )
+                    }
+                }
+                if (windowedEpisodes.size < displayEpisodes.size) {
+                    val remaining = displayEpisodes.size - windowedEpisodes.size
+                    item(key = "load_more_episodes", contentType = "load_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            KanimeButton(
+                                text = "Show more episodes ($remaining left)",
+                                style = KanimeButtonStyle.Outlined,
+                                onClick = onLoadMoreEpisodes,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
@@ -1502,18 +1880,20 @@ private fun LazyListScope.detailTabItems(
             }
         }
         if (isLoadingExtras && !extras.charactersLoaded) {
-            items(4) {
+            items(4, key = { "char_skel_$it" }, contentType = { "char_skeleton" }) {
+                val sharedPhase = rememberSharedShimmerPhase()
                 Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp)) {
                     ShimmerBox(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(68.dp),
-                        shape = MaterialTheme.shapes.medium
+                        shape = MaterialTheme.shapes.medium,
+                        phaseState = sharedPhase
                     )
                 }
             }
         } else if (extras.characters.isEmpty()) {
-            item {
+            item(key = "cast_empty", contentType = "empty_state") {
                 EmptyStateView(
                     icon = Icons.Default.VisibilityOff,
                     title = stringResource(R.string.detail_cast_empty)
@@ -1779,11 +2159,13 @@ private fun DetailInfoSection(
 private fun SourcePickerSheetBody(
     availablePlugins: List<AnimeSourcePlugin>,
     activeSourceId: String,
-    onSelectPlugin: (AnimeSourcePlugin) -> Unit
+    onSelectPlugin: (AnimeSourcePlugin) -> Unit,
+    onDismiss: (() -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var filterInstalled by remember { mutableStateOf(false) }
 
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.coerceAtLeast(320) * 0.78f).dp
     val displayed = remember(availablePlugins, query, filterInstalled) {
         availablePlugins.filter { p ->
             val matchesQuery = query.isBlank() ||
@@ -1797,13 +2179,14 @@ private fun SourcePickerSheetBody(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 560.dp)
+            .heightIn(max = maxSheetHeight)
             .padding(horizontal = KanimeSpacing.lg)
     ) {
-        Text(
-            text = stringResource(R.string.detail_source_sheet_title),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface
+        KanimeBottomSheetHeader(
+            title = stringResource(R.string.detail_source_sheet_title),
+            subtitle = "${displayed.size} ${if (displayed.size == 1) "source" else "sources"}",
+            icon = Icons.Default.Extension,
+            onCloseClick = onDismiss
         )
 
         Spacer(modifier = Modifier.height(KanimeSpacing.md))
@@ -1826,9 +2209,10 @@ private fun SourcePickerSheetBody(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp),
+                .heightIn(min = 46.dp),
             shape = PillShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
         ) {
             Row(
                 modifier = Modifier
@@ -1862,6 +2246,19 @@ private fun SourcePickerSheetBody(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -1878,12 +2275,20 @@ private fun SourcePickerSheetBody(
                 val isActive = activeSourceId == plugin.id
                 Surface(
                     onClick = { onSelectPlugin(plugin) },
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(16.dp),
                     color = if (isActive) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.surfaceContainer
                     },
+                    border = BorderStroke(
+                        width = if (isActive) 1.dp else 0.8.dp,
+                        color = if (isActive) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
+                        }
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2037,34 +2442,21 @@ private fun CharacterDetailsSheetBody(
 ) {
     var showSpoilers by remember(character?.characterId) { mutableStateOf(false) }
 
+    val maxCharacterHeight = (LocalConfiguration.current.screenHeightDp.coerceAtLeast(320) * 0.82f).dp
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 620.dp)
+            .heightIn(max = maxCharacterHeight)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = KanimeSpacing.lg),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = character?.name ?: stringResource(R.string.detail_character_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        KanimeBottomSheetHeader(
+            title = character?.name ?: stringResource(R.string.detail_character_title),
+            subtitle = character?.nameKanji?.takeIf { it.isNotBlank() },
+            icon = Icons.Default.Person,
+            onCloseClick = onDismiss,
+            modifier = Modifier.padding(horizontal = KanimeSpacing.lg)
+        )
+        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
 
         if (isLoading || character == null) {
             Box(

@@ -62,6 +62,7 @@ import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
@@ -86,7 +87,7 @@ fun HeroBannerCarousel(
     if (animes.isEmpty()) return
 
     val windowSize = LocalWindowSizeClass.current
-    val reducedMotion = LocalReducedMotion.current
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val items = remember(animes) { animes.take(10) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
     val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
@@ -214,7 +215,7 @@ fun HeroBanner(
 ) {
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) { configuration.locales[0] ?: Locale.getDefault() }
-    val reducedMotion = LocalReducedMotion.current
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val colorScheme = MaterialTheme.colorScheme
     val windowSize = LocalWindowSizeClass.current
     val cardShape = MaterialTheme.shapes.extraLarge

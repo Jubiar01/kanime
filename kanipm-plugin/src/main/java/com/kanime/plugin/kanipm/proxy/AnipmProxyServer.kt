@@ -46,14 +46,16 @@ internal fun interface ProxyFetcher {
 object AnipmProxyServer {
 
     private const val TAG = "AnipmProxyServer"
-    private const val MAX_ENTRIES = 2000
+    private const val MAX_MANIFEST_ENTRIES = 500
+    private const val MAX_SUBTITLE_ENTRIES = 500
+    private const val MAX_SEGMENT_ENTRIES = 50_000
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
 
     private enum class TargetKind {
         MANIFEST,
-        SEGMENT,
-        SUBTITLE
+        SUBTITLE,
+        SEGMENT
     }
 
     private data class Target(
@@ -72,7 +74,9 @@ object AnipmProxyServer {
 
     private val targets = ConcurrentHashMap<String, Target>()
     private val targetKeyToId = ConcurrentHashMap<String, String>()
-    private val insertionOrder = ConcurrentLinkedQueue<Pair<String, String>>()
+    private val manifestOrder = ConcurrentLinkedQueue<Pair<String, String>>()
+    private val subtitleOrder = ConcurrentLinkedQueue<Pair<String, String>>()
+    private val segmentOrder = ConcurrentLinkedQueue<Pair<String, String>>()
     private val random = SecureRandom()
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "kanipm-proxy").apply { isDaemon = true }
@@ -134,9 +138,15 @@ object AnipmProxyServer {
         val id = bytes.joinToString("") { String.format("%02x", it.toInt() and 0xFF) }
         targets[id] = target
         targetKeyToId[dedupKey] = id
-        insertionOrder.add(id to dedupKey)
-        while (insertionOrder.size > MAX_ENTRIES) {
-            val evicted = insertionOrder.poll() ?: break
+
+        val (queue, limit) = when (target.kind) {
+            TargetKind.MANIFEST -> manifestOrder to MAX_MANIFEST_ENTRIES
+            TargetKind.SUBTITLE -> subtitleOrder to MAX_SUBTITLE_ENTRIES
+            TargetKind.SEGMENT -> segmentOrder to MAX_SEGMENT_ENTRIES
+        }
+        queue.add(id to dedupKey)
+        while (queue.size > limit) {
+            val evicted = queue.poll() ?: break
             if (targetKeyToId[evicted.second] == evicted.first) {
                 targetKeyToId.remove(evicted.second)
             }
@@ -148,7 +158,9 @@ object AnipmProxyServer {
     internal fun clearForTests() {
         targets.clear()
         targetKeyToId.clear()
-        insertionOrder.clear()
+        manifestOrder.clear()
+        subtitleOrder.clear()
+        segmentOrder.clear()
     }
 
     private fun readLine(input: InputStream): String? {
@@ -165,7 +177,7 @@ object AnipmProxyServer {
 
     private fun handleClient(socket: Socket) {
         try {
-            socket.soTimeout = 30_000
+            socket.soTimeout = 60_000
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
 
@@ -447,7 +459,7 @@ object AnipmProxyServer {
 
             val body = resp.body
             if (body != null) {
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = body.read(buf)
                     if (n < 0) break

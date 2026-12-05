@@ -61,9 +61,14 @@ object BloggerExtractor {
         } ?: ""
 
         return when {
-            itag == 37 || itag == 137 || itag == 299 -> 105
-            itag == 22 || itag == 298 -> 100
-            itag == 18 -> 95
+            itag == 38 -> 112                                   // 3072p / 4K muxed MP4
+            itag == 266 || itag == 313 || itag == 315 -> 110    // 2160p
+            itag == 264 || itag == 271 || itag == 308 -> 108    // 1440p
+            itag == 37 -> 106                                   // 1080p muxed MP4
+            itag == 137 || itag == 299 -> 104                   // 1080p video
+            itag == 22 -> 101                                   // 720p muxed MP4
+            itag == 298 -> 99                                   // 720p60
+            itag == 18 -> 95                                    // 360p muxed MP4
             mime.contains("video/mp4") -> 60
             itag == 13 || itag == 17 || mime.contains("3gpp") -> 10
             else -> 20

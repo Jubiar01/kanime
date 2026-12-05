@@ -27,18 +27,31 @@ object AnimePlaybackPrefsStore {
 
     private var prefs: SharedPreferences? = null
     private val cache = LinkedHashMap<String, AnimePlaybackPrefs>()
+    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "KAnime-PlaybackPrefsIO").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs = sp
         val raw = sp.getString(KEY_ENTRIES, null)
+        val decoded = decodeEntries(raw)
         synchronized(cache) {
+            val pendingInMemory = cache.toMap()
             cache.clear()
-            decodeEntries(raw).forEach { entry ->
+            decoded.forEach { entry ->
                 cache[entry.animeId] = entry
             }
+            // Preserve any updates recorded while cold-start IO hydration was finishing.
+            pendingInMemory.forEach { (id, entry) ->
+                cache[id] = entry
+            }
         }
+        prefs = sp
     }
 
     fun get(animeId: String): AnimePlaybackPrefs? {
@@ -55,7 +68,7 @@ object AnimePlaybackPrefsStore {
         nowMs: Long = System.currentTimeMillis(),
     ) {
         if (animeId.isBlank()) return
-        val encoded: String = synchronized(cache) {
+        val snapshot: List<AnimePlaybackPrefs> = synchronized(cache) {
             val prev = cache[animeId]
             val merged = AnimePlaybackPrefs(
                 animeId = animeId,
@@ -67,9 +80,13 @@ object AnimePlaybackPrefsStore {
             )
             cache[animeId] = merged
             trimCacheLocked()
-            encodeEntries(cache.values.toList())
+            cache.values.toList()
         }
-        prefs?.edit()?.putString(KEY_ENTRIES, encoded)?.apply()
+        val targetPrefs = prefs ?: return
+        persistExecutor.execute {
+            val encoded = encodeEntries(snapshot)
+            targetPrefs.edit().putString(KEY_ENTRIES, encoded).apply()
+        }
     }
 
     internal fun clearInMemoryForTest() {

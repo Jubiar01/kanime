@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -51,11 +53,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +93,7 @@ import com.kanime.app.ui.components.rememberSharedShimmerPhase
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
@@ -130,6 +136,8 @@ fun ExploreScreen(
         genres = viewModel.genres,
         displayList = displayList,
         isLoading = isLoading,
+        isLoadingMore = uiState.isLoadingMoreExplore,
+        canLoadMore = uiState.canLoadMoreExplore,
         recentSearches = uiState.recentSearches,
         suggestionPool = suggestionPool,
         onQueryChange = { viewModel.updateSearch(it) },
@@ -138,6 +146,7 @@ fun ExploreScreen(
         onClearRecentSearches = { viewModel.clearRecentSearches() },
         onSelectGenre = { viewModel.selectGenre(it) },
         onSelectStatus = { viewModel.selectStatus(it) },
+        onLoadMore = { viewModel.loadMoreExplore() },
         onOpenAnime = { viewModel.openAnime(it) },
         topContentPadding = topContentPadding,
         bottomContentPadding = bottomContentPadding
@@ -161,10 +170,14 @@ internal fun ExploreScreenContent(
     onSubmitSearch: (String) -> Unit = onQueryChange,
     onRemoveRecentSearch: (String) -> Unit = {},
     onClearRecentSearches: () -> Unit = {},
+    isLoadingMore: Boolean = false,
+    canLoadMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp
 ) {
     val windowSize = LocalWindowSizeClass.current
+    val lowPowerDevice = LocalLowPowerDevice.current
     val horizontalPad = windowSize.horizontalPadding
     val minCellSize = windowSize.gridMinCellSize
     val isWideSuggestions = windowSize.widthSizeClass != KanimeWindowWidthSizeClass.Compact
@@ -416,7 +429,34 @@ internal fun ExploreScreenContent(
                     }
 
                     else -> {
+                        val pageSize = if (lowPowerDevice) 24 else 36
+                        var visibleCount by remember(isQueryActive, selectedGenre, selectedStatus, displayList.firstOrNull()?.id) {
+                            mutableIntStateOf(pageSize)
+                        }
+                        val windowedList = if (displayList.size <= visibleCount) {
+                            displayList
+                        } else {
+                            displayList.subList(0, visibleCount.coerceAtLeast(1))
+                        }
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(gridState, windowedList.size, displayList.size, canLoadMore, isLoadingMore, isQueryActive) {
+                            snapshotFlow {
+                                val info = gridState.layoutInfo
+                                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                lastVisible to info.totalItemsCount
+                            }.collect { (lastVisible, total) ->
+                                if (total > 0 && lastVisible >= total - 6) {
+                                    if (visibleCount < displayList.size) {
+                                        visibleCount = (visibleCount + pageSize).coerceAtMost(displayList.size)
+                                    } else if (!isQueryActive && canLoadMore && !isLoadingMore) {
+                                        onLoadMore()
+                                    }
+                                }
+                            }
+                        }
+
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = minCellSize),
                             contentPadding = PaddingValues(
                                 start = horizontalPad,
@@ -428,12 +468,27 @@ internal fun ExploreScreenContent(
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(displayList, key = { it.id }, contentType = { "anime_card" }) { anime ->
+                            items(windowedList, key = { it.id }, contentType = { "anime_card" }) { anime ->
                                 AnimeCard(
                                     anime = anime,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = { onOpenAnime(anime) }
                                 )
+                            }
+                            if (isLoadingMore) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "explore_loading_more", contentType = { "loading_footer" }) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = KanimeSpacing.md),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

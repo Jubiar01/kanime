@@ -119,6 +119,43 @@ class FlixCryptoTest {
     }
 
     @Test
+    fun rewriteMasterAndChild_preservesUhdResolutionsAndExtXMap() {
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080
+            1080/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=2560x1440
+            1440/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=15000000,RESOLUTION=3840x2160
+            2160/index.m3u8
+        """.trimIndent()
+        val rewrittenMaster = FlixProxyServer.rewriteMasterManifest(
+            manifest = master,
+            baseUrl = "https://cdn.example/stream/master.m3u8",
+            keyB64 = "abc=",
+            proxyPort = 18080
+        )
+        assertTrue(rewrittenMaster.contains("RESOLUTION=1920x1080"))
+        assertTrue(rewrittenMaster.contains("RESOLUTION=2560x1440"))
+        assertTrue(rewrittenMaster.contains("RESOLUTION=3840x2160"))
+        assertTrue(rewrittenMaster.contains("http://127.0.0.1:18080/child.m3u8"))
+
+        val child = """
+            #EXTM3U
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:4.0,
+            seg_01.m4s
+        """.trimIndent()
+        val rewrittenChild = FlixProxyServer.rewriteChildManifest(
+            manifest = child,
+            baseUrl = "https://cdn.example/stream/2160/index.m3u8",
+            proxyPort = 18080
+        )
+        assertTrue(rewrittenChild.contains("""#EXT-X-MAP:URI="https://cdn.example/stream/2160/init.mp4""""))
+        assertTrue(rewrittenChild.contains("https://cdn.example/stream/2160/seg_01.m4s"))
+    }
+
+    @Test
     fun liveEmbedDecryption_test() {
         val embedUrl = "https://flixcloud.cc/e/wiuf0f1tt5lg?v=1"
         println("Testing KReanime.getStream with $embedUrl...")

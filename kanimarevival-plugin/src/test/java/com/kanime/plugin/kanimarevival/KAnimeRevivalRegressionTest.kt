@@ -126,6 +126,19 @@ class KAnimeRevivalRegressionTest {
 
         val blocked = OkRuExtractor.parseMetadataJson("""{"error":"copyrightsRestricted"}""")
         assertNull(blocked)
+
+        val uhdJson = """
+            {
+              "videos": [
+                {"name": "full", "url": "https://cdn.example/1080.mp4"},
+                {"name": "quad", "url": "https://cdn.example/1440.mp4"},
+                {"name": "ultra", "url": "https://cdn.example/2160.mp4"}
+              ]
+            }
+        """.trimIndent()
+        val uhdParsed = OkRuExtractor.parseMetadataJson(uhdJson)
+        assertNotNull(uhdParsed)
+        assertEquals(listOf("ultra", "quad", "full"), uhdParsed!!.mp4Candidates.map { it.quality })
     }
 
     @Test
@@ -152,10 +165,20 @@ class KAnimeRevivalRegressionTest {
         val errorHtml = "<html><body><p>Sorry, you can't view or download this file at this time.</p></body></html>"
         assertNull(GoogleDriveExtractor.parseConfirmUrl(errorHtml, "https://drive.google.com/", "1AbCdEfG"))
 
-        // Blogger 1080p (itag=37) must outrank 720p (itag=22) and 360p (itag=18)
+        // Blogger 2160p (itag=266) > 1440p (itag=264) > 1080p (itag=37) > 720p (itag=22) > 360p (itag=18)
+        val u2160 = "https://r1.googlevideo.com/videoplayback?itag=266&mime=video%2Fmp4"
+        val u1440 = "https://r1.googlevideo.com/videoplayback?itag=264&mime=video%2Fmp4"
         val u1080 = "https://r1.googlevideo.com/videoplayback?itag=37&mime=video%2Fmp4"
         val u720 = "https://r1.googlevideo.com/videoplayback?itag=22&mime=video%2Fmp4"
         val u360 = "https://r1.googlevideo.com/videoplayback?itag=18&mime=video%2Fmp4"
+        assertTrue(
+            com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u2160) >
+                com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u1440)
+        )
+        assertTrue(
+            com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u1440) >
+                com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u1080)
+        )
         assertTrue(
             com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u1080) >
                 com.kanime.plugin.kanimarevival.extractor.BloggerExtractor.scoreUrl(u720)

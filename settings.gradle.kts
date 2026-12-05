@@ -39,3 +39,6 @@ if (file("kanimarevival-plugin").exists()) {
 if (file("kanipm-plugin").exists()) {
     include(":kanipm-plugin")
 }
+if (file("kpahenime-plugin").exists()) {
+    include(":kpahenime-plugin")
+}

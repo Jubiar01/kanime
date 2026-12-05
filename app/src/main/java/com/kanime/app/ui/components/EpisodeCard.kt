@@ -6,7 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,10 +51,13 @@ import com.kanime.app.data.model.Episode
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
+
+private val EPISODE_MINUTES_REGEX = Regex("^(\\d+)\\s*m(in)?$", RegexOption.IGNORE_CASE)
 
 /**
  * Minimalist Material 3 episode row card with bounded Coil decoding,
@@ -66,13 +69,14 @@ fun EpisodeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     progress: EpisodeProgress? = null,
-    animeId: String = ""
+    animeId: String = "",
+    isPlaying: Boolean = false
 ) {
     val hidden = LocalEpisodeSpoilers.current.hides(animeId, episode.episodeNumber)
-    val reducedMotion = LocalReducedMotion.current
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val windowSize = LocalWindowSizeClass.current
     val colorScheme = MaterialTheme.colorScheme
-    val isDark = isSystemInDarkTheme() || colorScheme.background.red < 0.3f
+    val isDark = colorScheme.background.luminance() < 0.5f
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -93,7 +97,7 @@ fun EpisodeCard(
     // "24m" -> "24:00"
     val durationBadge = remember(episode.duration) {
         val raw = episode.duration.trim()
-        val mins = Regex("^(\\d+)\\s*m(in)?$", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)
+        val mins = EPISODE_MINUTES_REGEX.find(raw)?.groupValues?.get(1)
         when {
             raw.isBlank() -> null
             mins != null -> "$mins:00"
@@ -124,7 +128,7 @@ fun EpisodeCard(
                 onClick = onClick
             ),
         shape = MaterialTheme.shapes.medium,
-        color = colorScheme.surfaceContainerLow
+        color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
         Row(
             modifier = Modifier
@@ -222,14 +226,28 @@ fun EpisodeCard(
                     Text(
                         text = stringResource(if (hidden) R.string.episode_number else R.string.episode_label, episode.episodeNumber),
                         style = if (hidden) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium,
-                        color = colorScheme.primary,
+                        color = if (isPlaying) colorScheme.onPrimaryContainer else colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (isPlaying) {
+                        Surface(
+                            color = colorScheme.primary,
+                            shape = PillShape
+                        ) {
+                            Text(
+                                text = stringResource(R.string.episode_playing),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     if (inProgress) {
                         Text(
                             text = stringResource(R.string.episode_minutes_left, minutesLeft),
                             style = MaterialTheme.typography.labelSmall,
-                            color = colorScheme.onSurfaceVariant
+                            color = if (isPlaying) colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else colorScheme.onSurfaceVariant
                         )
                     }
                     if (!hidden && episode.isFiller) {
@@ -265,7 +283,11 @@ fun EpisodeCard(
                         text = episode.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isWatched) colorScheme.onSurfaceVariant else colorScheme.onSurface,
+                        color = when {
+                            isPlaying -> colorScheme.onPrimaryContainer
+                            isWatched -> colorScheme.onSurfaceVariant
+                            else -> colorScheme.onSurface
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -273,7 +295,7 @@ fun EpisodeCard(
                         Text(
                             text = episode.summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurfaceVariant,
+                            color = if (isPlaying) colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -286,13 +308,13 @@ fun EpisodeCard(
             Surface(
                 modifier = Modifier.size(38.dp),
                 shape = CircleShape,
-                color = colorScheme.surfaceContainerHigh
+                color = if (isPlaying) colorScheme.primary else colorScheme.surfaceContainerHigh
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.action_play),
-                        tint = colorScheme.onSurface,
+                        tint = if (isPlaying) colorScheme.onPrimary else colorScheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }

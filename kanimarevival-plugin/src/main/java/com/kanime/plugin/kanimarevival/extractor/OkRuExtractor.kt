@@ -22,7 +22,13 @@ object OkRuExtractor {
     )
 
     private val QUALITY_RANK = mapOf(
+        "ultra" to 8,   // 2160p / 4K
+        "2160p" to 8,
+        "4k" to 8,
+        "quad" to 7,    // 1440p
+        "1440p" to 7,
         "full" to 6,    // 1080p
+        "1080p" to 6,
         "hd" to 5,      // 720p
         "sd" to 4,      // 480p
         "low" to 3,     // 360p

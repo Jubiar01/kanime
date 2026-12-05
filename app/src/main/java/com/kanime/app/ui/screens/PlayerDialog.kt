@@ -8,6 +8,11 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
+import com.kanime.app.ui.player.InlinePlayerSlots
+import com.kanime.app.ui.player.InlinePlayerStatus
+import com.kanime.app.ui.player.InlinePlayerUiState
+import com.kanime.app.ui.player.InlinePlayerViewport
+import com.kanime.app.ui.player.InlinePlayerControlsBar
 import com.kanime.app.ui.player.KanimeLandscapePlayerScreen
 import com.kanime.app.ui.player.KanimeLandscapeUiState
 import com.kanime.app.ui.player.KanimePortraitPlayerScreen
@@ -118,6 +123,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -145,7 +151,7 @@ import com.kanime.app.ui.components.AnimeDateFormatter
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
-import com.kanime.app.ui.player.AudioDelayControls
+import com.kanime.app.ui.components.KanimeBottomSheetHeader
 import com.kanime.app.ui.player.AudioDelayProcessor
 import com.kanime.app.ui.player.CaptionBackground
 import com.kanime.app.ui.player.CaptionColor
@@ -153,16 +159,31 @@ import com.kanime.app.ui.player.CaptionEdgeStyle
 import com.kanime.app.ui.player.CaptionFont
 import com.kanime.app.ui.player.CaptionPosition
 import com.kanime.app.ui.player.CaptionTextSize
-import com.kanime.app.ui.player.NightModeAudioRow
+import com.kanime.app.ui.player.PlayerAudioSheetContent
 import com.kanime.app.ui.player.PlayerAudioNightModeEffect
+import com.kanime.app.ui.player.PlayerCountdownModalCard
+import com.kanime.app.ui.player.PlayerEnhanceSheetContent
 import com.kanime.app.ui.player.PlayerIconButton
+import com.kanime.app.ui.player.PlayerModalSheetShell
+import com.kanime.app.ui.player.PlayerPictureSheetContent
 import com.kanime.app.ui.player.PlayerScrims
 import com.kanime.app.ui.player.PlayerSeekBar
+import com.kanime.app.ui.player.PlayerSettingsHubSheetContent
 import com.kanime.app.ui.player.PlayerSoundBoostEffect
+import com.kanime.app.ui.player.PlayerSourceSheetContent
+import com.kanime.app.ui.player.PlayerSpeedSheetContent
+import com.kanime.app.ui.player.EmbeddedVideoTrack
+import com.kanime.app.ui.player.PlayerStreamsSheetContent
+import com.kanime.app.ui.player.PlayerSubtitlesSheetContent
 import com.kanime.app.ui.player.SecondarySubtitleCue
 import com.kanime.app.ui.player.SecondarySubtitleHelper
-import com.kanime.app.ui.player.SoundBoosterControls
+import com.kanime.app.ui.player.SheetEmbeddedAudioTrack
+import com.kanime.app.ui.player.SheetServerAudioOption
 import com.kanime.app.ui.player.SubtitleOffsetHelper
+import com.kanime.app.ui.player.VideoPictureMode
+import com.kanime.app.ui.player.VideoQualityMode
+import com.kanime.app.ui.player.VideoQualityOption
+import com.kanime.app.ui.player.VideoQualitySelector
 import com.kanime.app.ui.player.applyCaptionStyle
 import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeEnhancementStatus
@@ -173,8 +194,10 @@ import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.components.EpisodeSpoilers
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
+import com.kanime.app.ui.theme.DevicePerformanceTier
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.KAnimeTheme
+import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemePreferences
 import androidx.compose.ui.tooling.preview.Devices
@@ -203,10 +226,19 @@ internal fun detectSubtitleMimeType(url: String): String {
     }
 }
 
-internal fun detectStreamMimeType(streamUrl: String, streamType: String?): String? = when {
-    streamUrl.contains(".m3u8", ignoreCase = true) || streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-    streamType.equals("mp4", ignoreCase = true) || streamUrl.contains(".mp4", ignoreCase = true) || streamUrl.contains("googlevideo.com", ignoreCase = true) -> MimeTypes.VIDEO_MP4
-    else -> null
+internal fun detectStreamMimeType(streamUrl: String, streamType: String?): String? {
+    val cleanPath = streamUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+    val looksLikeDirectVideo = cleanPath.endsWith(".mp4") ||
+        cleanPath.endsWith(".m4v") ||
+        cleanPath.endsWith(".mkv") ||
+        cleanPath.endsWith(".webm") ||
+        streamUrl.contains("googlevideo.com", ignoreCase = true)
+    return when {
+        cleanPath.endsWith(".m3u8") || streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+        streamType.equals("mp4", ignoreCase = true) || looksLikeDirectVideo -> MimeTypes.VIDEO_MP4
+        streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+        else -> null
+    }
 }
 
 internal fun parseDurationMinutes(raw: String): Int {
@@ -344,8 +376,8 @@ private fun buildRoutedMediaDataSourceFactory(
     val streamHttpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(ua)
         .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(15000)
-        .setReadTimeoutMs(15000)
+        .setConnectTimeoutMs(20000)
+        .setReadTimeoutMs(45000)
         .setDefaultRequestProperties(
             mapOf(
                 "Referer" to (streamReferer ?: "https://anikototv.bz/"),
@@ -543,14 +575,72 @@ fun PlayerDialog(
     onPreviousEpisode: (() -> Unit)? = null,
     onSelectEpisode: ((Episode) -> Unit)? = null
 ) {
+    var localFullscreen by remember { mutableStateOf(false) }
+    PlayerSessionHost(
+        anime = anime,
+        episode = episode,
+        initialPositionMs = initialPositionMs,
+        isFullscreen = localFullscreen,
+        appDarkTheme = true,
+        dynamicColor = true,
+        autoPlayNext = autoPlayNext,
+        isInPipMode = isInPipMode,
+        canRenderInlineInDetail = false,
+        onSetFullscreen = { localFullscreen = it },
+        onToggleAutoPlayNext = onToggleAutoPlayNext,
+        onSaveProgress = onSaveProgress,
+        onDismiss = onDismiss,
+        onNextEpisode = onNextEpisode,
+        onPreviousEpisode = onPreviousEpisode,
+        onSelectEpisode = onSelectEpisode,
+        content = {}
+    )
+}
+
+@Stable
+private class PlayerPlaybackBridge {
+    var activeExoPlayer by mutableStateOf<ExoPlayer?>(null)
+    var measuredVideoAspectRatio by mutableFloatStateOf(16f / 9f)
+    var bufferedPositionMsProvider: () -> Long = { 0L }
+    var playOrResume: () -> Unit = {}
+    var pause: () -> Unit = {}
+    var seekTo: (Long) -> Unit = {}
+    var doubleTapSeek: (Int) -> Unit = {}
+    var skipSegment: (SkipSegment) -> Unit = {}
+    var enterPip: () -> Unit = {}
+}
+
+@Suppress("DEPRECATION")
+@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerSessionHost(
+    anime: Anime,
+    episode: Episode,
+    initialPositionMs: Long = 0L,
+    isFullscreen: Boolean = false,
+    appDarkTheme: Boolean = true,
+    dynamicColor: Boolean = true,
+    autoPlayNext: Boolean = true,
+    isInPipMode: Boolean = false,
+    canRenderInlineInDetail: Boolean = true,
+    onSetFullscreen: (Boolean) -> Unit = {},
+    onToggleAutoPlayNext: ((Boolean) -> Unit)? = null,
+    onSaveProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onNextEpisode: (() -> Unit)? = null,
+    onPreviousEpisode: (() -> Unit)? = null,
+    onSelectEpisode: ((Episode) -> Unit)? = null,
+    content: @Composable (InlinePlayerSlots?) -> Unit
+) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     val configuration = LocalConfiguration.current
     val effectiveInPip = isInPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true)
-    val isLandscape = !effectiveInPip && configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    var isPortraitFullscreen by remember { mutableStateOf(false) }
-    val isFullscreenMode = !effectiveInPip && (isLandscape || isPortraitFullscreen)
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isTabletDevice = configuration.smallestScreenWidthDp >= 600
+    val isFullscreenMode = !effectiveInPip && isFullscreen
+    val shouldRenderInline = !effectiveInPip && !isFullscreenMode && canRenderInlineInDetail
 
     val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
@@ -573,6 +663,8 @@ fun PlayerDialog(
     var embeddedVideoTracks by remember { mutableStateOf<List<EmbeddedVideoTrack>>(emptyList()) }
     var selectedVideoTrackKey by remember { mutableStateOf<String?>(null) }
     var pendingVideoTrackSelection by remember { mutableStateOf<EmbeddedVideoTrack?>(null) }
+    var preferredManualVideoHeight by remember { mutableStateOf<Int?>(null) }
+    var videoQualityMode by remember { mutableStateOf(VideoQualityMode.DEFAULT_1080P) }
     var videoTrackSelectionNonce by remember { mutableIntStateOf(0) }
     var pendingAudioResumePosMs by remember(anime.id, episode.episodeNumber) { mutableLongStateOf(0L) }
 
@@ -682,6 +774,12 @@ fun PlayerDialog(
     // ExoPlayer & Picture / Aspect ratio state
     var isPlaying by remember { mutableStateOf(true) }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
+    val livePositionRef = remember(anime.id, episode.episodeNumber) {
+        java.util.concurrent.atomic.AtomicLong(0L)
+    }
+    val secondarySubtitleClockMs = remember(anime.id, episode.episodeNumber) {
+        mutableLongStateOf(0L)
+    }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showControls by remember { mutableStateOf(true) }
     var isControlsLocked by remember { mutableStateOf(false) }
@@ -690,12 +788,6 @@ fun PlayerDialog(
     val resizeMode = pictureMode.exoResizeMode
     var playbackSpeed by remember(anime.id) { mutableFloatStateOf(savedAnimePrefs?.playbackSpeed ?: 1.0f) }
     var aspectRatioToastMessage by remember { mutableStateOf<String?>(null) }
-    val activeSecondaryText by remember(currentPositionMs, secondaryCues, subtitlesEnabled, secondarySubtitleTrack) {
-        derivedStateOf {
-            if (!subtitlesEnabled || secondarySubtitleTrack == null) null
-            else SecondarySubtitleHelper.findActiveCueText(secondaryCues, currentPositionMs)
-        }
-    }
 
     LaunchedEffect(anime.id, rememberAnimePrefs) {
         if (!rememberAnimePrefs) return@LaunchedEffect
@@ -788,8 +880,14 @@ fun PlayerDialog(
 
     // AniSkip Intro / Recap / Outro timestamps matched to the exact stream duration
     var skipTimes by remember(anime.id, episode.episodeNumber) { mutableStateOf(EpisodeSkipTimes()) }
-    val activeSkipSegment by remember(anime.id, episode.episodeNumber) {
-        derivedStateOf { skipTimes.activeSegmentAt(currentPositionMs) }
+    var activeSkipSegment by remember(anime.id, episode.episodeNumber) {
+        mutableStateOf<SkipSegment?>(null)
+    }
+    LaunchedEffect(skipTimes) {
+        val nextSeg = skipTimes.activeSegmentAt(livePositionRef.get())
+        if (nextSeg != activeSkipSegment) {
+            activeSkipSegment = nextSeg
+        }
     }
     var autoSkippedSegmentKeys by remember(anime.id, episode.episodeNumber) { mutableStateOf<Set<String>>(emptySet()) }
     var pendingUndoSkip by remember(anime.id, episode.episodeNumber) { mutableStateOf<Pair<SkipSegment, Long>?>(null) }
@@ -868,7 +966,7 @@ fun PlayerDialog(
             aspectRatioToastMessage = "Select an external subtitle track first"
             return
         }
-        val tapPositionMs = currentPositionMs
+        val tapPositionMs = livePositionRef.get()
         coroutineScope.launch {
             val starts = SubtitleOffsetHelper.loadCueStarts(track.url, stream?.referer)
             if (starts.isEmpty()) {
@@ -876,18 +974,22 @@ fun PlayerDialog(
                 return@launch
             }
             val heardAtMs = (tapPositionMs - 250L).coerceAtLeast(0L)
-            val scale = subtitleScale
+            val scale = subtitleScale.coerceAtLeast(0.01)
             val currentDelay = subtitleDelayMs
-            var bestIndex = -1
-            var bestDistance = Long.MAX_VALUE
-            for (i in starts.indices) {
-                val shownAt = (starts[i] * scale).toLong() + currentDelay
-                val distance = kotlin.math.abs(shownAt - heardAtMs)
-                if (distance < bestDistance) {
-                    bestDistance = distance
-                    bestIndex = i
-                }
+            // O(log N) binary search on monotonically increasing sorted cue start times
+            val targetRawMs = ((heardAtMs - currentDelay).toDouble() / scale).toLong()
+            var low = 0
+            var high = starts.lastIndex
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                if (starts[mid] < targetRawMs) low = mid + 1 else high = mid
             }
+            val candidateA = low.coerceIn(0, starts.lastIndex)
+            val candidateB = (low - 1).coerceIn(0, starts.lastIndex)
+            val distA = kotlin.math.abs(((starts[candidateA] * scale).toLong() + currentDelay) - heardAtMs)
+            val distB = kotlin.math.abs(((starts[candidateB] * scale).toLong() + currentDelay) - heardAtMs)
+            val bestIndex = if (distA <= distB) candidateA else candidateB
+            val bestDistance = minOf(distA, distB)
             if (bestIndex < 0 || bestDistance > 30_000L) {
                 aspectRatioToastMessage = "No subtitle line near this moment — try again at a line"
                 return@launch
@@ -1077,7 +1179,7 @@ fun PlayerDialog(
 
                 val sortedServers = servers.sortedWith(
                     compareByDescending<PluginServer> { it.type.equals(selectedAudioType, ignoreCase = true) }
-                        .thenByDescending { serverQualityRank(it) }
+                        .thenByDescending { VideoQualitySelector.serverQualityRank(it) }
                         .thenByDescending { !it.sourceId.startsWith("kiwi") }
                 )
 
@@ -1103,7 +1205,7 @@ fun PlayerDialog(
                 if (foundStream == null) {
                     for (srv in serversToTry) {
                         val stream = PluginBridge.getStream(context, srv.sourceId, authority = authority)
-                        if (stream != null) {
+                        if (stream != null && !stream.type.equals("iframe", ignoreCase = true)) {
                             foundStream = stream
                             foundServer = srv
                             break
@@ -1200,22 +1302,10 @@ fun PlayerDialog(
         }
     }
 
-    // Native back press handling: close floating Playback Settings first, then exit fullscreen, then close player
-    BackHandler {
-        when {
-            showCountdownSheet -> showCountdownSheet = false
-            showPlaybackSettingsModal -> showPlaybackSettingsModal = false
-            isLandscape -> {
-                isPortraitFullscreen = false
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            }
-            isPortraitFullscreen -> isPortraitFullscreen = false
-            else -> onDismiss()
-        }
-    }
+    val windowSize = LocalWindowSizeClass.current
 
-    // Immersive mode & display cutout handling (both portrait and landscape fullscreen)
-    DisposableEffect(activity, isFullscreenMode, isLandscape) {
+    // Immersive mode & display cutout handling (only hide system bars in explicit fullscreen mode)
+    DisposableEffect(activity, isFullscreenMode, shouldRenderInline, windowSize.useTwoPaneDetail, windowSize.isLandscape, appDarkTheme) {
         val win = activity?.window
         if (win != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1234,12 +1324,15 @@ fun PlayerDialog(
             WindowCompat.setDecorFitsSystemWindows(win, false)
 
             val insetsController = WindowCompat.getInsetsController(win, win.decorView)
-            insetsController.isAppearanceLightStatusBars = false
-            insetsController.isAppearanceLightNavigationBars = false
             if (isFullscreenMode) {
+                insetsController.isAppearanceLightStatusBars = false
+                insetsController.isAppearanceLightNavigationBars = false
                 insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 insetsController.hide(WindowInsetsCompat.Type.systemBars())
             } else {
+                val portraitInlineHasDarkTop = shouldRenderInline && !windowSize.useTwoPaneDetail && !windowSize.isLandscape
+                insetsController.isAppearanceLightStatusBars = if (portraitInlineHasDarkTop) false else !appDarkTheme
+                insetsController.isAppearanceLightNavigationBars = !appDarkTheme
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
             }
         }
@@ -1247,6 +1340,8 @@ fun PlayerDialog(
             val w = activity?.window
             if (w != null) {
                 val insetsController = WindowCompat.getInsetsController(w, w.decorView)
+                insetsController.isAppearanceLightStatusBars = !appDarkTheme
+                insetsController.isAppearanceLightNavigationBars = !appDarkTheme
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val lp = w.attributes
@@ -1264,169 +1359,76 @@ fun PlayerDialog(
         }
     }
 
-    val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
+    val playbackBridge = remember { PlayerPlaybackBridge() }
+    val density = LocalDensity.current.density
+    var viewportWidthDp by remember(context) { mutableFloatStateOf(0f) }
+    var viewportHeightDp by remember(context) { mutableFloatStateOf(0f) }
+    val latestResizeMode by rememberUpdatedState(
+        if (effectiveInPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else pictureMode.exoResizeMode
+    )
 
-    KAnimeTheme(
-        darkTheme = true,
-        dynamicColor = dynamicColor,
-        updateSystemBars = false,
-        animateTransition = false
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim)
-        ) {
-            when (val state = resolutionState) {
-                is StreamResolutionState.Loading -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .safeDrawingPadding()
-                            .padding(horizontal = 24.dp, vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(54.dp)
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Text(
-                            text = anime.title,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 360.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = formattedEpisodeHeading,
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 360.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = state.message,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 340.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = activePluginLabel,
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            EpisodeCountdownChip(
-                                episodeNumber = playerNextEp,
-                                airingAtSec = playerNextAtSec
-                            )
-                        }
-                    }
-                }
+    val playerView = remember(context) {
+        PlayerView(context).apply {
+            useController = false
+            setEnableComposeSurfaceSyncWorkaround(true)
+            this.resizeMode = resizeMode
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+            ensurePlayerViewCentered(this, resizeMode)
+        }
+    }
+    val subtitleHostView = remember(context) {
+        FrameLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+    }
 
-                is StreamResolutionState.Error -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .safeDrawingPadding()
-                            .padding(horizontal = 24.dp, vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.WarningAmber,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(54.dp)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Streaming Unavailable",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = state.message,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.widthIn(max = 420.dp)
-                        )
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            FilledTonalButton(onClick = { resolveStream() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Retry")
-                            }
-                            Button(onClick = { showSourceSheet = true }) {
-                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Switch Source")
-                            }
-                            if (availableServers.isNotEmpty()) {
-                                OutlinedButton(onClick = { showStreamsSheet = true }) {
-                                    Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Servers")
-                                }
-                            }
-                        }
-                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
-                            Spacer(modifier = Modifier.height(20.dp))
-                            Box(modifier = Modifier.widthIn(max = 560.dp)) {
-                                UpcomingEpisodeCountdownCard(
-                                    episodeNumber = playerNextEp,
-                                    airingAtSec = playerNextAtSec,
-                                    animeTitle = anime.title,
-                                    thumbnailUrl = upcomingCountdownThumb,
-                                    coverUrl = anime.coverUrl,
-                                    episodeTitle = upcomingMetaEpisode?.title,
-                                    episodeSummary = upcomingMetaEpisode?.summary,
-                                    totalEpisodes = anime.episodes.takeIf { it > 0 },
-                                    duration = anime.duration,
-                                    studio = anime.studio,
-                                    isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
-                                    onCountdownElapsed = { countdownRefreshNonce += 1 }
-                                )
-                            }
-                        }
-                    }
-                }
+    DisposableEffect(playerView) {
+        val layoutListener = View.OnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val w = right - left
+            val h = bottom - top
+            val oldW = oldRight - oldLeft
+            val oldH = oldBottom - oldTop
+            if (viewportWidthDp <= 0f && w > 0 && h > 0 && density > 0f) {
+                viewportWidthDp = w / density
+                viewportHeightDp = h / density
+            }
+            if (w != oldW || h != oldH) {
+                val pv = v as? PlayerView ?: return@OnLayoutChangeListener
+                ensurePlayerViewCentered(pv, latestResizeMode)
+                pv.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
+                pv.post { if (pv.isAttachedToWindow) pv.requestLayout() }
+            }
+        }
+        playerView.addOnLayoutChangeListener(layoutListener)
+        onDispose {
+            playerView.removeOnLayoutChangeListener(layoutListener)
+        }
+    }
 
-                is StreamResolutionState.Success -> {
-                    val stream = state.stream
+    fun enterFullscreen() {
+        onSetFullscreen(true)
+        if (!isTabletDevice && !isLandscape) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    fun exitFullscreen() {
+        showPlaybackSettingsModal = false
+        isControlsLocked = false
+        onSetFullscreen(false)
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    val activeStream = (resolutionState as? StreamResolutionState.Success)?.stream
+    if (activeStream != null) {
+                    val stream = activeStream
                     val streamUrl = stream.m3u8 ?: stream.embedUrl
                     val lifecycleOwner = LocalLifecycleOwner.current
                     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -1459,6 +1461,8 @@ fun PlayerDialog(
                     }
 
                     val exoPlayer = remember(streamUrl, animeRebuildGeneration, videoEffectsDisabledByError) {
+                        // Drop any TrackGroup reference captured from a previous ExoPlayer instance.
+                        pendingVideoTrackSelection = null
                         val validSourceSubtitles = filterPlayableSourceSubtitles(stream.subtitles)
                         val initialSubtitles = if (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) {
                             (openSubtitleTracks + validSourceSubtitles).distinctBy { it.url }
@@ -1490,6 +1494,7 @@ fun PlayerDialog(
                         } else {
                             "en"
                         }
+                        val (initialMaxW, initialMaxH) = VideoQualitySelector.resolveMaxVideoConstraints(videoQualityMode)
                         val trackSelector = DefaultTrackSelector(context).apply {
                             setParameters(
                                 buildUponParameters()
@@ -1497,12 +1502,12 @@ fun PlayerDialog(
                                     .setPreferredTextRoleFlags(C.ROLE_FLAG_SUBTITLE or C.ROLE_FLAG_CAPTION)
                                     .setSelectUndeterminedTextLanguage(true)
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-                                    .setMaxVideoSize(1280, 720)
-                                    .setMaxVideoBitrate(6_000_000)
+                                    .setMaxVideoSize(initialMaxW, initialMaxH)
+                                    .setMaxVideoBitrate(VideoQualitySelector.DEFAULT_MAX_VIDEO_BITRATE)
                             )
                         }
                         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-                            .setInitialBitrateEstimate(5_000_000L)
+                            .setInitialBitrateEstimate(VideoQualitySelector.DEFAULT_INITIAL_BITRATE_ESTIMATE_BPS)
                             .build()
                         val renderersFactory = object : DefaultRenderersFactory(context) {
                             override fun buildAudioSink(
@@ -1540,10 +1545,23 @@ fun PlayerDialog(
                             )
                         }
 
+                        val perfTier = DevicePerformanceTier.tier(context)
+                        val bufferProfile = DevicePerformanceTier.playbackBufferProfile(perfTier)
+                        val loadControl = DefaultLoadControl.Builder()
+                            .setBufferDurationsMs(
+                                bufferProfile.minBufferMs,
+                                bufferProfile.maxBufferMs,
+                                bufferProfile.bufferForPlaybackMs,
+                                bufferProfile.bufferForPlaybackAfterRebufferMs
+                            )
+                            .setPrioritizeTimeOverSizeThresholds(bufferProfile.prioritizeTimeOverSizeThresholds)
+                            .build()
                         ExoPlayer.Builder(context, renderersFactory)
+                            .setLoadControl(loadControl)
                             .setBandwidthMeter(bandwidthMeter)
                             .setTrackSelector(trackSelector)
                             .setMediaSourceFactory(mediaSourceFactory)
+                            .setHandleAudioBecomingNoisy(true)
                             .build().apply {
                                 val streamMimeType = detectStreamMimeType(streamUrl, stream.type)
 
@@ -1614,9 +1632,35 @@ fun PlayerDialog(
                                             selectedEmbeddedAudioKey = active.key
                                         }
 
-                                        val videoTracks = extractEmbeddedVideoTracks(tracks)
+                                        val videoTracks = VideoQualitySelector.extractEmbeddedVideoTracks(tracks)
                                         embeddedVideoTracks = videoTracks
-                                        selectedVideoTrackKey = videoTracks.firstOrNull { it.isSelected }?.key
+                                        val selectedVideoTrack = videoTracks.firstOrNull { it.isSelected }
+                                        val targetManualHeight = preferredManualVideoHeight
+                                        if (videoQualityMode == VideoQualityMode.MANUAL && targetManualHeight != null && videoTracks.isNotEmpty()) {
+                                            val matchesTarget = selectedVideoTrack != null &&
+                                                kotlin.math.abs(selectedVideoTrack.height - targetManualHeight) <= 32
+                                            if (!matchesTarget) {
+                                                val desired = videoTracks.firstOrNull {
+                                                    kotlin.math.abs(it.height - targetManualHeight) <= 32
+                                                } ?: videoTracks.firstOrNull { it.height <= targetManualHeight }
+                                                if (desired != null) {
+                                                    selectedVideoTrackKey = desired.key
+                                                    val alreadyPending = pendingVideoTrackSelection?.let {
+                                                        it.key == desired.key && it.trackGroup == desired.trackGroup
+                                                    } == true
+                                                    if (!alreadyPending) {
+                                                        pendingVideoTrackSelection = desired
+                                                        videoTrackSelectionNonce += 1
+                                                    }
+                                                } else {
+                                                    selectedVideoTrackKey = selectedVideoTrack?.key
+                                                }
+                                            } else {
+                                                selectedVideoTrackKey = selectedVideoTrack.key
+                                            }
+                                        } else {
+                                            selectedVideoTrackKey = selectedVideoTrack?.key
+                                        }
 
                                         val textLabels = mutableListOf<String>()
                                         for (group in tracks.groups) {
@@ -1651,6 +1695,44 @@ fun PlayerDialog(
                                             resumePlayWhenReadyRef.value = true
                                             animeEnhancementStatus = null
                                             videoEffectsDisabledByError = true
+                                            return
+                                        }
+
+                                        val isDecoderOrFormatError =
+                                            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                                        val isIoOrNetworkError =
+                                            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                                                error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                                        if (videoQualityMode == VideoQualityMode.MANUAL && (isDecoderOrFormatError || isIoOrNetworkError)) {
+                                            val failedHeight = preferredManualVideoHeight
+                                            val resumeMs = if (currentPosition > 0L) currentPosition else livePositionRef.get().coerceAtLeast(0L)
+                                            videoQualityMode = VideoQualityMode.DEFAULT_1080P
+                                            preferredManualVideoHeight = null
+                                            pendingVideoTrackSelection = null
+                                            val (maxW1080, maxH1080) = VideoQualitySelector.resolveMaxVideoConstraints(VideoQualityMode.DEFAULT_1080P)
+                                            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                                .setMaxVideoSize(maxW1080, maxH1080)
+                                                .setMaxVideoBitrate(VideoQualitySelector.DEFAULT_MAX_VIDEO_BITRATE)
+                                                .build()
+                                            if (resumeMs > 0L) {
+                                                seekTo(resumeMs)
+                                            }
+                                            prepare()
+                                            playWhenReady = true
+                                            aspectRatioToastMessage = "${failedHeight?.let { "${it}p" } ?: "Selected quality"} unavailable on this stream/device — switched to 1080p"
+                                        } else {
+                                            aspectRatioToastMessage = "Playback error (${error.errorCodeName}) — try switching server"
                                         }
                                     }
 
@@ -1828,25 +1910,6 @@ fun PlayerDialog(
                         }
                     }
 
-                    // Auto-skip OP/ED segments once per segment when enabled
-                    LaunchedEffect(exoPlayer, activeSkipSegment, autoSkipIntroOutro, currentPositionMs, isControlsLocked) {
-                        val seg = activeSkipSegment ?: return@LaunchedEffect
-                        if (!autoSkipIntroOutro || isControlsLocked) return@LaunchedEffect
-                        val segKey = "${seg.type}_${seg.startMs}"
-                        if (segKey in autoSkippedSegmentKeys) return@LaunchedEffect
-                        if (currentPositionMs >= seg.endMs - 1500L) return@LaunchedEffect
-
-                        autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
-                        val returnPos = currentPositionMs
-                        val maxDur = exoPlayer.duration.coerceAtLeast(0L)
-                        val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
-                        pendingUndoSkip = seg to returnPos
-                        exoPlayer.seekTo(target)
-                        currentPositionMs = target
-                        resumePositionRef.longValue = target
-                        latestOnSaveProgress?.invoke(target, maxDur)
-                    }
-
                     // Pause/resume cleanly across lifecycle changes (while preserving PiP playback)
                     DisposableEffect(lifecycleOwner, exoPlayer) {
                         var wasPlayingOnStop = false
@@ -1991,7 +2054,9 @@ fun PlayerDialog(
                                     PIP_CMD_REWIND -> {
                                         val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
                                         exoPlayer.seekTo(target)
-                                        currentPositionMs = target
+                                        livePositionRef.set(target)
+                                        secondarySubtitleClockMs.longValue = target
+                                        if (showControls) currentPositionMs = target
                                         resumePositionRef.longValue = target
                                     }
                                     PIP_CMD_FORWARD -> {
@@ -2002,7 +2067,9 @@ fun PlayerDialog(
                                             exoPlayer.currentPosition + 10_000L
                                         }
                                         exoPlayer.seekTo(target)
-                                        currentPositionMs = target
+                                        livePositionRef.set(target)
+                                        secondarySubtitleClockMs.longValue = target
+                                        if (showControls) currentPositionMs = target
                                         resumePositionRef.longValue = target
                                     }
                                 }
@@ -2034,7 +2101,9 @@ fun PlayerDialog(
                             (exoPlayer.currentPosition + deltaSeconds * 1000L).coerceAtLeast(0L)
                         }
                         exoPlayer.seekTo(targetMs)
-                        currentPositionMs = targetMs
+                        livePositionRef.set(targetMs)
+                        secondarySubtitleClockMs.longValue = targetMs
+                        if (showControls) currentPositionMs = targetMs
                         resumePositionRef.longValue = targetMs
                         doubleTapSeekSeconds = if (doubleTapSeekSide == side) {
                             doubleTapSeekSeconds + kotlin.math.abs(deltaSeconds)
@@ -2071,17 +2140,26 @@ fun PlayerDialog(
                     LaunchedEffect(exoPlayer, videoTrackSelectionNonce) {
                         if (videoTrackSelectionNonce <= 0) return@LaunchedEffect
                         val target = pendingVideoTrackSelection
+                        val mode = videoQualityMode
+                        val (maxW, maxH) = VideoQualitySelector.resolveMaxVideoConstraints(
+                            mode = mode,
+                            manualWidth = target?.width ?: 0,
+                            manualHeight = target?.height ?: 0
+                        )
                         val builder = exoPlayer.trackSelectionParameters.buildUpon()
                             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        if (target != null) {
+                            .setMaxVideoSize(maxW, maxH)
+                            .setMaxVideoBitrate(VideoQualitySelector.DEFAULT_MAX_VIDEO_BITRATE)
+                        val hasMatchingTrackGroup = target != null &&
+                            exoPlayer.currentTracks.groups.any { it.mediaTrackGroup == target.trackGroup }
+                        if (mode == VideoQualityMode.MANUAL && target != null && hasMatchingTrackGroup) {
                             builder.setOverrideForType(TrackSelectionOverride(target.trackGroup, target.trackIndex))
                             selectedVideoTrackKey = target.key
                             embeddedVideoTracks = embeddedVideoTracks.map { it.copy(isSelected = it.key == target.key) }
                         } else {
-                            builder.setMaxVideoSize(3840, 2160)
-                                .setMaxVideoBitrate(Int.MAX_VALUE)
-                            selectedVideoTrackKey = null
-                            embeddedVideoTracks = embeddedVideoTracks.map { it.copy(isSelected = false) }
+                            selectedVideoTrackKey = if (mode == VideoQualityMode.AUTO_MAX) null else {
+                                embeddedVideoTracks.firstOrNull { it.isSelected }?.key
+                            }
                         }
                         exoPlayer.trackSelectionParameters = builder.build()
                     }
@@ -2094,16 +2172,64 @@ fun PlayerDialog(
                         )
                     }
 
+                    val latestShowControls by rememberUpdatedState(showControls)
+                    val latestSkipTimes by rememberUpdatedState(skipTimes)
+                    val latestAutoSkipIntroOutro by rememberUpdatedState(autoSkipIntroOutro)
+                    val latestIsControlsLocked by rememberUpdatedState(isControlsLocked)
+                    val latestSecondaryEnabled by rememberUpdatedState(
+                        subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()
+                    )
+                    LaunchedEffect(showControls) {
+                        if (showControls) {
+                            currentPositionMs = livePositionRef.get()
+                        }
+                    }
+                    LaunchedEffect(subtitlesEnabled, secondarySubtitleTrack, secondaryCues) {
+                        if (subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()) {
+                            secondarySubtitleClockMs.longValue = livePositionRef.get()
+                        }
+                    }
                     LaunchedEffect(exoPlayer) {
                         var tick = 0
                         while (true) {
                             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val dur = exoPlayer.duration.coerceAtLeast(0L)
-                            currentPositionMs = pos
+                            livePositionRef.set(pos)
                             if (pos > 0L) {
                                 resumePositionRef.longValue = pos
                             }
-                            durationMs = dur
+                            if (dur != durationMs) {
+                                durationMs = dur
+                            }
+                            if (latestShowControls) {
+                                currentPositionMs = pos
+                            }
+                            if (latestSecondaryEnabled) {
+                                secondarySubtitleClockMs.longValue = pos
+                            }
+                            val segNow = latestSkipTimes.activeSegmentAt(pos)
+                            if (segNow != activeSkipSegment) {
+                                activeSkipSegment = segNow
+                            }
+                            if (segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
+                                val segKey = "${segNow.type}_${segNow.startMs}"
+                                if (segKey !in autoSkippedSegmentKeys && pos < segNow.endMs - 1500L) {
+                                    autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
+                                    pendingUndoSkip = segNow to pos
+                                    val target = if (dur > 0L) segNow.endMs.coerceAtMost(dur) else segNow.endMs
+                                    exoPlayer.seekTo(target)
+                                    livePositionRef.set(target)
+                                    resumePositionRef.longValue = target
+                                    if (latestShowControls) {
+                                        currentPositionMs = target
+                                    }
+                                    if (latestSecondaryEnabled) {
+                                        secondarySubtitleClockMs.longValue = target
+                                    }
+                                    activeSkipSegment = latestSkipTimes.activeSegmentAt(target)
+                                    latestOnSaveProgress?.invoke(target, dur)
+                                }
+                            }
                             if (tick % 16 == 0 && (pos > 2_000L || dur > 0L)) {
                                 latestOnSaveProgress?.invoke(pos, dur)
                             }
@@ -2123,51 +2249,6 @@ fun PlayerDialog(
                         }
                     }
 
-                    val density = LocalDensity.current.density
-                    var viewportWidthDp by remember(context) { mutableFloatStateOf(0f) }
-                    var viewportHeightDp by remember(context) { mutableFloatStateOf(0f) }
-                    val latestResizeMode by rememberUpdatedState(
-                        if (effectiveInPip) AspectRatioFrameLayout.RESIZE_MODE_FIT else pictureMode.exoResizeMode
-                    )
-
-                    val playerView = remember(context) {
-                        PlayerView(context).apply {
-                            this.player = exoPlayer
-                            useController = false
-                            setEnableComposeSurfaceSyncWorkaround(true)
-                            this.resizeMode = resizeMode
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                Gravity.CENTER
-                            )
-                            ensurePlayerViewCentered(this, resizeMode)
-                        }
-                    }
-
-                    DisposableEffect(playerView) {
-                        val layoutListener = View.OnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                            val w = right - left
-                            val h = bottom - top
-                            val oldW = oldRight - oldLeft
-                            val oldH = oldBottom - oldTop
-                            if (w > 0 && h > 0 && density > 0f) {
-                                viewportWidthDp = w / density
-                                viewportHeightDp = h / density
-                            }
-                            if (w != oldW || h != oldH) {
-                                val pv = v as? PlayerView ?: return@OnLayoutChangeListener
-                                ensurePlayerViewCentered(pv, latestResizeMode)
-                                pv.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
-                                pv.post { if (pv.isAttachedToWindow) pv.requestLayout() }
-                            }
-                        }
-                        playerView.addOnLayoutChangeListener(layoutListener)
-                        onDispose {
-                            playerView.removeOnLayoutChangeListener(layoutListener)
-                        }
-                    }
-
                     LaunchedEffect(
                         playerView,
                         captionStyle,
@@ -2180,8 +2261,11 @@ fun PlayerDialog(
                         pictureMode,
                         showControls
                     ) {
-                        val usePortraitOverlay = !isLandscape && isFullscreenMode && !effectiveInPip
-                        ensureSubtitleParentForMode(playerView, useFullViewportOverlay = usePortraitOverlay)
+                        ensureSubtitleParentForMode(
+                            playerView = playerView,
+                            unscaledSubtitleHost = subtitleHostView,
+                            useUnscaledOverlay = !effectiveInPip
+                        )
                         applyCaptionStyle(
                             context = context,
                             subtitleView = playerView.subtitleView,
@@ -2196,6 +2280,7 @@ fun PlayerDialog(
                             isClassic43 = pictureMode == VideoPictureMode.CLASSIC_4_3,
                             areControlsVisible = showControls
                         )
+                        playerView.subtitleView?.requestLayout()
                     }
 
                     LaunchedEffect(playerView, subtitlesEnabled, selectedSubtitleTrack) {
@@ -2229,6 +2314,7 @@ fun PlayerDialog(
                     }
 
                     DisposableEffect(exoPlayer) {
+                        playbackBridge.activeExoPlayer = exoPlayer
                         playerView.player = exoPlayer
                         playerView.onResume()
                         onDispose {
@@ -2239,6 +2325,9 @@ fun PlayerDialog(
                                 latestOnSaveProgress?.invoke(pos, dur)
                             }
                             resumePlayWhenReadyRef.value = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                            if (playbackBridge.activeExoPlayer === exoPlayer) {
+                                playbackBridge.activeExoPlayer = null
+                            }
                             if (playerView.player === exoPlayer) {
                                 playerView.player = null
                             }
@@ -2299,693 +2388,1113 @@ fun PlayerDialog(
                         val maxDur = exoPlayer.duration.coerceAtLeast(0L)
                         val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
                         exoPlayer.seekTo(target)
-                        currentPositionMs = target
+                        livePositionRef.set(target)
+                        secondarySubtitleClockMs.longValue = target
+                        if (showControls) currentPositionMs = target
+                        activeSkipSegment = skipTimes.activeSegmentAt(target)
                         resumePositionRef.longValue = target
                         latestOnSaveProgress?.invoke(target, maxDur)
                         aspectRatioToastMessage = seg.label.replace("Skip ", "Skipped ")
                     }
 
-                    @Composable
-                    fun VideoSurface(modifier: Modifier = Modifier) {
-                        val baseScaleX = when {
-                            effectiveInPip -> 1f
-                            pictureMode == VideoPictureMode.CLASSIC_4_3 -> 0.75f
-                            !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
-                            !isFullscreenMode && pictureMode == VideoPictureMode.STRETCH -> 1.16f
-                            else -> 1f
+                    SideEffect {
+                        playbackBridge.activeExoPlayer = exoPlayer
+                        playbackBridge.measuredVideoAspectRatio = measuredVideoAspectRatio
+                        playbackBridge.bufferedPositionMsProvider = { exoPlayer.bufferedPosition.coerceAtLeast(0L) }
+                        playbackBridge.playOrResume = ::resumeOrPlay
+                        playbackBridge.pause = ::pausePlayback
+                        playbackBridge.seekTo = { targetMs ->
+                            exoPlayer.seekTo(targetMs)
+                            livePositionRef.set(targetMs)
+                            secondarySubtitleClockMs.longValue = targetMs
+                            if (showControls) currentPositionMs = targetMs
+                            activeSkipSegment = skipTimes.activeSegmentAt(targetMs)
+                            resumePositionRef.longValue = targetMs
                         }
-                        val baseScaleY = when {
-                            effectiveInPip -> 1f
-                            !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
-                            else -> 1f
+                        playbackBridge.doubleTapSeek = ::performDoubleTapSeek
+                        playbackBridge.skipSegment = ::skipSegmentTo
+                        playbackBridge.enterPip = ::enterPipMode
+                    }
+    } else {
+        LaunchedEffect(Unit) {
+            playbackBridge.activeExoPlayer = null
+            playbackBridge.bufferedPositionMsProvider = { 0L }
+            enterPipTrigger = null
+        }
+    }
+
+    val sharedVideoSurface = remember(playerView, subtitleHostView) {
+        movableContentOf {
+            val baseScaleX = when {
+                effectiveInPip -> 1f
+                pictureMode == VideoPictureMode.CLASSIC_4_3 -> 0.75f
+                !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
+                !isFullscreenMode && pictureMode == VideoPictureMode.STRETCH -> 1.16f
+                else -> 1f
+            }
+            val baseScaleY = when {
+                effectiveInPip -> 1f
+                !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
+                else -> 1f
+            }
+            val zoomFactor = if (effectiveInPip) 1f else videoZoom
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .onSizeChanged { size ->
+                        if (size.width > 0 && size.height > 0 && density > 0f) {
+                            viewportWidthDp = size.width / density
+                            viewportHeightDp = size.height / density
                         }
-                        val zoomFactor = if (effectiveInPip) 1f else videoZoom
-
-                        Box(
-                            modifier = modifier
-                                .clipToBounds()
-                                .onSizeChanged { size ->
-                                    if (size.width > 0 && size.height > 0 && density > 0f) {
-                                        viewportWidthDp = size.width / density
-                                        viewportHeightDp = size.height / density
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AndroidView(
-                                factory = {
-                                    (playerView.parent as? ViewGroup)?.removeView(playerView)
-                                    playerView
-                                },
-                                update = { pv ->
-                                    if (pv.player != exoPlayer) pv.player = exoPlayer
-                                    val targetResize = if (effectiveInPip) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    } else {
-                                        pictureMode.exoResizeMode
-                                    }
-                                    val sizeChangedBefore = pv.resizeMode != targetResize
-                                    ensurePlayerViewCentered(pv, targetResize)
-                                    val showCaptions = subtitlesEnabled && selectedSubtitleTrack != "Off"
-                                    pv.subtitleView?.let { sv ->
-                                        val targetVis = if (showCaptions) View.VISIBLE else View.GONE
-                                        val targetAlpha = if (showCaptions) 1f else 0f
-                                        if (sv.visibility != targetVis || sv.alpha != targetAlpha) {
-                                            if (!showCaptions) sv.setCues(emptyList())
-                                            sv.alpha = targetAlpha
-                                            sv.visibility = targetVis
-                                        }
-                                    }
-                                    if (sizeChangedBefore) {
-                                        pv.requestLayout()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = baseScaleX * zoomFactor
-                                        scaleY = baseScaleY * zoomFactor
-                                    }
-                            )
-
-                            val secondaryLine = activeSecondaryText
-                            if (!effectiveInPip && !secondaryLine.isNullOrBlank()) {
-                                SecondarySubtitleBanner(
-                                    text = secondaryLine,
-                                    textColor = Color(captionStyle.textColor.argb),
-                                    backgroundArgb = captionStyle.background.argb,
-                                    isBold = captionStyle.isBold,
-                                    compact = !isFullscreenMode,
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(
-                                            top = if (isFullscreenMode && !showControls) 18.dp else 10.dp,
-                                            start = 20.dp,
-                                            end = 20.dp
-                                        )
-                                )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = {
+                        (playerView.parent as? ViewGroup)?.removeView(playerView)
+                        playerView
+                    },
+                    update = { pv ->
+                        val targetPlayer = playbackBridge.activeExoPlayer
+                        if (pv.player !== targetPlayer) pv.player = targetPlayer
+                        val targetResize = if (effectiveInPip) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        } else {
+                            pictureMode.exoResizeMode
+                        }
+                        val sizeChangedBefore = pv.resizeMode != targetResize
+                        ensurePlayerViewCentered(pv, targetResize)
+                        ensureSubtitleParentForMode(
+                            playerView = pv,
+                            unscaledSubtitleHost = subtitleHostView,
+                            useUnscaledOverlay = !effectiveInPip
+                        )
+                        val showCaptions = subtitlesEnabled && selectedSubtitleTrack != "Off"
+                        pv.subtitleView?.let { sv ->
+                            val targetVis = if (showCaptions) View.VISIBLE else View.GONE
+                            val targetAlpha = if (showCaptions) 1f else 0f
+                            if (sv.visibility != targetVis || sv.alpha != targetAlpha) {
+                                if (!showCaptions) sv.setCues(emptyList())
+                                sv.alpha = targetAlpha
+                                sv.visibility = targetVis
                             }
                         }
-                    }
+                        if (sizeChangedBefore) {
+                            pv.requestLayout()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = baseScaleX * zoomFactor
+                            scaleY = baseScaleY * zoomFactor
+                        }
+                )
 
-                    // ══════════════════════════════════════════════════════════════
-                    // CONDITIONAL LAYOUT: PIP FULL-BLEED VS PORTRAIT INLINE VS FULLSCREEN (PORTRAIT OR LANDSCAPE)
-                    // ══════════════════════════════════════════════════════════════
+                if (!effectiveInPip) {
+                    val subtitleInsetsModifier = if (isFullscreenMode && isLandscape) {
+                        Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    } else {
+                        Modifier
+                    }
+                    AndroidView(
+                        factory = {
+                            (subtitleHostView.parent as? ViewGroup)?.removeView(subtitleHostView)
+                            subtitleHostView
+                        },
+                        update = { host ->
+                            ensureSubtitleParentForMode(
+                                playerView = playerView,
+                                unscaledSubtitleHost = host,
+                                useUnscaledOverlay = true
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(subtitleInsetsModifier)
+                    )
+                }
+
+                if (!effectiveInPip && subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()) {
+                    val isTabletViewport = (viewportHeightDp >= 600f && viewportWidthDp >= 600f)
+                    val isCompactViewport = !isFullscreenMode || viewportWidthDp in 1f..679f || viewportHeightDp in 1f..369f
+                    val secondaryTopOffset = when {
+                        !isFullscreenMode -> if (showControls) 44.dp else 10.dp
+                        showControls && isTabletViewport -> 74.dp
+                        showControls && isCompactViewport -> 54.dp
+                        showControls -> 64.dp
+                        isTabletViewport -> 24.dp
+                        else -> 16.dp
+                    }
+                    val secondaryCutoutModifier = if (isFullscreenMode) {
+                        if (isLandscape) {
+                            Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        } else {
+                            Modifier.windowInsetsPadding(WindowInsets.displayCutout)
+                        }
+                    } else {
+                        Modifier
+                    }
+                    SecondarySubtitleOverlay(
+                        positionState = secondarySubtitleClockMs,
+                        secondaryCues = secondaryCues,
+                        enabled = true,
+                        trackLabel = secondarySubtitleTrack,
+                        textColor = Color(captionStyle.textColor.argb),
+                        backgroundArgb = captionStyle.background.argb,
+                        isBold = captionStyle.isBold,
+                        compact = !isFullscreenMode || isCompactViewport,
+                        tablet = isFullscreenMode && isTabletViewport,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .then(secondaryCutoutModifier)
+                            .padding(
+                                top = secondaryTopOffset,
+                                start = if (isFullscreenMode && isLandscape) 32.dp else 18.dp,
+                                end = if (isFullscreenMode && isLandscape) 32.dp else 18.dp
+                            )
+                    )
+                }
+            }
+        }
+    }
+
+    val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
+
+    val inlineQualityLabel = remember(
+        selectedServer,
+        activeVideoTrack,
+        selectedVideoTrackKey
+    ) {
+        VideoQualitySelector.resolveQualityChipLabel(
+            activeVideoShortLabel = activeVideoTrack?.shortLabel,
+            selectedServerName = selectedServer?.name
+        )
+    }
+    val inlineSubtitleLabel = if (!subtitlesEnabled || selectedSubtitleTrack == "Off") "Off" else "Subtitles"
+    val inlineEnhanceLabel = if (isVideoEnhanced) qualityBadgeText else "Enhance"
+    val inlineStatus = when (val res = resolutionState) {
+        is StreamResolutionState.Loading -> InlinePlayerStatus.Loading(res.message, activePluginLabel)
+        is StreamResolutionState.Error -> InlinePlayerStatus.Error(res.message, availableServers.isNotEmpty())
+        is StreamResolutionState.Success -> InlinePlayerStatus.Ready
+    }
+    val inlineUiState = InlinePlayerUiState(
+        episodeNumber = episode.episodeNumber,
+        episodeHeading = formattedEpisodeHeading,
+        animeTitle = anime.title,
+        isPlaying = isPlaying,
+        showControls = showControls,
+        currentPositionMs = currentPositionMs,
+        durationMs = durationMs,
+        bufferedPositionMs = if (showControls) playbackBridge.bufferedPositionMsProvider() else 0L,
+        seekSegments = seekSegments,
+        qualityLabel = inlineQualityLabel,
+        subtitleLabel = inlineSubtitleLabel,
+        audioLabel = activeAudioShortLabel,
+        enhanceLabel = inlineEnhanceLabel,
+        isVideoEnhanced = isVideoEnhanced,
+        subtitlesEnabled = subtitlesEnabled,
+        playbackSpeed = playbackSpeed,
+        hasPreviousEpisode = onPreviousEpisode != null,
+        hasNextEpisode = onNextEpisode != null,
+        nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
+        nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null,
+        status = inlineStatus
+    )
+
+    val inlineSlots = if (shouldRenderInline) {
+        InlinePlayerSlots(
+            playingEpisodeNumber = episode.episodeNumber,
+            viewport = { slotModifier ->
+                InlinePlayerViewport(
+                    state = inlineUiState,
+                    dynamicColor = dynamicColor,
+                    videoSurface = {
+                        if (activeStream != null) {
+                            sharedVideoSurface()
+                        }
+                    },
+                    videoOverlayExtras = {
+                        DoubleTapSeekOverlay(
+                            side = doubleTapSeekSide,
+                            seconds = doubleTapSeekSeconds,
+                            compact = true
+                        )
+                        SkipSegmentOverlay(
+                            segment = activeSkipSegment,
+                            compact = true,
+                            bottomPadding = if (showControls) 56.dp else 12.dp,
+                            endPadding = 12.dp,
+                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                        )
+                        AutoSkipUndoOverlay(
+                            undoState = pendingUndoSkip,
+                            compact = true,
+                            bottomPadding = if (showControls) 56.dp else 12.dp,
+                            endPadding = 12.dp,
+                            onUndo = { (_, originalPosMs) ->
+                                playbackBridge.seekTo(originalPosMs)
+                                pendingUndoSkip = null
+                                aspectRatioToastMessage = "Restored before skip"
+                            }
+                        )
+                    },
+                    onCloseClick = onDismiss,
+                    onFullscreenClick = { enterFullscreen() },
+                    onPipClick = { playbackBridge.enterPip() },
+                    onSettingsClick = { showSettingsSheet = true },
+                    onToggleControls = { showControls = !showControls },
+                    onPlayPauseToggle = {
+                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
+                    },
+                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
+                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
+                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
+                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
+                    onSeekTo = { targetMs -> playbackBridge.seekTo(targetMs) },
+                    onRetryClick = { resolveStream() },
+                    onSwitchSourceClick = { showSourceSheet = true },
+                    onServersClick = { showStreamsSheet = true },
+                    modifier = slotModifier
+                )
+            },
+            controlsBar = {
+                InlinePlayerControlsBar(
+                    state = inlineUiState,
+                    onQualityClick = { showStreamsSheet = true },
+                    onSubtitlesClick = { showSubtitlesSheet = true },
+                    onAudioClick = { showAudioSheet = true },
+                    onSpeedClick = { showSpeedSheet = true },
+                    onEnhanceClick = { showEnhanceSheet = true },
+                    onPreviousEpisodeClick = { onPreviousEpisode?.invoke() },
+                    onNextEpisodeClick = { onNextEpisode?.invoke() }
+                )
+            }
+        )
+    } else {
+        null
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        content(inlineSlots)
+
+        if (!shouldRenderInline) {
+            KAnimeTheme(
+                darkTheme = true,
+                dynamicColor = dynamicColor,
+                updateSystemBars = false,
+                animateTransition = false
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim)
+                        .pointerInput(Unit) {}
+                ) {
                     if (effectiveInPip) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.scrim)
+                                .background(MaterialTheme.colorScheme.scrim),
+                            contentAlignment = Alignment.Center
                         ) {
-                            VideoSurface(modifier = Modifier.fillMaxSize())
+                            if (activeStream != null) {
+                                sharedVideoSurface()
+                            } else {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                         }
                     } else if (!isFullscreenMode) {
-                        // ──────────────────────────────────────────────────────────
-                        // PORTRAIT MODE — Wired to KanimePortraitPlayerScreen
-                        // ──────────────────────────────────────────────────────────
-                        val fallbackDuration = anime.duration.ifBlank { if (durationMs > 0L) formatTime(durationMs) else "24:00" }
-                        val portraitEpisodes = remember(anime, fallbackDuration, spoilers) {
-                            anime.episodeList.map { it.toPlayerEpisode(anime, fallbackDuration, spoilers) }
-                        }
-                        val currentPortraitEpisode = remember(portraitEpisodes, episode, anime, durationMs, spoilers) {
-                            portraitEpisodes.firstOrNull { it.number == episode.episodeNumber }
-                                ?: episode.toPlayerEpisode(
-                                    anime, if (durationMs > 0L) formatTime(durationMs) else fallbackDuration, spoilers
-                                )
-                        }
-
-                        val portraitQualityChipLabel = remember(selectedServer, qualityBadgeText, isVideoEnhanced) {
-                            when {
-                                isVideoEnhanced -> "A4K"
-                                selectedServer != null -> selectedServer!!.name
-                                else -> "Quality"
+                        when (val state = resolutionState) {
+                            is StreamResolutionState.Loading, is StreamResolutionState.Error -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .statusBarsPadding()
+                                ) {
+                                    InlinePlayerViewport(
+                                        state = inlineUiState,
+                                        dynamicColor = dynamicColor,
+                                        videoSurface = {},
+                                        onCloseClick = onDismiss,
+                                        onFullscreenClick = { enterFullscreen() },
+                                        onPipClick = {},
+                                        onSettingsClick = { showSettingsSheet = true },
+                                        onToggleControls = {},
+                                        onPlayPauseToggle = {},
+                                        onRewind10 = {},
+                                        onForward10 = {},
+                                        onDoubleTapLeft = {},
+                                        onDoubleTapRight = {},
+                                        onSeekTo = {},
+                                        onRetryClick = { resolveStream() },
+                                        onSwitchSourceClick = { showSourceSheet = true },
+                                        onServersClick = { showStreamsSheet = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f)
+                                    )
+                                }
                             }
-                        }
+                            is StreamResolutionState.Success -> {
+                                val fallbackDuration = anime.duration.ifBlank { if (durationMs > 0L) formatTime(durationMs) else "24:00" }
+                                val portraitEpisodes = remember(anime, fallbackDuration, spoilers) {
+                                    anime.episodeList.map { it.toPlayerEpisode(anime, fallbackDuration, spoilers) }
+                                }
+                                val currentPortraitEpisode = remember(portraitEpisodes, episode, anime, durationMs, spoilers) {
+                                    portraitEpisodes.firstOrNull { it.number == episode.episodeNumber }
+                                        ?: episode.toPlayerEpisode(
+                                            anime, if (durationMs > 0L) formatTime(durationMs) else fallbackDuration, spoilers
+                                        )
+                                }
 
-                        val portraitSubtitleChipLabel = remember(subtitlesEnabled, selectedSubtitleTrack) {
-                            if (!subtitlesEnabled || selectedSubtitleTrack == "Off") {
-                                "Off"
-                            } else {
-                                "Subtitles"
-                            }
-                        }
+                                val portraitQualityChipLabel = remember(selectedServer, activeVideoTrack) {
+                                    VideoQualitySelector.resolveQualityChipLabel(
+                                        activeVideoShortLabel = activeVideoTrack?.shortLabel,
+                                        selectedServerName = selectedServer?.name
+                                    )
+                                }
 
-                        // Tip: If your Anime data class has a rating/score field (e.g. anime.rating),
-                        // replace qualityBadgeText below with anime.rating.ifBlank { qualityBadgeText }
-                        val portraitUiState = KanimePlayerUiState(
-                            animeId = anime.id,
-                            animeTitle = anime.title,
-                            animePosterUrl = anime.coverUrl,
-                            rating = qualityBadgeText,
-                            currentEpisode = currentPortraitEpisode,
-                            episodes = portraitEpisodes.ifEmpty { listOf(currentPortraitEpisode) },
-                            isPlaying = isPlaying,
-                            showControls = showControls,
-                            currentPositionMs = currentPositionMs,
-                            durationMs = durationMs,
-                            currentQualityLabel = portraitQualityChipLabel,
-                            currentSubtitleLabel = portraitSubtitleChipLabel,
-                            playbackSpeed = playbackSpeed,
-                            hasNextEpisode = onNextEpisode != null,
-                            nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
-                            nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null,
-                            nextAiringTitle = upcomingMetaEpisode?.title,
-                            nextAiringSummary = upcomingMetaEpisode?.summary,
-                            nextAiringThumbnailUrl = upcomingCountdownThumb,
-                            totalEpisodes = anime.episodes.takeIf { it > 0 },
-                            animeDuration = anime.duration,
-                            animeStudio = anime.studio,
-                            isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status)
-                        )
+                                val portraitSubtitleChipLabel = remember(subtitlesEnabled, selectedSubtitleTrack) {
+                                    if (!subtitlesEnabled || selectedSubtitleTrack == "Off") {
+                                        "Off"
+                                    } else {
+                                        "Subtitles"
+                                    }
+                                }
 
-                        KanimePortraitPlayerScreen(
-                            state = portraitUiState,
-                            videoSurface = {
-                                VideoSurface(modifier = Modifier.fillMaxSize())
-                            },
-                            videoOverlayExtras = {
-                                DoubleTapSeekOverlay(
-                                    side = doubleTapSeekSide,
-                                    seconds = doubleTapSeekSeconds,
-                                    compact = true
+                                val portraitUiState = KanimePlayerUiState(
+                                    animeId = anime.id,
+                                    animeTitle = anime.title,
+                                    animePosterUrl = anime.coverUrl,
+                                    rating = qualityBadgeText,
+                                    currentEpisode = currentPortraitEpisode,
+                                    episodes = portraitEpisodes.ifEmpty { listOf(currentPortraitEpisode) },
+                                    isPlaying = isPlaying,
+                                    showControls = showControls,
+                                    currentPositionMs = currentPositionMs,
+                                    durationMs = durationMs,
+                                    currentQualityLabel = portraitQualityChipLabel,
+                                    currentSubtitleLabel = portraitSubtitleChipLabel,
+                                    playbackSpeed = playbackSpeed,
+                                    hasNextEpisode = onNextEpisode != null,
+                                    nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
+                                    nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null,
+                                    nextAiringTitle = upcomingMetaEpisode?.title,
+                                    nextAiringSummary = upcomingMetaEpisode?.summary,
+                                    nextAiringThumbnailUrl = upcomingCountdownThumb,
+                                    totalEpisodes = anime.episodes.takeIf { it > 0 },
+                                    animeDuration = anime.duration,
+                                    animeStudio = anime.studio,
+                                    isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status)
                                 )
-                                SkipSegmentOverlay(
-                                    segment = activeSkipSegment,
-                                    compact = true,
-                                    bottomPadding = if (showControls) 56.dp else 12.dp,
-                                    endPadding = 12.dp,
-                                    onSkip = ::skipSegmentTo
-                                )
-                                AutoSkipUndoOverlay(
-                                    undoState = pendingUndoSkip,
-                                    compact = true,
-                                    bottomPadding = if (showControls) 56.dp else 12.dp,
-                                    endPadding = 12.dp,
-                                    onUndo = { (_, originalPosMs) ->
-                                        exoPlayer.seekTo(originalPosMs)
-                                        currentPositionMs = originalPosMs
-                                        resumePositionRef.longValue = originalPosMs
-                                        pendingUndoSkip = null
-                                        aspectRatioToastMessage = "Restored before skip"
+
+                                KanimePortraitPlayerScreen(
+                                    state = portraitUiState,
+                                    videoSurface = {
+                                        sharedVideoSurface()
+                                    },
+                                    videoOverlayExtras = {
+                                        DoubleTapSeekOverlay(
+                                            side = doubleTapSeekSide,
+                                            seconds = doubleTapSeekSeconds,
+                                            compact = true
+                                        )
+                                        SkipSegmentOverlay(
+                                            segment = activeSkipSegment,
+                                            compact = true,
+                                            bottomPadding = if (showControls) 56.dp else 12.dp,
+                                            endPadding = 12.dp,
+                                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                                        )
+                                        AutoSkipUndoOverlay(
+                                            undoState = pendingUndoSkip,
+                                            compact = true,
+                                            bottomPadding = if (showControls) 56.dp else 12.dp,
+                                            endPadding = 12.dp,
+                                            onUndo = { (_, originalPosMs) ->
+                                                playbackBridge.seekTo(originalPosMs)
+                                                pendingUndoSkip = null
+                                                aspectRatioToastMessage = "Restored before skip"
+                                            }
+                                        )
+                                    },
+                                    onBack = onDismiss,
+                                    onCastClick = {
+                                        aspectRatioToastMessage = "Searching for Google Cast devices..."
+                                    },
+                                    onSettingsClick = { showSettingsSheet = true },
+                                    onFullscreenClick = { enterFullscreen() },
+                                    onToggleControls = { showControls = !showControls },
+                                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
+                                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
+                                    onPlayPauseToggle = {
+                                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
+                                    },
+                                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
+                                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
+                                    onSeekTo = { targetMs -> playbackBridge.seekTo(targetMs) },
+                                    onRatingBadgeClick = { showEnhanceSheet = true },
+                                    onQualityClick = { showStreamsSheet = true },
+                                    onSubtitlesClick = { showSubtitlesSheet = true },
+                                    onSpeedClick = { showSpeedSheet = true },
+                                    onCountdownElapsed = { countdownRefreshNonce += 1 },
+                                    onNextEpisodeClick = { onNextEpisode?.invoke() },
+                                    onEpisodeSelect = { selected ->
+                                        anime.episodeList
+                                            .firstOrNull { it.episodeNumber == selected.number }
+                                            ?.let { ep ->
+                                                if (ep.episodeNumber != episode.episodeNumber) {
+                                                    onSelectEpisode?.invoke(ep)
+                                                }
+                                            }
                                     }
                                 )
-                            },
-                            onBack = onDismiss,
-                            onCastClick = {
-                                aspectRatioToastMessage = "Searching for Google Cast devices..."
-                            },
-                            onSettingsClick = { showSettingsSheet = true },
-                            onFullscreenClick = {
-                                isPortraitFullscreen = false
-                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                            },
-                            onToggleControls = { showControls = !showControls },
-                            onDoubleTapLeft = { performDoubleTapSeek(-10) },
-                            onDoubleTapRight = { performDoubleTapSeek(+10) },
-                            onPlayPauseToggle = {
-                                if (isPlaying) pausePlayback() else resumeOrPlay()
-                            },
-                            onRewind10 = { performDoubleTapSeek(-10) },
-                            onForward10 = { performDoubleTapSeek(+10) },
-                            onSeekTo = { targetMs ->
-                                exoPlayer.seekTo(targetMs)
-                                currentPositionMs = targetMs
-                                resumePositionRef.longValue = targetMs
-                            },
-                            onRatingBadgeClick = { showEnhanceSheet = true },
-                            onQualityClick = { showStreamsSheet = true },
-                            onSubtitlesClick = { showSubtitlesSheet = true },
-                            onSpeedClick = { showSpeedSheet = true },
-                            onCountdownElapsed = { countdownRefreshNonce += 1 },
-                            onNextEpisodeClick = { onNextEpisode?.invoke() },
-                            onEpisodeSelect = { selected ->
-                                anime.episodeList
-                                    .firstOrNull { it.episodeNumber == selected.number }
-                                    ?.let { ep ->
-                                        if (ep.episodeNumber != episode.episodeNumber) {
-                                            onSelectEpisode?.invoke(ep)
-                                        }
-                                    }
                             }
-                        )
+                        }
                     } else {
-                        // ──────────────────────────────────────────────────────────
-                        // LANDSCAPE MODE — Wired to KanimeLandscapePlayerScreen
-                        // ──────────────────────────────────────────────────────────
-                        val landscapeQualityOptions = remember(
-                            embeddedVideoTracks,
-                            selectedVideoTrackKey,
-                            availableServers,
-                            selectedServer,
-                            autoSelectStream,
-                            selectedAudioType
-                        ) {
-                            val matchingServers = availableServers
-                                .filter { it.type.equals(selectedAudioType, ignoreCase = true) }
-                                .ifEmpty { availableServers }
-                                .distinctBy { it.name }
-                                .take(4)
-
-                            val list = mutableListOf<LandscapePillOption>()
-                            if (embeddedVideoTracks.size >= 2) {
-                                list.add(
-                                    LandscapePillOption(
-                                        id = "vid:auto",
-                                        label = "Auto (Max)",
-                                        isSelected = selectedVideoTrackKey == null
-                                    )
-                                )
-                                embeddedVideoTracks.take(4).forEach { vt ->
-                                    list.add(
-                                        LandscapePillOption(
-                                            id = "vid:${vt.key}",
-                                            label = vt.shortLabel,
-                                            isSelected = selectedVideoTrackKey == vt.key
+                        when (val state = resolutionState) {
+                            is StreamResolutionState.Loading -> {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .safeDrawingPadding()
+                                            .padding(horizontal = 24.dp, vertical = 24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            strokeWidth = 3.dp,
+                                            modifier = Modifier.size(54.dp)
                                         )
-                                    )
-                                }
-                                matchingServers.take(3).forEach { srv ->
-                                    list.add(
-                                        LandscapePillOption(
-                                            id = "srv:${srv.sourceId}",
-                                            label = srv.name,
-                                            isSelected = selectedServer?.sourceId == srv.sourceId
+                                        Spacer(modifier = Modifier.height(20.dp))
+                                        Text(
+                                            text = anime.title,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 360.dp)
                                         )
-                                    )
-                                }
-                            } else {
-                                list.add(
-                                    LandscapePillOption(
-                                        id = "auto",
-                                        label = "Auto",
-                                        isSelected = autoSelectStream && selectedServer == null
-                                    )
-                                )
-                                matchingServers.forEach { srv ->
-                                    list.add(
-                                        LandscapePillOption(
-                                            id = "srv:${srv.sourceId}",
-                                            label = srv.name,
-                                            isSelected = selectedServer?.sourceId == srv.sourceId
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = formattedEpisodeHeading,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 360.dp)
                                         )
-                                    )
-                                }
-                            }
-                            list
-                        }
-
-                        val landscapeSubtitleOptions = remember(
-                            resolutionState,
-                            useOpenSubtitle,
-                            activeSubtitlePlugin,
-                            openSubtitleTracks,
-                            embeddedTextTrackLabels,
-                            subtitlesEnabled,
-                            selectedSubtitleTrack
-                        ) {
-                            val sourceSubs = filterPlayableSourceSubtitles(
-                                (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
-                            )
-
-                            val trackLabels = mutableListOf<String>()
-                            if (useOpenSubtitle && activeSubtitlePlugin != null) {
-                                openSubtitleTracks.forEach { sub ->
-                                    if (trackLabels.none { it.equals(sub.lang, ignoreCase = true) }) {
-                                        trackLabels.add(sub.lang)
-                                    }
-                                }
-                            }
-                            sourceSubs.forEach { sub ->
-                                if (trackLabels.none { it.equals(sub.lang, ignoreCase = true) }) {
-                                    trackLabels.add(sub.lang)
-                                }
-                            }
-                            embeddedTextTrackLabels.forEach { lbl ->
-                                if (trackLabels.none { it.equals(lbl, ignoreCase = true) }) {
-                                    trackLabels.add(lbl)
-                                }
-                            }
-                            if (trackLabels.isEmpty()) {
-                                trackLabels.add("English [CC]")
-                            }
-
-                            val seenShort = mutableMapOf<String, Int>()
-                            buildList {
-                                add(
-                                    LandscapePillOption(
-                                        id = "Off",
-                                        label = "Off",
-                                        isSelected = !subtitlesEnabled
-                                    )
-                                )
-                                trackLabels.take(10).forEach { rawLabel ->
-                                    val baseShort = formatShortSubtitleLabel(rawLabel)
-                                    val count = seenShort[baseShort.lowercase(Locale.ROOT)] ?: 0
-                                    seenShort[baseShort.lowercase(Locale.ROOT)] = count + 1
-                                    val displayLabel = if (count == 0) baseShort else "$baseShort #${count + 1}"
-                                    add(
-                                        LandscapePillOption(
-                                            id = rawLabel,
-                                            label = displayLabel,
-                                            isSelected = subtitlesEnabled && selectedSubtitleTrack.equals(rawLabel, ignoreCase = true)
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Text(
+                                            text = state.message,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 340.dp)
                                         )
-                                    )
-                                }
-                            }
-                        }
-
-                        val landscapeAudioOptions = remember(embeddedAudioTracks, selectedEmbeddedAudioKey, availableServers, selectedAudioType) {
-                            if (embeddedAudioTracks.size > 1) {
-                                embeddedAudioTracks.map { track ->
-                                    LandscapePillOption(
-                                        id = "emb:${track.key}",
-                                        label = track.shortLanguage,
-                                        isSelected = track.key == selectedEmbeddedAudioKey ||
-                                            (selectedEmbeddedAudioKey == null && track.isSelected)
-                                    )
-                                }
-                            } else {
-                                val serverTypes = availableServers
-                                    .map { it.type.trim().lowercase().ifBlank { "sub" } }
-                                    .distinct()
-                                    .sortedBy { audioLanguageSortOrder(it) }
-                                    .ifEmpty { listOf(selectedAudioType.lowercase()) }
-
-                                serverTypes.map { typeKey ->
-                                    LandscapePillOption(
-                                        id = "srv:$typeKey",
-                                        label = audioTypeShortLanguage(typeKey),
-                                        isSelected = selectedAudioType.equals(typeKey, ignoreCase = true)
-                                    )
-                                }
-                            }
-                        }
-
-                        val landscapeQualityChipLabel = remember(
-                            selectedServer,
-                            activeVideoTrack,
-                            selectedVideoTrackKey,
-                            isVideoEnhanced,
-                            animeTarget4kEnabled
-                        ) {
-                            when {
-                                isVideoEnhanced -> if (animeTarget4kEnabled) "4K" else "A4K"
-                                selectedVideoTrackKey != null && activeVideoTrack != null -> activeVideoTrack.shortLabel
-                                selectedServer != null && activeVideoTrack != null -> "${selectedServer!!.name} • ${activeVideoTrack.shortLabel}"
-                                selectedServer != null -> selectedServer!!.name
-                                else -> "Quality"
-                            }
-                        }
-
-                        val hasExternalSubsForSync = (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) ||
-                            filterPlayableSourceSubtitles(stream.subtitles).isNotEmpty()
-                        val landscapeUiState = KanimeLandscapeUiState(
-                            episodeHeading = formattedEpisodeHeading,
-                            animeTitle = anime.title,
-                            qualityBadgeText = qualityBadgeText,
-                            isVideoEnhanced = isVideoEnhanced,
-                            isPlaying = isPlaying,
-                            showControls = showControls,
-                            isControlsLocked = isControlsLocked,
-                            showPlaybackSettings = showPlaybackSettingsModal,
-                            currentPositionMs = currentPositionMs,
-                            durationMs = durationMs,
-                            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
-                            seekSegments = seekSegments,
-                            qualityLabel = landscapeQualityChipLabel,
-                            subtitleLabel = if (subtitlesEnabled && selectedSubtitleTrack != "Off") "Subtitles" else "Off",
-                            playbackSpeed = playbackSpeed,
-                            hasPreviousEpisode = onPreviousEpisode != null,
-                            hasNextEpisode = onNextEpisode != null,
-                            isSubtitlesEnabled = subtitlesEnabled,
-                            showSyncSubtitlePill = subtitlesEnabled && hasExternalSubsForSync,
-                            syncSubtitleLabel = stringResource(R.string.player_subtitle_sync_line),
-                            isAspectRatioModified = pictureMode != VideoPictureMode.FIT || videoZoom > 1.01f,
-                            qualityOptions = landscapeQualityOptions,
-                            subtitleOptions = landscapeSubtitleOptions,
-                            audioOptions = landscapeAudioOptions,
-                            enhancementSubtitle = animeEnhancementStatus?.detailLabel()
-                                ?: "Improve video quality (if available)",
-                            gestureType = gestureType,
-                            gestureLevel = gestureLevel,
-                            nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
-                            nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null
-                        )
-
-                        KanimeLandscapePlayerScreen(
-                            state = landscapeUiState,
-                            videoSurface = {
-                                VideoSurface(modifier = Modifier.fillMaxSize())
-                            },
-                            videoOverlayExtras = {
-                                DoubleTapSeekOverlay(
-                                    side = doubleTapSeekSide,
-                                    seconds = doubleTapSeekSeconds,
-                                    compact = false
-                                )
-                                SkipSegmentOverlay(
-                                    segment = if (isControlsLocked || showPlaybackSettingsModal) null else activeSkipSegment,
-                                    compact = false,
-                                    bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
-                                    endPadding = 28.dp,
-                                    onSkip = ::skipSegmentTo
-                                )
-                                AutoSkipUndoOverlay(
-                                    undoState = if (isControlsLocked || showPlaybackSettingsModal) null else pendingUndoSkip,
-                                    compact = false,
-                                    bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
-                                    endPadding = 28.dp,
-                                    onUndo = { (_, originalPosMs) ->
-                                        exoPlayer.seekTo(originalPosMs)
-                                        currentPositionMs = originalPosMs
-                                        resumePositionRef.longValue = originalPosMs
-                                        pendingUndoSkip = null
-                                        aspectRatioToastMessage = "Restored before skip"
-                                    }
-                                )
-                            },
-                            onBack = {
-                                showPlaybackSettingsModal = false
-                                isControlsLocked = false
-                                isPortraitFullscreen = false
-                                if (isLandscape) {
-                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                }
-                            },
-                            onToggleControls = {
-                                if (!isControlsLocked) {
-                                    showControls = !showControls
-                                } else {
-                                    showControls = true
-                                }
-                            },
-                            onDoubleTapLeft = { performDoubleTapSeek(-10) },
-                            onDoubleTapRight = { performDoubleTapSeek(+10) },
-                            onVerticalDragStart = { isLeftSide ->
-                                if (isLeftSide) {
-                                    gestureType = "brightness"
-                                    gestureLevel = brightness
-                                } else {
-                                    gestureType = "volume"
-                                    gestureLevel = volume.toFloat() / maxVolume.toFloat()
-                                }
-                            },
-                            onVerticalDragDelta = { dragAmount ->
-                                if (gestureType == "brightness") {
-                                    brightness = (brightness - (dragAmount / 350f)).coerceIn(0.01f, 1.0f)
-                                    gestureLevel = brightness
-                                    activity?.window?.attributes = activity.window.attributes.apply {
-                                        screenBrightness = brightness
-                                    }
-                                } else if (gestureType == "volume") {
-                                    val step = -(dragAmount / 25f).toInt()
-                                    val newVol = (volume + step).coerceIn(0, maxVolume)
-                                    if (newVol != volume) {
-                                        volume = newVol
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
-                                        gestureLevel = volume.toFloat() / maxVolume.toFloat()
-                                    }
-                                }
-                            },
-                            onPlayPauseToggle = {
-                                if (isPlaying) pausePlayback() else resumeOrPlay()
-                            },
-                            onRewind10 = { performDoubleTapSeek(-10) },
-                            onForward10 = { performDoubleTapSeek(+10) },
-                            onPreviousEpisode = { onPreviousEpisode?.invoke() },
-                            onNextEpisode = { onNextEpisode?.invoke() },
-                            onSeekTo = { newPos ->
-                                exoPlayer.seekTo(newPos)
-                                currentPositionMs = newPos
-                                resumePositionRef.longValue = newPos
-                            },
-                            onToggleLock = {
-                                showPlaybackSettingsModal = false
-                                isControlsLocked = !isControlsLocked
-                            },
-                            onTogglePlaybackSettings = {
-                                showPlaybackSettingsModal = !showPlaybackSettingsModal
-                                if (showPlaybackSettingsModal) {
-                                    showControls = true
-                                }
-                            },
-                            onDismissPlaybackSettings = {
-                                showPlaybackSettingsModal = false
-                            },
-                            onQualityBadgeClick = {
-                                showPlaybackSettingsModal = false
-                                showEnhanceSheet = true
-                            },
-                            onEnhanceIconClick = {
-                                showPlaybackSettingsModal = false
-                                showEnhanceSheet = true
-                            },
-                            onPictureSheetClick = {
-                                showPlaybackSettingsModal = false
-                                showPictureSheet = true
-                            },
-                            onCycleAspectRatioClick = {
-                                cycleAspectRatio()
-                            },
-                            onQualityChipClick = {
-                                showPlaybackSettingsModal = false
-                                showStreamsSheet = true
-                            },
-                            onSubtitlesChipClick = {
-                                showPlaybackSettingsModal = false
-                                showSubtitlesSheet = true
-                            },
-                            onSpeedChipClick = {
-                                showPlaybackSettingsModal = false
-                                showSpeedSheet = true
-                            },
-                            onAudioRowClick = {
-                                showPlaybackSettingsModal = false
-                                showAudioSheet = true
-                            },
-                            onSyncSubtitleClick = {
-                                syncSubtitleToLine()
-                            },
-                            onPipClick = {
-                                enterPipMode()
-                            },
-                            onRotateScreenClick = {
-                                showPlaybackSettingsModal = false
-                                if (isLandscape) {
-                                    isPortraitFullscreen = true
-                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                } else {
-                                    isPortraitFullscreen = false
-                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                }
-                            },
-                            onExitFullscreenClick = {
-                                showPlaybackSettingsModal = false
-                                isControlsLocked = false
-                                isPortraitFullscreen = false
-                                if (isLandscape) {
-                                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                }
-                            },
-                            onSelectQualityOption = { opt ->
-                                when {
-                                    opt.id == "vid:auto" -> {
-                                        pendingVideoTrackSelection = null
-                                        videoTrackSelectionNonce += 1
-                                        aspectRatioToastMessage = "Video Quality: Auto (Max)"
-                                    }
-                                    opt.id.startsWith("vid:") -> {
-                                        val key = opt.id.removePrefix("vid:")
-                                        embeddedVideoTracks.firstOrNull { it.key == key }?.let { vt ->
-                                            pendingVideoTrackSelection = vt
-                                            videoTrackSelectionNonce += 1
-                                            aspectRatioToastMessage = "Video Quality: ${vt.shortLabel}"
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = activePluginLabel,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
+                                            Spacer(modifier = Modifier.height(14.dp))
+                                            EpisodeCountdownChip(
+                                                episodeNumber = playerNextEp,
+                                                airingAtSec = playerNextAtSec
+                                            )
                                         }
                                     }
-                                    opt.id == "auto" -> {
-                                        autoSelectStream = true
-                                        pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                        selectedVideoTrackKey = null
-                                        embeddedVideoTracks = emptyList()
-                                        selectedServer = null
-                                        resolveStream()
-                                        aspectRatioToastMessage = "Video Quality: Auto"
+                                    IconButton(
+                                        onClick = { exitFullscreen() },
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .safeDrawingPadding()
+                                            .padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = stringResource(R.string.action_back),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
-                                    opt.id.startsWith("srv:") -> {
-                                        val sourceId = opt.id.removePrefix("srv:")
-                                        val srv = availableServers.firstOrNull { it.sourceId == sourceId }
-                                        if (srv != null && selectedServer?.sourceId != srv.sourceId) {
-                                            autoSelectStream = false
-                                            pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                            selectedEmbeddedAudioKey = null
-                                            embeddedAudioTracks = emptyList()
-                                            selectedVideoTrackKey = null
-                                            embeddedVideoTracks = emptyList()
-                                            selectedServer = srv
-                                            resolveStream(srv)
-                                            aspectRatioToastMessage = "Switching server to ${srv.name}"
+                                }
+                            }
+
+                            is StreamResolutionState.Error -> {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .safeDrawingPadding()
+                                            .padding(horizontal = 24.dp, vertical = 24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WarningAmber,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(54.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Text(
+                                            text = "Streaming Unavailable",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = state.message,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.widthIn(max = 420.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(24.dp))
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            FilledTonalButton(onClick = { resolveStream() }) {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Retry")
+                                            }
+                                            Button(onClick = { showSourceSheet = true }) {
+                                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Switch Source")
+                                            }
+                                            if (availableServers.isNotEmpty()) {
+                                                OutlinedButton(onClick = { showStreamsSheet = true }) {
+                                                    Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Servers")
+                                                }
+                                            }
+                                        }
+                                        if (showPlayerCountdown && playerNextEp != null && playerNextAtSec != null) {
+                                            Spacer(modifier = Modifier.height(20.dp))
+                                            Box(modifier = Modifier.widthIn(max = 560.dp)) {
+                                                UpcomingEpisodeCountdownCard(
+                                                    episodeNumber = playerNextEp,
+                                                    airingAtSec = playerNextAtSec,
+                                                    animeTitle = anime.title,
+                                                    thumbnailUrl = upcomingCountdownThumb,
+                                                    coverUrl = anime.coverUrl,
+                                                    episodeTitle = upcomingMetaEpisode?.title,
+                                                    episodeSummary = upcomingMetaEpisode?.summary,
+                                                    totalEpisodes = anime.episodes.takeIf { it > 0 },
+                                                    duration = anime.duration,
+                                                    studio = anime.studio,
+                                                    isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
+                                                    onCountdownElapsed = { countdownRefreshNonce += 1 }
+                                                )
+                                            }
                                         }
                                     }
-                                    else -> {
+                                    IconButton(
+                                        onClick = { exitFullscreen() },
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .safeDrawingPadding()
+                                            .padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = stringResource(R.string.action_back),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+
+                            is StreamResolutionState.Success -> {
+                                val stream = state.stream
+                                val landscapeQualityOptions = remember(
+                                    embeddedVideoTracks,
+                                    selectedVideoTrackKey,
+                                    videoQualityMode,
+                                    availableServers,
+                                    selectedServer,
+                                    autoSelectStream,
+                                    selectedAudioType
+                                ) {
+                                    val matchingServers = availableServers
+                                        .filter { it.type.equals(selectedAudioType, ignoreCase = true) }
+                                        .ifEmpty { availableServers }
+                                        .sortedByDescending { VideoQualitySelector.serverQualityRank(it) }
+                                        .distinctBy { it.name }
+                                        .take(6)
+
+                                    val list = mutableListOf<LandscapePillOption>()
+                                    if (embeddedVideoTracks.size >= 2) {
+                                        list.add(
+                                            LandscapePillOption(
+                                                id = "vid:auto",
+                                                label = "Auto (Max)",
+                                                isSelected = videoQualityMode == VideoQualityMode.AUTO_MAX
+                                            )
+                                        )
+                                        embeddedVideoTracks.take(6).forEach { vt ->
+                                            list.add(
+                                                LandscapePillOption(
+                                                    id = "vid:${vt.key}",
+                                                    label = vt.shortLabel,
+                                                    isSelected = videoQualityMode != VideoQualityMode.AUTO_MAX &&
+                                                        selectedVideoTrackKey == vt.key
+                                                )
+                                            )
+                                        }
+                                        matchingServers.take(3).forEach { srv ->
+                                            list.add(
+                                                LandscapePillOption(
+                                                    id = "srv:${srv.sourceId}",
+                                                    label = srv.name,
+                                                    isSelected = selectedServer?.sourceId == srv.sourceId
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        list.add(
+                                            LandscapePillOption(
+                                                id = "auto",
+                                                label = "Auto",
+                                                isSelected = autoSelectStream && selectedServer == null
+                                            )
+                                        )
+                                        matchingServers.forEach { srv ->
+                                            list.add(
+                                                LandscapePillOption(
+                                                    id = "srv:${srv.sourceId}",
+                                                    label = srv.name,
+                                                    isSelected = selectedServer?.sourceId == srv.sourceId
+                                                )
+                                            )
+                                        }
+                                    }
+                                    list
+                                }
+
+                                val landscapeSubtitleOptions = remember(
+                                    resolutionState,
+                                    useOpenSubtitle,
+                                    activeSubtitlePlugin,
+                                    openSubtitleTracks,
+                                    embeddedTextTrackLabels,
+                                    subtitlesEnabled,
+                                    selectedSubtitleTrack
+                                ) {
+                                    val sourceSubs = filterPlayableSourceSubtitles(
+                                        (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                                    )
+
+                                    val trackLabels = mutableListOf<String>()
+                                    if (useOpenSubtitle && activeSubtitlePlugin != null) {
+                                        openSubtitleTracks.forEach { sub ->
+                                            if (trackLabels.none { it.equals(sub.lang, ignoreCase = true) }) {
+                                                trackLabels.add(sub.lang)
+                                            }
+                                        }
+                                    }
+                                    sourceSubs.forEach { sub ->
+                                        if (trackLabels.none { it.equals(sub.lang, ignoreCase = true) }) {
+                                            trackLabels.add(sub.lang)
+                                        }
+                                    }
+                                    embeddedTextTrackLabels.forEach { lbl ->
+                                        if (trackLabels.none { it.equals(lbl, ignoreCase = true) }) {
+                                            trackLabels.add(lbl)
+                                        }
+                                    }
+                                    if (trackLabels.isEmpty()) {
+                                        trackLabels.add("English [CC]")
+                                    }
+
+                                    val seenShort = mutableMapOf<String, Int>()
+                                    buildList {
+                                        add(
+                                            LandscapePillOption(
+                                                id = "Off",
+                                                label = "Off",
+                                                isSelected = !subtitlesEnabled
+                                            )
+                                        )
+                                        trackLabels.take(10).forEach { rawLabel ->
+                                            val baseShort = formatShortSubtitleLabel(rawLabel)
+                                            val count = seenShort[baseShort.lowercase(Locale.ROOT)] ?: 0
+                                            seenShort[baseShort.lowercase(Locale.ROOT)] = count + 1
+                                            val displayLabel = if (count == 0) baseShort else "$baseShort #${count + 1}"
+                                            add(
+                                                LandscapePillOption(
+                                                    id = rawLabel,
+                                                    label = displayLabel,
+                                                    isSelected = subtitlesEnabled && selectedSubtitleTrack.equals(rawLabel, ignoreCase = true)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val landscapeAudioOptions = remember(embeddedAudioTracks, selectedEmbeddedAudioKey, availableServers, selectedAudioType) {
+                                    if (embeddedAudioTracks.size > 1) {
+                                        embeddedAudioTracks.map { track ->
+                                            LandscapePillOption(
+                                                id = "emb:${track.key}",
+                                                label = track.shortLanguage,
+                                                isSelected = track.key == selectedEmbeddedAudioKey ||
+                                                    (selectedEmbeddedAudioKey == null && track.isSelected)
+                                            )
+                                        }
+                                    } else {
+                                        val serverTypes = availableServers
+                                            .map { it.type.trim().lowercase().ifBlank { "sub" } }
+                                            .distinct()
+                                            .sortedBy { audioLanguageSortOrder(it) }
+                                            .ifEmpty { listOf(selectedAudioType.lowercase()) }
+
+                                        serverTypes.map { typeKey ->
+                                            LandscapePillOption(
+                                                id = "srv:$typeKey",
+                                                label = audioTypeShortLanguage(typeKey),
+                                                isSelected = selectedAudioType.equals(typeKey, ignoreCase = true)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val landscapeQualityChipLabel = remember(
+                                    selectedServer,
+                                    activeVideoTrack
+                                ) {
+                                    VideoQualitySelector.resolveQualityChipLabel(
+                                        activeVideoShortLabel = activeVideoTrack?.shortLabel,
+                                        selectedServerName = selectedServer?.name
+                                    )
+                                }
+
+                                val hasExternalSubsForSync = (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) ||
+                                    filterPlayableSourceSubtitles(stream.subtitles).isNotEmpty()
+                                val landscapeUiState = KanimeLandscapeUiState(
+                                    episodeHeading = formattedEpisodeHeading,
+                                    animeTitle = anime.title,
+                                    qualityBadgeText = qualityBadgeText,
+                                    isVideoEnhanced = isVideoEnhanced,
+                                    isPlaying = isPlaying,
+                                    showControls = showControls,
+                                    isControlsLocked = isControlsLocked,
+                                    showPlaybackSettings = showPlaybackSettingsModal,
+                                    currentPositionMs = currentPositionMs,
+                                    durationMs = durationMs,
+                                    bufferedPositionMs = if (showControls) playbackBridge.bufferedPositionMsProvider() else 0L,
+                                    seekSegments = seekSegments,
+                                    qualityLabel = landscapeQualityChipLabel,
+                                    subtitleLabel = if (subtitlesEnabled && selectedSubtitleTrack != "Off") "Subtitles" else "Off",
+                                    playbackSpeed = playbackSpeed,
+                                    hasPreviousEpisode = onPreviousEpisode != null,
+                                    hasNextEpisode = onNextEpisode != null,
+                                    isSubtitlesEnabled = subtitlesEnabled,
+                                    showSyncSubtitlePill = subtitlesEnabled && hasExternalSubsForSync,
+                                    syncSubtitleLabel = stringResource(R.string.player_subtitle_sync_line),
+                                    isAspectRatioModified = pictureMode != VideoPictureMode.FIT || videoZoom > 1.01f,
+                                    qualityOptions = landscapeQualityOptions,
+                                    subtitleOptions = landscapeSubtitleOptions,
+                                    audioOptions = landscapeAudioOptions,
+                                    enhancementSubtitle = animeEnhancementStatus?.detailLabel()
+                                        ?: "Improve video quality (if available)",
+                                    gestureType = gestureType,
+                                    gestureLevel = gestureLevel,
+                                    nextAiringEpisode = if (showPlayerCountdown) playerNextEp else null,
+                                    nextAiringAtSec = if (showPlayerCountdown) playerNextAtSec else null
+                                )
+
+                                KanimeLandscapePlayerScreen(
+                                    state = landscapeUiState,
+                                    videoSurface = {
+                                        sharedVideoSurface()
+                                    },
+                                    videoOverlayExtras = {
+                                        DoubleTapSeekOverlay(
+                                            side = doubleTapSeekSide,
+                                            seconds = doubleTapSeekSeconds,
+                                            compact = false
+                                        )
+                                        SkipSegmentOverlay(
+                                            segment = if (isControlsLocked || showPlaybackSettingsModal) null else activeSkipSegment,
+                                            compact = false,
+                                            bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
+                                            endPadding = 28.dp,
+                                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                                        )
+                                        AutoSkipUndoOverlay(
+                                            undoState = if (isControlsLocked || showPlaybackSettingsModal) null else pendingUndoSkip,
+                                            compact = false,
+                                            bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
+                                            endPadding = 28.dp,
+                                            onUndo = { (_, originalPosMs) ->
+                                                playbackBridge.seekTo(originalPosMs)
+                                                pendingUndoSkip = null
+                                                aspectRatioToastMessage = "Restored before skip"
+                                            }
+                                        )
+                                    },
+                                    onBack = { exitFullscreen() },
+                                    onToggleControls = {
+                                        if (!isControlsLocked) {
+                                            showControls = !showControls
+                                        } else {
+                                            showControls = true
+                                        }
+                                    },
+                                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
+                                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
+                                    onVerticalDragStart = { isLeftSide ->
+                                        if (isLeftSide) {
+                                            gestureType = "brightness"
+                                            gestureLevel = brightness
+                                        } else {
+                                            gestureType = "volume"
+                                            gestureLevel = volume.toFloat() / maxVolume.toFloat()
+                                        }
+                                    },
+                                    onVerticalDragDelta = { dragAmount ->
+                                        if (gestureType == "brightness") {
+                                            brightness = (brightness - (dragAmount / 350f)).coerceIn(0.01f, 1.0f)
+                                            gestureLevel = brightness
+                                            activity?.window?.attributes = activity.window.attributes.apply {
+                                                screenBrightness = brightness
+                                            }
+                                        } else if (gestureType == "volume") {
+                                            val step = -(dragAmount / 25f).toInt()
+                                            val newVol = (volume + step).coerceIn(0, maxVolume)
+                                            if (newVol != volume) {
+                                                volume = newVol
+                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
+                                                gestureLevel = volume.toFloat() / maxVolume.toFloat()
+                                            }
+                                        }
+                                    },
+                                    onPlayPauseToggle = {
+                                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
+                                    },
+                                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
+                                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
+                                    onPreviousEpisode = { onPreviousEpisode?.invoke() },
+                                    onNextEpisode = { onNextEpisode?.invoke() },
+                                    onSeekTo = { newPos -> playbackBridge.seekTo(newPos) },
+                                    onToggleLock = {
+                                        showPlaybackSettingsModal = false
+                                        isControlsLocked = !isControlsLocked
+                                    },
+                                    onTogglePlaybackSettings = {
+                                        showPlaybackSettingsModal = !showPlaybackSettingsModal
+                                        if (showPlaybackSettingsModal) {
+                                            showControls = true
+                                        }
+                                    },
+                                    onDismissPlaybackSettings = {
+                                        showPlaybackSettingsModal = false
+                                    },
+                                    onQualityBadgeClick = {
+                                        showPlaybackSettingsModal = false
+                                        showEnhanceSheet = true
+                                    },
+                                    onEnhanceIconClick = {
+                                        showPlaybackSettingsModal = false
+                                        showEnhanceSheet = true
+                                    },
+                                    onPictureSheetClick = {
+                                        showPlaybackSettingsModal = false
+                                        showPictureSheet = true
+                                    },
+                                    onCycleAspectRatioClick = {
+                                        cycleAspectRatio()
+                                    },
+                                    onQualityChipClick = {
                                         showPlaybackSettingsModal = false
                                         showStreamsSheet = true
-                                    }
-                                }
-                            },
-                            onSelectSubtitleOption = { opt ->
-                                if (opt.id == "Off") {
-                                    subtitlesEnabled = false
-                                    aspectRatioToastMessage = "Subtitles: Off"
-                                } else {
-                                    subtitlesEnabled = true
-                                    selectedSubtitleTrack = opt.id
-                                    aspectRatioToastMessage = "Subtitles: ${opt.label}"
-                                }
-                            },
-                            onSelectSpeedOption = { spd ->
-                                playbackSpeed = spd
-                                aspectRatioToastMessage = "Playback Speed: ${spd}x"
-                            },
-                            onSelectAudioOption = { opt ->
-                                when {
-                                    opt.id.startsWith("emb:") -> {
-                                        val key = opt.id.removePrefix("emb:")
-                                        embeddedAudioTracks.firstOrNull { it.key == key }?.let { track ->
-                                            pendingAudioTrackSelection = track
-                                            aspectRatioToastMessage = "Audio: ${track.displayName}"
+                                    },
+                                    onSubtitlesChipClick = {
+                                        showPlaybackSettingsModal = false
+                                        showSubtitlesSheet = true
+                                    },
+                                    onSpeedChipClick = {
+                                        showPlaybackSettingsModal = false
+                                        showSpeedSheet = true
+                                    },
+                                    onAudioRowClick = {
+                                        showPlaybackSettingsModal = false
+                                        showAudioSheet = true
+                                    },
+                                    onSyncSubtitleClick = {
+                                        syncSubtitleToLine()
+                                    },
+                                    onPipClick = {
+                                        playbackBridge.enterPip()
+                                    },
+                                    onRotateScreenClick = {
+                                        showPlaybackSettingsModal = false
+                                        if (isLandscape) {
+                                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                        } else {
+                                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        }
+                                    },
+                                    onExitFullscreenClick = { exitFullscreen() },
+                                    onSelectQualityOption = { opt ->
+                                        when {
+                                            opt.id == "vid:auto" -> {
+                                                videoQualityMode = VideoQualityMode.AUTO_MAX
+                                                preferredManualVideoHeight = null
+                                                pendingVideoTrackSelection = null
+                                                videoTrackSelectionNonce += 1
+                                                aspectRatioToastMessage = "Video Quality: Auto (Max)"
+                                            }
+                                            opt.id.startsWith("vid:") -> {
+                                                val key = opt.id.removePrefix("vid:")
+                                                embeddedVideoTracks.firstOrNull { it.key == key }?.let { vt ->
+                                                    videoQualityMode = VideoQualityMode.MANUAL
+                                                    preferredManualVideoHeight = vt.height.takeIf { it > 0 }
+                                                    pendingVideoTrackSelection = vt
+                                                    videoTrackSelectionNonce += 1
+                                                    aspectRatioToastMessage = "Video Quality: ${vt.shortLabel}"
+                                                }
+                                            }
+                                            opt.id == "auto" -> {
+                                                autoSelectStream = true
+                                                pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                                                selectedVideoTrackKey = null
+                                                embeddedVideoTracks = emptyList()
+                                                pendingVideoTrackSelection = null
+                                                preferredManualVideoHeight = null
+                                                if (videoQualityMode == VideoQualityMode.MANUAL) {
+                                                    videoQualityMode = VideoQualityMode.DEFAULT_1080P
+                                                }
+                                                videoTrackSelectionNonce += 1
+                                                selectedServer = null
+                                                resolveStream()
+                                                aspectRatioToastMessage = "Video Quality: Auto"
+                                            }
+                                            opt.id.startsWith("srv:") -> {
+                                                val sourceId = opt.id.removePrefix("srv:")
+                                                val srv = availableServers.firstOrNull { it.sourceId == sourceId }
+                                                if (srv != null && selectedServer?.sourceId != srv.sourceId) {
+                                                    autoSelectStream = false
+                                                    pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                                                    selectedEmbeddedAudioKey = null
+                                                    embeddedAudioTracks = emptyList()
+                                                    selectedVideoTrackKey = null
+                                                    embeddedVideoTracks = emptyList()
+                                                    pendingVideoTrackSelection = null
+                                                    preferredManualVideoHeight = null
+                                                    if (videoQualityMode == VideoQualityMode.MANUAL) {
+                                                        videoQualityMode = VideoQualityMode.DEFAULT_1080P
+                                                    }
+                                                    videoTrackSelectionNonce += 1
+                                                    selectedServer = srv
+                                                    resolveStream(srv)
+                                                    aspectRatioToastMessage = "Switching server to ${srv.name}"
+                                                }
+                                            }
+                                            else -> {
+                                                showPlaybackSettingsModal = false
+                                                showStreamsSheet = true
+                                            }
+                                        }
+                                    },
+                                    onSelectSubtitleOption = { opt ->
+                                        if (opt.id == "Off") {
+                                            subtitlesEnabled = false
+                                            aspectRatioToastMessage = "Subtitles: Off"
+                                        } else {
+                                            subtitlesEnabled = true
+                                            selectedSubtitleTrack = opt.id
+                                            aspectRatioToastMessage = "Subtitles: ${opt.label}"
+                                        }
+                                    },
+                                    onSelectSpeedOption = { spd ->
+                                        playbackSpeed = spd
+                                        aspectRatioToastMessage = "Playback Speed: ${spd}x"
+                                    },
+                                    onSelectAudioOption = { opt ->
+                                        when {
+                                            opt.id.startsWith("emb:") -> {
+                                                val key = opt.id.removePrefix("emb:")
+                                                embeddedAudioTracks.firstOrNull { it.key == key }?.let { track ->
+                                                    pendingAudioTrackSelection = track
+                                                    aspectRatioToastMessage = "Audio: ${track.displayName}"
+                                                }
+                                            }
+                                            opt.id.startsWith("srv:") -> {
+                                                val typeKey = opt.id.removePrefix("srv:")
+                                                if (!selectedAudioType.equals(typeKey, ignoreCase = true)) {
+                                                    pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                                                    selectedEmbeddedAudioKey = null
+                                                    embeddedAudioTracks = emptyList()
+                                                    selectedVideoTrackKey = null
+                                                    embeddedVideoTracks = emptyList()
+                                                    selectedAudioType = typeKey
+                                                    aspectRatioToastMessage = "Switching audio to ${opt.label}"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onNextAiringClick = {
+                                        showPlaybackSettingsModal = false
+                                        showCountdownSheet = true
+                                    },
+                                    onToggleEnhancementSwitch = { enabled ->
+                                        CatalogConfig.setAnimeUpscaleEnabled(enabled)
+                                        CatalogConfig.setAnimeLineSharpening(enabled)
+                                        aspectRatioToastMessage = if (enabled) {
+                                            "Anime4K (${animeUpscaleQuality.shortLabel} + Sharpen): ON"
+                                        } else {
+                                            "Anime4K Enhancement: OFF"
                                         }
                                     }
-                                    opt.id.startsWith("srv:") -> {
-                                        val typeKey = opt.id.removePrefix("srv:")
-                                        if (!selectedAudioType.equals(typeKey, ignoreCase = true)) {
-                                            pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                            selectedEmbeddedAudioKey = null
-                                            embeddedAudioTracks = emptyList()
-                                            selectedVideoTrackKey = null
-                                            embeddedVideoTracks = emptyList()
-                                            selectedAudioType = typeKey
-                                            aspectRatioToastMessage = "Switching audio to ${opt.label}"
-                                        }
-                                    }
-                                }
-                            },
-                            onNextAiringClick = {
-                                showPlaybackSettingsModal = false
-                                showCountdownSheet = true
-                            },
-                            onToggleEnhancementSwitch = { enabled ->
-                                CatalogConfig.setAnimeUpscaleEnabled(enabled)
-                                CatalogConfig.setAnimeLineSharpening(enabled)
-                                aspectRatioToastMessage = if (enabled) {
-                                    "Anime4K (${animeUpscaleQuality.shortLabel} + Sharpen): ON"
-                                } else {
-                                    "Anime4K Enhancement: OFF"
-                                }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
+        }
+
+        KAnimeTheme(
+            darkTheme = if (isFullscreenMode) true else appDarkTheme,
+            dynamicColor = dynamicColor,
+            updateSystemBars = false,
+            animateTransition = false
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
 
             // ══════════════════════════════════════════════════════════════
             // FLOATING TOAST OVERLAY (Quality / Aspect Ratio / Sync / Speed)
@@ -3058,58 +3567,23 @@ fun PlayerDialog(
                     .align(Alignment.Center)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 620.dp)
-                        .fillMaxWidth()
-                        .safeDrawingPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.detail_upcoming_badge),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            IconButton(onClick = { showCountdownSheet = false }) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (playerNextEp != null && playerNextAtSec != null) {
-                            UpcomingEpisodeCountdownCard(
-                                episodeNumber = playerNextEp,
-                                airingAtSec = playerNextAtSec,
-                                animeTitle = anime.title,
-                                thumbnailUrl = upcomingCountdownThumb,
-                                coverUrl = anime.coverUrl,
-                                episodeTitle = upcomingMetaEpisode?.title,
-                                episodeSummary = upcomingMetaEpisode?.summary,
-                                totalEpisodes = anime.episodes.takeIf { it > 0 },
-                                duration = anime.duration,
-                                studio = anime.studio,
-                                isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
-                                onCountdownElapsed = { countdownRefreshNonce += 1 }
-                            )
-                        }
-                    }
+                val nextEp = playerNextEp
+                val nextAtSec = playerNextAtSec
+                if (nextEp != null && nextAtSec != null) {
+                    PlayerCountdownModalCard(
+                        playerNextEp = nextEp,
+                        playerNextAtSec = nextAtSec,
+                        animeTitle = anime.title,
+                        thumbnailUrl = upcomingCountdownThumb,
+                        coverUrl = anime.coverUrl,
+                        metaEpisode = upcomingMetaEpisode,
+                        totalEpisodes = anime.episodes.takeIf { it > 0 },
+                        duration = anime.duration,
+                        studio = anime.studio,
+                        isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
+                        onCountdownElapsed = { countdownRefreshNonce += 1 },
+                        onDismiss = { showCountdownSheet = false }
+                    )
                 }
             }
 
@@ -3124,135 +3598,56 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .navigationBarsPadding()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 4.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Player Settings",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                PlayerModalSheetShell(
+                    title = "Player Settings",
+                    subtitle = "$activePluginLabel · $activeAudioShortLabel",
+                    icon = Icons.Default.Settings,
+                    isLandscape = isLandscape,
+                    onDismiss = { showSettingsSheet = false }
+                ) { isWide ->
+                    PlayerSettingsHubSheetContent(
+                        isWide = isWide,
+                        isVideoEnhanced = isVideoEnhanced,
+                        qualityBadgeText = qualityBadgeText,
+                        activeAudioShortLabel = activeAudioShortLabel,
+                        activePluginLabel = activePluginLabel,
+                        picturePillLabel = picturePillLabel,
+                        autoPlayNext = autoPlayNext,
+                        autoSkipIntroOutro = autoSkipIntroOutro,
+                        matchDisplayFrameRate = matchDisplayFrameRate,
+                        onOpenEnhance = {
+                            showSettingsSheet = false
+                            showEnhanceSheet = true
+                        },
+                        onOpenAudio = {
+                            showSettingsSheet = false
+                            showAudioSheet = true
+                        },
+                        onOpenSource = {
+                            showSettingsSheet = false
+                            showSourceSheet = true
+                        },
+                        onOpenPicture = {
+                            showSettingsSheet = false
+                            showPictureSheet = true
+                        },
+                        onEnterPip = {
+                            showSettingsSheet = false
+                            enterPipTrigger?.invoke()
+                        },
+                        onToggleAutoPlayNext = { nextState ->
+                            onToggleAutoPlayNext?.invoke(nextState)
+                            aspectRatioToastMessage = if (nextState) "Auto-Play Next Episode enabled" else "Auto-Play Next Episode disabled"
+                        },
+                        onToggleAutoSkipIntroOutro = { next ->
+                            CatalogConfig.setAutoSkipIntroOutro(next)
+                            aspectRatioToastMessage = if (next) "Auto-Skip Intro/Outro enabled" else "Auto-Skip Intro/Outro disabled"
+                        },
+                        onToggleMatchFrameRate = { next ->
+                            CatalogConfig.setMatchDisplayFrameRate(next)
+                            aspectRatioToastMessage = if (next) "Refresh rate matching enabled" else "Refresh rate matching off"
                         }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        PlayerSettingsRow(
-                            icon = Icons.Default.AutoAwesome,
-                            title = "Anime4K Shaders",
-                            subtitle = if (isVideoEnhanced) qualityBadgeText else "Off",
-                            highlighted = isVideoEnhanced,
-                            onClick = {
-                                showSettingsSheet = false
-                                showEnhanceSheet = true
-                            }
-                        )
-
-                        PlayerSettingsRow(
-                            icon = Icons.Default.Headphones,
-                            title = stringResource(R.string.player_audio),
-                            subtitle = stringResource(R.string.player_audio_options, activeAudioShortLabel),
-                            onClick = {
-                                showSettingsSheet = false
-                                showAudioSheet = true
-                            }
-                        )
-
-                        PlayerSettingsRow(
-                            icon = Icons.Default.Extension,
-                            title = "Source Plugin",
-                            subtitle = activePluginLabel,
-                            onClick = {
-                                showSettingsSheet = false
-                                showSourceSheet = true
-                            }
-                        )
-
-                        PlayerSettingsRow(
-                            icon = Icons.Default.AspectRatio,
-                            title = "Picture & Aspect Ratio",
-                            subtitle = picturePillLabel,
-                            onClick = {
-                                showSettingsSheet = false
-                                showPictureSheet = true
-                            }
-                        )
-
-                        PlayerSettingsRow(
-                            icon = Icons.Default.PictureInPicture,
-                            title = "Picture-in-Picture",
-                            subtitle = "",
-                            onClick = {
-                                showSettingsSheet = false
-                                enterPipTrigger?.invoke()
-                            }
-                        )
-
-                        PlayerSettingsSwitchRow(
-                            icon = Icons.Default.SkipNext,
-                            title = "Auto-Play Next Episode",
-                            subtitle = if (autoPlayNext) "Enabled" else "Disabled",
-                            checked = autoPlayNext,
-                            onCheckedChange = { nextState ->
-                                onToggleAutoPlayNext?.invoke(nextState)
-                                aspectRatioToastMessage = if (nextState) "Auto-Play Next Episode enabled" else "Auto-Play Next Episode disabled"
-                            }
-                        )
-
-                        PlayerSettingsSwitchRow(
-                            icon = Icons.Default.FastForward,
-                            title = "Auto-Skip Intro / Outro",
-                            subtitle = if (autoSkipIntroOutro) "Auto-skips with Undo option" else "Tap button to skip",
-                            checked = autoSkipIntroOutro,
-                            onCheckedChange = { next ->
-                                CatalogConfig.setAutoSkipIntroOutro(next)
-                                aspectRatioToastMessage = if (next) "Auto-Skip Intro/Outro enabled" else "Auto-Skip Intro/Outro disabled"
-                            }
-                        )
-
-                        PlayerSettingsSwitchRow(
-                            icon = Icons.Default.Speed,
-                            title = "Match Display Refresh Rate",
-                            subtitle = if (matchDisplayFrameRate) "Syncs 24fps on Android 11+" else "Use system refresh rate",
-                            checked = matchDisplayFrameRate,
-                            onCheckedChange = { next ->
-                                CatalogConfig.setMatchDisplayFrameRate(next)
-                                aspectRatioToastMessage = if (next) "Refresh rate matching enabled" else "Refresh rate matching off"
-                            }
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                    }
+                    )
                 }
             }
 
@@ -3267,163 +3662,71 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (isLandscape) 0.90f else 0.65f),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 8.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Text(
-                            text = "Streams",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Auto select stream",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
+                PlayerModalSheetShell(
+                    title = "Streams",
+                    subtitle = buildString {
+                        append(selectedServer?.name ?: "Auto")
+                        activeVideoTrack?.shortLabel?.let { append(" • $it") }
+                    },
+                    icon = Icons.Default.HighQuality,
+                    isLandscape = isLandscape,
+                    fillMaxFractionHeight = true,
+                    onDismiss = { showStreamsSheet = false }
+                ) { _ ->
+                    val streamVideoOptions = remember(embeddedVideoTracks, selectedVideoTrackKey, activeVideoTrack) {
+                        embeddedVideoTracks.map { vt ->
+                            VideoQualityOption(
+                                key = vt.key,
+                                shortLabel = vt.shortLabel,
+                                detailLabel = vt.detailLabel,
+                                isSelected = (selectedVideoTrackKey ?: activeVideoTrack?.key) == vt.key
                             )
-                            Switch(
-                                checked = autoSelectStream,
-                                onCheckedChange = { autoSelectStream = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onSurface,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        val grouped = if (availableServers.isNotEmpty()) {
-                            availableServers.groupBy { it.name }
-                        } else {
-                            mapOf(
-                                "HD-1" to listOf(
-                                    PluginServer("HD-1", "hd1-sub", "sub"),
-                                    PluginServer("HD-1", "hd1-dub", "dub")
-                                ),
-                                "Vidstream-2" to listOf(
-                                    PluginServer("Vidstream-2", "vid2-sub", "sub"),
-                                    PluginServer("Vidstream-2", "vid2-dub", "dub")
-                                )
-                            )
-                        }
-
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize().padding(bottom = 16.dp)
-                        ) {
-                            grouped.forEach { (serverName, srvList) ->
-                                item {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "$serverName  ${srvList.size} streams",
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Icon(
-                                            Icons.Default.KeyboardArrowUp,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-
-                                items(srvList) { srv ->
-                                    val isSelected = selectedServer?.sourceId == srv.sourceId ||
-                                        (selectedServer == null && srv.name == "HD-1" && srv.type == selectedAudioType)
-
-                                    Surface(
-                                        onClick = {
-                                            pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                            selectedEmbeddedAudioKey = null
-                                            embeddedAudioTracks = emptyList()
-                                            selectedVideoTrackKey = null
-                                            embeddedVideoTracks = emptyList()
-                                            selectedServer = srv
-                                            showStreamsSheet = false
-                                            resolveStream(srv)
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    Icons.Default.PlayCircle,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                val serverAudioTag = srv.type.replaceFirstChar { it.uppercase() }
-                                                val streamTag = if (isSelected && activeVideoTrack != null) {
-                                                    " • ${activeVideoTrack.shortLabel}"
-                                                } else {
-                                                    ""
-                                                }
-                                                Text(
-                                                    text = "${srv.name} - $serverAudioTag$streamTag",
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            }
-
-                                            if (isSelected) {
-                                                Icon(
-                                                    Icons.Default.CheckCircle,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
+                    PlayerStreamsSheetContent(
+                        autoSelectStream = autoSelectStream,
+                        onAutoSelectStreamChange = { autoSelectStream = it },
+                        availableServers = availableServers,
+                        selectedServer = selectedServer,
+                        selectedAudioType = selectedAudioType,
+                        activeVideoShortLabel = activeVideoTrack?.shortLabel,
+                        videoQualityOptions = streamVideoOptions,
+                        isAutoMaxQuality = videoQualityMode == VideoQualityMode.AUTO_MAX,
+                        onSelectAutoMaxQuality = {
+                            videoQualityMode = VideoQualityMode.AUTO_MAX
+                            preferredManualVideoHeight = null
+                            pendingVideoTrackSelection = null
+                            videoTrackSelectionNonce += 1
+                            showStreamsSheet = false
+                            aspectRatioToastMessage = "Video Quality: Auto (Max)"
+                        },
+                        onSelectVideoQuality = { key ->
+                            embeddedVideoTracks.firstOrNull { it.key == key }?.let { vt ->
+                                videoQualityMode = VideoQualityMode.MANUAL
+                                preferredManualVideoHeight = vt.height.takeIf { it > 0 }
+                                pendingVideoTrackSelection = vt
+                                videoTrackSelectionNonce += 1
+                                showStreamsSheet = false
+                                aspectRatioToastMessage = "Video Quality: ${vt.shortLabel}"
+                            }
+                        },
+                        onSelectServer = { srv ->
+                            pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                            selectedEmbeddedAudioKey = null
+                            embeddedAudioTracks = emptyList()
+                            selectedVideoTrackKey = null
+                            embeddedVideoTracks = emptyList()
+                            pendingVideoTrackSelection = null
+                            preferredManualVideoHeight = null
+                            if (videoQualityMode == VideoQualityMode.MANUAL) {
+                                videoQualityMode = VideoQualityMode.DEFAULT_1080P
+                            }
+                            videoTrackSelectionNonce += 1
+                            selectedServer = srv
+                            showStreamsSheet = false
+                            resolveStream(srv)
+                        }
+                    )
                 }
             }
 
@@ -3438,823 +3741,152 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (isLandscape) 0.90f else 0.74f),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
+                val canUseOpenSub = activeSubtitlePlugin != null
+                val openSubStatusText = when {
+                    subtitlePluginEntry == null || !subtitlePluginEntry.isInstalled ->
+                        stringResource(R.string.player_kopensubtitle_not_installed)
+                    !subtitlePluginEntry.isEnabled ->
+                        stringResource(R.string.player_kopensubtitle_disabled)
+                    isLoadingOpenSubtitles ->
+                        stringResource(R.string.player_kopensubtitle_loading)
+                    useOpenSubtitle && openSubtitleTracks.isNotEmpty() ->
+                        stringResource(R.string.player_kopensubtitle_loaded, openSubtitleTracks.size)
+                    useOpenSubtitle && openSubtitleFetched && openSubtitleTracks.isEmpty() ->
+                        stringResource(R.string.player_kopensubtitle_empty)
+                    else ->
+                        stringResource(R.string.player_kopensubtitle_desc)
+                }
+                val sourceValidSubtitles = remember(resolutionState) {
+                    filterPlayableSourceSubtitles(
+                        (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                    )
+                }
+                val hasExternalSubtitles = sourceValidSubtitles.isNotEmpty() ||
+                    (canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty())
+                val subOptions = remember(
+                    canUseOpenSub,
+                    useOpenSubtitle,
+                    openSubtitleTracks,
+                    sourceValidSubtitles,
+                    embeddedTextTrackLabels
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 8.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Subtitles,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Text(
-                                    text = "Subtitles & Captions",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            if (subtitleSheetTab == 1) {
-                                TextButton(
-                                    onClick = {
-                                        CatalogConfig.resetCaptionStyle()
-                                        aspectRatioToastMessage = "Caption style reset to default"
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "Reset",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                    buildList<String> {
+                        if (canUseOpenSub && useOpenSubtitle) {
+                            openSubtitleTracks.forEach { sub ->
+                                if (none { it.equals(sub.lang, ignoreCase = true) }) add(sub.lang)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            listOf("Tracks", "Style").forEachIndexed { idx, tabLabel ->
-                                val selected = subtitleSheetTab == idx
-                                Surface(
-                                    onClick = { subtitleSheetTab = idx },
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                    shape = RoundedCornerShape(9.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = tabLabel,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    }
-                                }
+                        sourceValidSubtitles.forEach { sub ->
+                            if (none { it.equals(sub.lang, ignoreCase = true) }) add(sub.lang)
+                        }
+                        embeddedTextTrackLabels.forEach { lbl ->
+                            if (none { it.equals(lbl, ignoreCase = true) }) add(lbl)
+                        }
+                        if (isEmpty()) add("English [CC]")
+                        add("Off")
+                    }
+                }
+                val secondaryPool = remember(openSubtitleTracks, sourceValidSubtitles, canUseOpenSub, useOpenSubtitle) {
+                    buildList<String> {
+                        if (canUseOpenSub && useOpenSubtitle) {
+                            openSubtitleTracks.forEach { sub ->
+                                if (none { it.equals(sub.lang, ignoreCase = true) }) add(sub.lang)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        if (subtitleSheetTab == 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                    Text(
-                                        text = "Subtitles",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                Switch(
-                                    checked = subtitlesEnabled,
-                                    onCheckedChange = { subtitlesEnabled = it },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = MaterialTheme.colorScheme.onSurface,
-                                        checkedTrackColor = MaterialTheme.colorScheme.primary
-                                    )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            val canUseOpenSub = activeSubtitlePlugin != null
-                            val openSubStatusText = when {
-                                subtitlePluginEntry == null || !subtitlePluginEntry.isInstalled ->
-                                    stringResource(R.string.player_kopensubtitle_not_installed)
-                                !subtitlePluginEntry.isEnabled ->
-                                    stringResource(R.string.player_kopensubtitle_disabled)
-                                isLoadingOpenSubtitles ->
-                                    stringResource(R.string.player_kopensubtitle_loading)
-                                useOpenSubtitle && openSubtitleTracks.isNotEmpty() ->
-                                    stringResource(R.string.player_kopensubtitle_loaded, openSubtitleTracks.size)
-                                useOpenSubtitle && openSubtitleFetched && openSubtitleTracks.isEmpty() ->
-                                    stringResource(R.string.player_kopensubtitle_empty)
-                                else ->
-                                    stringResource(R.string.player_kopensubtitle_desc)
-                            }
-
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.player_use_kopensubtitle),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            if (isLoadingOpenSubtitles) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(14.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = openSubStatusText,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Switch(
-                                        checked = canUseOpenSub && useOpenSubtitle,
-                                        enabled = canUseOpenSub,
-                                        onCheckedChange = { enabled ->
-                                            useOpenSubtitle = enabled
-                                            PluginManager.setUseOpenSubtitleInPlayer(context, enabled)
-                                            if (enabled) {
-                                                subtitlesEnabled = true
-                                            } else {
-                                                val sourceSub = filterPlayableSourceSubtitles(
-                                                    (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
-                                                ).firstOrNull()
-                                                val isSelectedFromOpenSubs = openSubtitleTracks.any {
-                                                    it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
-                                                } || selectedSubtitleTrack.contains("OpenSubtitles", ignoreCase = true)
-                                                if (isSelectedFromOpenSubs) {
-                                                    selectedSubtitleTrack = sourceSub?.lang ?: embeddedTextTrackLabels.firstOrNull() ?: "English [CC]"
-                                                }
-                                                subtitleDelayMs = 0L
-                                                subtitleScale = 1.0
-                                            }
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = MaterialTheme.colorScheme.onSurface,
-                                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                                        )
-                                    )
-                                }
-                            }
-
-                            val sourceValidSubtitles = remember(resolutionState) {
-                                filterPlayableSourceSubtitles(
-                                    (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
-                                )
-                            }
-                            val hasExternalSubtitles = sourceValidSubtitles.isNotEmpty() ||
-                                (canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty())
-
-                            if (subtitlesEnabled && hasExternalSubtitles) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    shape = RoundedCornerShape(18.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = stringResource(R.string.player_subtitle_sync),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Text(
-                                                    text = stringResource(R.string.player_subtitle_sync_hint),
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            val delaySec = subtitleDelayMs / 1000.0
-                                            val delayLabel = if (subtitleDelayMs > 0L) {
-                                                String.format(Locale.US, "+%.1fs", delaySec)
-                                            } else {
-                                                String.format(Locale.US, "%.1fs", delaySec)
-                                            }
-                                            val hasShift = subtitleDelayMs != 0L || subtitleScale != 1.0
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(PillShape)
-                                                    .background(
-                                                        if (hasShift) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                                                    )
-                                                    .clickable(enabled = hasShift) {
-                                                        subtitleDelayMs = 0L
-                                                        subtitleScale = 1.0
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (hasShift) "$delayLabel · ${stringResource(R.string.player_subtitle_sync_reset)}" else delayLabel,
-                                                    color = if (hasShift) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            listOf(-1000L to "-1s", -100L to "-0.1s", 100L to "+0.1s", 1000L to "+1s").forEach { (step, label) ->
-                                                FilledTonalButton(
-                                                    onClick = { subtitleDelayMs = (subtitleDelayMs + step).coerceIn(-60_000L, 60_000L) },
-                                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(38.dp)
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Button(
-                                                onClick = { syncSubtitleToLine() },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(40.dp)
-                                            ) {
-                                                Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = stringResource(R.string.player_subtitle_sync_line),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            FilledTonalButton(
-                                                onClick = { runSubtitleAutoSync(manual = true) },
-                                                enabled = !isAutoSyncing,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(40.dp)
-                                            ) {
-                                                if (isAutoSyncing) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                }
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = stringResource(R.string.player_subtitle_auto_sync),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = stringResource(R.string.player_subtitle_sync_line_hint),
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                }
-                            }
-
-                            val hasOpenSubTracks = canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty()
-                            if (sourceValidSubtitles.isEmpty() && embeddedTextTrackLabels.isEmpty() && !hasOpenSubTracks) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = stringResource(R.string.player_hardsub_notice),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            val subOptions = mutableListOf<String>()
-                            if (canUseOpenSub && useOpenSubtitle) {
-                                openSubtitleTracks.forEach { sub ->
-                                    if (subOptions.none { it.equals(sub.lang, ignoreCase = true) }) {
-                                        subOptions.add(sub.lang)
-                                    }
-                                }
-                            }
-                            sourceValidSubtitles.forEach { sub ->
-                                if (subOptions.none { it.equals(sub.lang, ignoreCase = true) }) {
-                                    subOptions.add(sub.lang)
-                                }
-                            }
-                            embeddedTextTrackLabels.forEach { lbl ->
-                                if (subOptions.none { it.equals(lbl, ignoreCase = true) }) {
-                                    subOptions.add(lbl)
-                                }
-                            }
-                            if (subOptions.isEmpty()) {
-                                subOptions.add("English [CC]")
-                            }
-                            subOptions.add("Off")
-
-                            val secondaryPool = remember(openSubtitleTracks, sourceValidSubtitles, canUseOpenSub, useOpenSubtitle) {
-                                val list = mutableListOf<String>()
-                                if (canUseOpenSub && useOpenSubtitle) {
-                                    openSubtitleTracks.forEach { sub ->
-                                        if (list.none { it.equals(sub.lang, ignoreCase = true) }) list.add(sub.lang)
-                                    }
-                                }
-                                sourceValidSubtitles.forEach { sub ->
-                                    if (list.none { it.equals(sub.lang, ignoreCase = true) }) list.add(sub.lang)
-                                }
-                                list.toList()
-                            }
-
-                            if (secondaryPool.size > 1) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(bottom = 10.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.player_subtitle_dual_title),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        FilterChip(
-                                            selected = secondarySubtitleTrack == null,
-                                            onClick = { secondarySubtitleTrack = null },
-                                            label = { Text(stringResource(R.string.player_subtitle_dual_off)) },
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        secondaryPool.forEach { trackLang ->
-                                            val selected = secondarySubtitleTrack.equals(trackLang, ignoreCase = true)
-                                            FilterChip(
-                                                selected = selected,
-                                                onClick = {
-                                                    secondarySubtitleTrack = if (selected) null else trackLang
-                                                },
-                                                label = { Text(formatShortSubtitleLabel(trackLang)) },
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(bottom = 16.dp)
-                            ) {
-                                items(subOptions.distinct()) { opt ->
-                                    val isSelected = (opt == "Off" && !subtitlesEnabled) ||
-                                        (opt != "Off" && subtitlesEnabled && selectedSubtitleTrack.equals(opt, ignoreCase = true))
-
-                                    Surface(
-                                        onClick = {
-                                            if (opt == "Off") {
-                                                subtitlesEnabled = false
-                                            } else {
-                                                subtitlesEnabled = true
-                                                selectedSubtitleTrack = opt
-                                            }
-                                            showSubtitlesSheet = false
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    Icons.Default.Subtitles,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Text(
-                                                    text = opt,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            }
-
-                                            if (isSelected) {
-                                                Icon(
-                                                    Icons.Default.CheckCircle,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            val previewFontFamily = when (captionStyle.font) {
-                                CaptionFont.GEIST -> GeistFontFamily
-                                CaptionFont.SANS_SERIF -> FontFamily.SansSerif
-                                CaptionFont.SERIF -> FontFamily.Serif
-                                CaptionFont.MONOSPACE -> FontFamily.Monospace
-                                CaptionFont.CASUAL -> FontFamily.Cursive
-                            }
-                            val previewShadow = when (captionStyle.edgeStyle) {
-                                CaptionEdgeStyle.OUTLINE -> Shadow(color = MaterialTheme.colorScheme.scrim, offset = Offset(0f, 0f), blurRadius = 6f)
-                                CaptionEdgeStyle.DROP_SHADOW -> Shadow(color = MaterialTheme.colorScheme.scrim, offset = Offset(3f, 3f), blurRadius = 5f)
-                                CaptionEdgeStyle.RAISED -> Shadow(color = MaterialTheme.colorScheme.scrim, offset = Offset(0f, 3f), blurRadius = 3f)
-                                CaptionEdgeStyle.NONE -> Shadow.None
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(bottom = 20.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(78.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(MaterialTheme.colorScheme.surfaceContainerLowest, MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.background)
-                                            )
-                                        )
-                                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    contentAlignment = when (captionStyle.position) {
-                                        CaptionPosition.LOW -> Alignment.BottomCenter
-                                        CaptionPosition.NORMAL -> Alignment.Center
-                                        CaptionPosition.HIGH -> Alignment.TopCenter
-                                    }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color(captionStyle.background.argb))
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = "This is how your anime captions look.",
-                                            color = Color(captionStyle.textColor.argb),
-                                            fontFamily = previewFontFamily,
-                                            fontWeight = if (captionStyle.isBold) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = captionStyle.textSize.previewSp.sp,
-                                            style = MaterialTheme.typography.bodyMedium.copy(shadow = previewShadow),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Font Family",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CaptionFont.entries.forEach { font ->
-                                            val isSelected = captionStyle.font == font
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { CatalogConfig.updateCaptionStyle { it.copy(font = font) } },
-                                                label = { Text(font.label) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Bold Captions",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Switch(
-                                        checked = captionStyle.isBold,
-                                        onCheckedChange = { bold -> CatalogConfig.updateCaptionStyle { it.copy(isBold = bold) } },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = MaterialTheme.colorScheme.onSurface,
-                                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                                        )
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(R.string.player_subtitle_preserve_styles),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.player_subtitle_preserve_styles_desc),
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Switch(
-                                        checked = captionStyle.preserveEmbeddedStyles,
-                                        onCheckedChange = { preserve ->
-                                            CatalogConfig.updateCaptionStyle { it.copy(preserveEmbeddedStyles = preserve) }
-                                        },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = MaterialTheme.colorScheme.onSurface,
-                                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                                        )
-                                    )
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Text Size",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CaptionTextSize.entries.forEach { size ->
-                                            val isSelected = captionStyle.textSize == size
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { CatalogConfig.updateCaptionStyle { it.copy(textSize = size) } },
-                                                label = { Text(size.label) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Text Color",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        CaptionColor.entries.forEach { col ->
-                                            val isSelected = captionStyle.textColor == col
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier.clickable {
-                                                    CatalogConfig.updateCaptionStyle { it.copy(textColor = col) }
-                                                }
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(col.argb))
-                                                        .border(
-                                                            width = if (isSelected) 2.5.dp else 1.dp,
-                                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                                            shape = CircleShape
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (isSelected) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Check,
-                                                            contentDescription = col.label,
-                                                            tint = MaterialTheme.colorScheme.scrim,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = col.label,
-                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Edge Style",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CaptionEdgeStyle.entries.forEach { edge ->
-                                            val isSelected = captionStyle.edgeStyle == edge
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { CatalogConfig.updateCaptionStyle { it.copy(edgeStyle = edge) } },
-                                                label = { Text(edge.label) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Background",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CaptionBackground.entries.forEach { bg ->
-                                            val isSelected = captionStyle.background == bg
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { CatalogConfig.updateCaptionStyle { it.copy(background = bg) } },
-                                                label = { Text(bg.label) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Vertical Position",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CaptionPosition.entries.forEach { pos ->
-                                            val isSelected = captionStyle.position == pos
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { CatalogConfig.updateCaptionStyle { it.copy(position = pos) } },
-                                                label = { Text(pos.label) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                    labelColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        sourceValidSubtitles.forEach { sub ->
+                            if (none { it.equals(sub.lang, ignoreCase = true) }) add(sub.lang)
                         }
                     }
+                }
+                val hasOpenSubTracks = canUseOpenSub && useOpenSubtitle && openSubtitleTracks.isNotEmpty()
+                val showHardsubNotice = sourceValidSubtitles.isEmpty() && embeddedTextTrackLabels.isEmpty() && !hasOpenSubTracks
+
+                PlayerModalSheetShell(
+                    title = "Subtitles & Captions",
+                    subtitle = if (subtitlesEnabled) formatShortSubtitleLabel(selectedSubtitleTrack) else "Off",
+                    icon = Icons.Default.Subtitles,
+                    isLandscape = isLandscape,
+                    fillMaxFractionHeight = true,
+                    trailingAction = if (subtitleSheetTab == 1) {
+                        {
+                            TextButton(
+                                onClick = {
+                                    CatalogConfig.resetCaptionStyle()
+                                    aspectRatioToastMessage = "Caption style reset to default"
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    } else null,
+                    onDismiss = { showSubtitlesSheet = false }
+                ) { isWide ->
+                    PlayerSubtitlesSheetContent(
+                        isWide = isWide,
+                        subtitleSheetTab = subtitleSheetTab,
+                        onSelectTab = { subtitleSheetTab = it },
+                        subtitlesEnabled = subtitlesEnabled,
+                        onToggleSubtitles = { subtitlesEnabled = it },
+                        canUseOpenSub = canUseOpenSub,
+                        useOpenSubtitle = useOpenSubtitle,
+                        isLoadingOpenSubtitles = isLoadingOpenSubtitles,
+                        openSubStatusText = openSubStatusText,
+                        onToggleOpenSubtitle = { enabled ->
+                            useOpenSubtitle = enabled
+                            PluginManager.setUseOpenSubtitleInPlayer(context, enabled)
+                            if (enabled) {
+                                subtitlesEnabled = true
+                            } else {
+                                val sourceSub = filterPlayableSourceSubtitles(
+                                    (resolutionState as? StreamResolutionState.Success)?.stream?.subtitles.orEmpty()
+                                ).firstOrNull()
+                                val isSelectedFromOpenSubs = openSubtitleTracks.any {
+                                    it.lang.equals(selectedSubtitleTrack, ignoreCase = true)
+                                } || selectedSubtitleTrack.contains("OpenSubtitles", ignoreCase = true)
+                                if (isSelectedFromOpenSubs) {
+                                    selectedSubtitleTrack = sourceSub?.lang ?: embeddedTextTrackLabels.firstOrNull() ?: "English [CC]"
+                                }
+                                subtitleDelayMs = 0L
+                                subtitleScale = 1.0
+                            }
+                        },
+                        hasExternalSubtitles = hasExternalSubtitles,
+                        subtitleDelayMs = subtitleDelayMs,
+                        subtitleScale = subtitleScale,
+                        isAutoSyncing = isAutoSyncing,
+                        onShiftDelay = { step ->
+                            subtitleDelayMs = (subtitleDelayMs + step).coerceIn(-60_000L, 60_000L)
+                        },
+                        onResetDelayAndScale = {
+                            subtitleDelayMs = 0L
+                            subtitleScale = 1.0
+                        },
+                        onSyncToLine = { syncSubtitleToLine() },
+                        onAutoSync = { runSubtitleAutoSync(manual = true) },
+                        showHardsubNotice = showHardsubNotice,
+                        secondaryPool = secondaryPool,
+                        secondarySubtitleTrack = secondarySubtitleTrack,
+                        onSelectSecondaryTrack = { secondarySubtitleTrack = it },
+                        subOptions = subOptions,
+                        selectedSubtitleTrack = selectedSubtitleTrack,
+                        onSelectTrackOption = { opt ->
+                            if (opt == "Off") {
+                                subtitlesEnabled = false
+                            } else {
+                                subtitlesEnabled = true
+                                selectedSubtitleTrack = opt
+                            }
+                            showSubtitlesSheet = false
+                        },
+                        captionStyle = captionStyle,
+                        onUpdateCaptionStyle = { updater -> CatalogConfig.updateCaptionStyle(updater) }
+                    )
                 }
             }
 
@@ -4294,227 +3926,90 @@ fun PlayerDialog(
                         list
                     }
                 }
-
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (isLandscape) 0.88f else 0.58f),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 8.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
+                val sheetEmbeddedTracks = remember(embeddedAudioTracks, selectedEmbeddedAudioKey) {
+                    embeddedAudioTracks.map { track ->
+                        SheetEmbeddedAudioTrack(
+                            key = track.key,
+                            displayName = track.displayName,
+                            detail = track.detail,
+                            isSelected = track.key == selectedEmbeddedAudioKey ||
+                                (selectedEmbeddedAudioKey == null && track.isSelected)
                         )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Headphones,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Audio",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 16.dp)
-                        ) {
-                            item(key = "sound_booster") {
-                                SoundBoosterControls(soundBoostLevel, soundBoostUnavailable, CatalogConfig::setSoundBoostLevel)
-                            }
-                            item(key = "night_mode_audio") {
-                                NightModeAudioRow(
-                                    enabled = nightModeAudio,
-                                    supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
-                                    unavailable = nightModeUnavailable,
-                                    onToggle = { enabled ->
-                                        CatalogConfig.setNightModeAudio(enabled)
-                                        aspectRatioToastMessage = if (enabled) "Night Mode Audio: ON" else "Night Mode Audio: OFF"
-                                    }
-                                )
-                            }
-                            item(key = "audio_delay_sync") {
-                                AudioDelayControls(
-                                    offsetMs = audioDelayMs,
-                                    onOffsetChange = { audioDelayMs = it }
-                                )
-                            }
-                            if (embeddedAudioTracks.size > 1) {
-                                item(key = "embedded_audio_header") {
-                                    Text(
-                                        text = "IN-STREAM AUDIO TRACKS",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                                    )
-                                }
-
-                                items(embeddedAudioTracks, key = { it.key }) { track ->
-                                    val isSelected = track.key == selectedEmbeddedAudioKey ||
-                                        (selectedEmbeddedAudioKey == null && track.isSelected)
-                                    Surface(
-                                        onClick = {
-                                            pendingAudioTrackSelection = track
-                                            aspectRatioToastMessage = "Audio: ${track.displayName}"
-                                            showAudioSheet = false
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.GraphicEq,
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Column {
-                                                    Text(
-                                                        text = track.displayName,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                    if (track.detail.isNotBlank()) {
-                                                        Text(
-                                                            text = track.detail,
-                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                            style = MaterialTheme.typography.labelSmall
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.CheckCircle,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            item(key = "source_audio_header") {
-                                Text(
-                                    text = if (embeddedAudioTracks.size > 1) "SOURCE AUDIO STREAMS" else "AVAILABLE AUDIO",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = if (embeddedAudioTracks.size > 1) 8.dp else 2.dp, bottom = 2.dp)
-                                )
-                            }
-
-                            items(serverAudioGroups, key = { "srv_audio_${it.typeKey}" }) { option ->
-                                val isSelected = selectedAudioType.equals(option.typeKey, ignoreCase = true)
-                                val activeTrackDetail = if (isSelected && embeddedAudioTracks.size == 1) {
-                                    embeddedAudioTracks.first().detail
-                                } else {
-                                    ""
-                                }
-                                Surface(
-                                    onClick = {
-                                        if (!isSelected) {
-                                            pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                            selectedEmbeddedAudioKey = null
-                                            embeddedAudioTracks = emptyList()
-                                            selectedAudioType = option.typeKey
-                                            aspectRatioToastMessage = "Switching audio to ${option.displayName}"
-                                        } else {
-                                            aspectRatioToastMessage = "Audio: ${option.displayName}"
-                                        }
-                                        showAudioSheet = false
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.RecordVoiceOver,
-                                                contentDescription = null,
-                                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
-                                                Text(
-                                                    text = option.displayName,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                                val subtitleParts = listOfNotNull(
-                                                    "${option.serverCount} ${if (option.serverCount == 1) "server" else "servers"}",
-                                                    activeTrackDetail.takeIf { it.isNotBlank() }
-                                                ).joinToString(" • ")
-                                                Text(
-                                                    text = subtitleParts,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                            }
-                                        }
-
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = "Selected",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
+                }
+                val sheetServerAudio = remember(serverAudioGroups, selectedAudioType, embeddedAudioTracks) {
+                    serverAudioGroups.map { option ->
+                        val isSelected = selectedAudioType.equals(option.typeKey, ignoreCase = true)
+                        val activeTrackDetail = if (isSelected && embeddedAudioTracks.size == 1) {
+                            embeddedAudioTracks.first().detail
+                        } else {
+                            ""
+                        }
+                        SheetServerAudioOption(
+                            typeKey = option.typeKey,
+                            displayName = option.displayName,
+                            serverCount = option.serverCount,
+                            activeTrackDetail = activeTrackDetail,
+                            isSelected = isSelected
+                        )
+                    }
+                }
+
+                PlayerModalSheetShell(
+                    title = "Audio",
+                    subtitle = buildString {
+                        append(activeAudioShortLabel)
+                        if (audioDelayMs != 0) append(" • ${audioDelayMs}ms")
+                    },
+                    icon = Icons.Default.Headphones,
+                    isLandscape = isLandscape,
+                    fillMaxFractionHeight = true,
+                    onDismiss = { showAudioSheet = false }
+                ) { _ ->
+                    PlayerAudioSheetContent(
+                        soundBoostLevel = soundBoostLevel,
+                        soundBoostUnavailable = soundBoostUnavailable,
+                        onBoostChange = CatalogConfig::setSoundBoostLevel,
+                        nightModeAudio = nightModeAudio,
+                        nightModeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
+                        nightModeUnavailable = nightModeUnavailable,
+                        onNightModeToggle = { enabled ->
+                            CatalogConfig.setNightModeAudio(enabled)
+                            aspectRatioToastMessage = if (enabled) "Night Mode Audio: ON" else "Night Mode Audio: OFF"
+                        },
+                        audioDelayMs = audioDelayMs,
+                        onAudioDelayChange = { audioDelayMs = it },
+                        embeddedAudioTracks = sheetEmbeddedTracks,
+                        onSelectEmbeddedTrack = { item ->
+                            embeddedAudioTracks.firstOrNull { it.key == item.key }?.let { track ->
+                                pendingAudioTrackSelection = track
+                                aspectRatioToastMessage = "Audio: ${track.displayName}"
+                            }
+                            showAudioSheet = false
+                        },
+                        serverAudioGroups = sheetServerAudio,
+                        onSelectServerAudio = { typeKey ->
+                            val opt = serverAudioGroups.firstOrNull { it.typeKey == typeKey }
+                            if (!selectedAudioType.equals(typeKey, ignoreCase = true)) {
+                                pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                                selectedEmbeddedAudioKey = null
+                                embeddedAudioTracks = emptyList()
+                                selectedVideoTrackKey = null
+                                embeddedVideoTracks = emptyList()
+                                pendingVideoTrackSelection = null
+                                preferredManualVideoHeight = null
+                                if (videoQualityMode == VideoQualityMode.MANUAL) {
+                                    videoQualityMode = VideoQualityMode.DEFAULT_1080P
+                                }
+                                videoTrackSelectionNonce += 1
+                                selectedAudioType = typeKey
+                                aspectRatioToastMessage = "Switching audio to ${opt?.displayName ?: typeKey}"
+                            } else {
+                                aspectRatioToastMessage = "Audio: ${opt?.displayName ?: typeKey}"
+                            }
+                            showAudioSheet = false
+                        }
+                    )
                 }
             }
 
@@ -4529,256 +4024,43 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                val installedCount = remember(availablePlugins) { availablePlugins.count { it.isInstalled } }
-                val filteredPlugins = remember(availablePlugins, sourceFilterTab, extensionSearchQuery) {
-                    availablePlugins
-                        .filter { plugin ->
-                            val matchesTab = if (sourceFilterTab == "Installed") plugin.isInstalled else true
-                            val matchesQuery = extensionSearchQuery.isBlank() ||
-                                plugin.name.contains(extensionSearchQuery, ignoreCase = true) ||
-                                plugin.id.contains(extensionSearchQuery, ignoreCase = true)
-                            matchesTab && matchesQuery
-                        }
-                        .sortedWith(
-                            compareByDescending<com.kanime.app.data.plugin.AnimeSourcePlugin> { it.isInstalled && it.isEnabled }
-                                .thenByDescending { it.isInstalled }
-                                .thenBy { it.name.lowercase() }
-                        )
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .fillMaxHeight(if (isLandscape) 0.90f else 0.65f),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .navigationBarsPadding()
-                            .imePadding()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 8.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Extension,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Source Plugins",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            listOf(
-                                "Installed" to "Installed ($installedCount)",
-                                "All Plugins" to "All (${availablePlugins.size})"
-                            ).forEach { (tabKey, tabLabel) ->
-                                val isChosen = sourceFilterTab == tabKey
-                                FilterChip(
-                                    selected = isChosen,
-                                    onClick = { sourceFilterTab = tabKey },
-                                    label = { Text(tabLabel) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                        labelColor = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                PlayerModalSheetShell(
+                    title = "Source Plugins",
+                    subtitle = "Active: $activePluginLabel",
+                    icon = Icons.Default.Extension,
+                    isLandscape = isLandscape,
+                    fillMaxFractionHeight = true,
+                    onDismiss = { showSourceSheet = false }
+                ) { isWide ->
+                    PlayerSourceSheetContent(
+                        isWide = isWide,
+                        availablePlugins = availablePlugins,
+                        activeSourceId = activeSourceId,
+                        sourceFilterTab = sourceFilterTab,
+                        onSelectFilterTab = { sourceFilterTab = it },
+                        searchQuery = extensionSearchQuery,
+                        onSearchQueryChange = { extensionSearchQuery = it },
+                        onSelectPlugin = { plugin ->
+                            if (!plugin.isInstalled) {
+                                aspectRatioToastMessage = "${plugin.name} is not installed (Settings → Plugins)"
+                                return@PlayerSourceSheetContent
                             }
-                        }
-
-                        if (availablePlugins.size > 3) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = extensionSearchQuery,
-                                onValueChange = { extensionSearchQuery = it },
-                                placeholder = { Text("Search plugins...", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)) },
-                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = Color.Transparent,
-                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                                )
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        if (filteredPlugins.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 28.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ExtensionOff,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                    Text(
-                                        text = if (sourceFilterTab == "Installed") "No plugins installed yet" else "No matching plugins found",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "Install or manage plugins in Settings → Video Source Plugins",
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
+                            if (!plugin.isEnabled) {
+                                aspectRatioToastMessage = "${plugin.name} is turned off (Settings → Plugins)"
+                                return@PlayerSourceSheetContent
                             }
-                        } else {
-                            LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(bottom = 16.dp)
-                            ) {
-                                items(filteredPlugins, key = { it.id }) { plugin ->
-                                    val isSelected = plugin.id == activeSourceId
-                                    val canUse = plugin.isInstalled && plugin.isEnabled
-                                    Surface(
-                                        onClick = {
-                                            if (!plugin.isInstalled) {
-                                                aspectRatioToastMessage = "${plugin.name} is not installed (Settings → Plugins)"
-                                                return@Surface
-                                            }
-                                            if (!plugin.isEnabled) {
-                                                aspectRatioToastMessage = "${plugin.name} is turned off (Settings → Plugins)"
-                                                return@Surface
-                                            }
-                                            if (!isSelected) {
-                                                pendingAudioResumePosMs = currentPositionMs.coerceAtLeast(0L)
-                                                selectedEmbeddedAudioKey = null
-                                                embeddedAudioTracks = emptyList()
-                                                selectedServer = null
-                                                availableServers = emptyList()
-                                                PluginManager.setActiveSource(plugin.id)
-                                                aspectRatioToastMessage = "Switched source to ${plugin.name}"
-                                            }
-                                            showSourceSheet = false
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Surface(
-                                                    color = when {
-                                                        isSelected && canUse -> MaterialTheme.colorScheme.primaryContainer
-                                                        canUse -> MaterialTheme.colorScheme.secondaryContainer
-                                                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                                    },
-                                                    shape = CircleShape,
-                                                    modifier = Modifier.size(38.dp)
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = if (canUse) Icons.Default.Extension else Icons.Default.ExtensionOff,
-                                                            contentDescription = null,
-                                                            tint = if (canUse) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Column {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = plugin.name,
-                                                            color = if (canUse) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                            style = MaterialTheme.typography.bodyLarge,
-                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                        )
-                                                        Text(
-                                                            text = "v${plugin.installedVersion ?: plugin.version}",
-                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (canUse) 0.9f else 0.5f),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
-                                                    }
-                                                    val statusText = when {
-                                                        plugin.isInstalled && plugin.isEnabled -> "Installed • Active"
-                                                        plugin.isInstalled -> "Installed • Disabled"
-                                                        else -> "Not Installed"
-                                                    }
-                                                    Text(
-                                                        text = "$statusText • ${plugin.author}",
-                                                        color = when {
-                                                            plugin.isInstalled && plugin.isEnabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
-                                                            plugin.isInstalled -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
-                                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                                        },
-                                                        style = MaterialTheme.typography.labelSmall
-                                                    )
-                                                }
-                                            }
-
-                                            if (isSelected && canUse) {
-                                                Icon(
-                                                    Icons.Default.CheckCircle,
-                                                    contentDescription = "Selected",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                            if (plugin.id != activeSourceId) {
+                                pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+                                selectedEmbeddedAudioKey = null
+                                embeddedAudioTracks = emptyList()
+                                selectedServer = null
+                                availableServers = emptyList()
+                                PluginManager.setActiveSource(plugin.id)
+                                aspectRatioToastMessage = "Switched source to ${plugin.name}"
                             }
+                            showSourceSheet = false
                         }
-                    }
+                    )
                 }
             }
 
@@ -4793,78 +4075,36 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth()
-                        .wrapContentHeight(),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 8.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Text(
-                            text = "Playback Speed",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                        speeds.forEach { spd ->
-                            val isSelected = playbackSpeed == spd
-                            Surface(
-                                onClick = {
-                                    playbackSpeed = spd
-                                    showSpeedSheet = false
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
+                PlayerModalSheetShell(
+                    title = "Playback Speed",
+                    subtitle = if (playbackSpeed == 1.0f) "1.0x (Normal)" else "${playbackSpeed}x",
+                    icon = Icons.Default.Speed,
+                    isLandscape = isLandscape,
+                    trailingAction = if (playbackSpeed != 1.0f) {
+                        {
+                            TextButton(
+                                onClick = { playbackSpeed = 1.0f },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = if (spd == 1.0f) "1.0x (Normal)" else "${spd}x",
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                    if (isSelected) {
-                                        Icon(
-                                            Icons.Default.CheckCircle,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Reset",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
+                    } else null,
+                    onDismiss = { showSpeedSheet = false }
+                ) { isWide ->
+                    PlayerSpeedSheetContent(
+                        isWide = isWide,
+                        playbackSpeed = playbackSpeed,
+                        onSelectSpeed = { spd ->
+                            playbackSpeed = spd
+                            showSpeedSheet = false
+                        }
+                    )
                 }
             }
 
@@ -4879,136 +4119,41 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 4.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                PlayerModalSheetShell(
+                    title = "Picture & Aspect Ratio",
+                    subtitle = picturePillLabel,
+                    icon = Icons.Default.AspectRatio,
+                    isLandscape = isLandscape,
+                    trailingAction = {
+                        TextButton(
+                            onClick = {
+                                pictureMode = VideoPictureMode.FIT
+                                videoZoom = 1.0f
+                                aspectRatioToastMessage = "Picture reset to Fit (100%)"
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AspectRatio,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Text(
-                                    text = "Picture & Aspect Ratio",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            TextButton(
-                                onClick = {
-                                    pictureMode = VideoPictureMode.FIT
-                                    videoZoom = 1.0f
-                                    aspectRatioToastMessage = "Picture reset to Fit (100%)"
-                                }
-                            ) {
-                                Text("Reset", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VideoPictureMode.entries.forEach { mode ->
-                                val isSelected = pictureMode == mode
-                                Surface(
-                                    onClick = {
-                                        pictureMode = mode
-                                        if (mode == VideoPictureMode.FIT) videoZoom = 1.0f
-                                        aspectRatioToastMessage = mode.toastLabel
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = mode.title,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isSelected) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = "Selected",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Video Zoom",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${(videoZoom * 100).toInt()}%",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Slider(
-                                value = videoZoom,
-                                onValueChange = { videoZoom = it },
-                                valueRange = 1.0f..1.5f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                                )
+                            Text(
+                                text = "Reset",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                    }
+                    },
+                    onDismiss = { showPictureSheet = false }
+                ) { isWide ->
+                    PlayerPictureSheetContent(
+                        isWide = isWide,
+                        pictureMode = pictureMode,
+                        videoZoom = videoZoom,
+                        onSelectMode = { mode ->
+                            pictureMode = mode
+                            if (mode == VideoPictureMode.FIT) videoZoom = 1.0f
+                            aspectRatioToastMessage = mode.toastLabel
+                        },
+                        onZoomChange = { videoZoom = it }
+                    )
                 }
             }
 
@@ -5023,349 +4168,65 @@ fun PlayerDialog(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 16.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(vertical = 4.dp)
-                                .size(width = 44.dp, height = 4.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
-                        )
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Anime4K Shaders",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                PlayerModalSheetShell(
+                    title = "Anime4K Shaders",
+                    subtitle = if (isVideoEnhanced) qualityBadgeText else "Off",
+                    icon = Icons.Default.AutoAwesome,
+                    isLandscape = isLandscape,
+                    fillMaxFractionHeight = true,
+                    onDismiss = { showEnhanceSheet = false }
+                ) { _ ->
+                    PlayerEnhanceSheetContent(
+                        animeEnhancementStatus = animeEnhancementStatus,
+                        animeUpscaleEnabled = animeUpscaleEnabled,
+                        onUpscaleToggle = { enabled ->
+                            CatalogConfig.setAnimeUpscaleEnabled(enabled)
+                            aspectRatioToastMessage = if (enabled) "Anime4K 2x (${animeUpscaleQuality.shortLabel}): ON" else "Anime4K 2x Upscaler: OFF"
+                        },
+                        animeUpscaleQuality = animeUpscaleQuality,
+                        onSelectQualityPreset = { preset ->
+                            CatalogConfig.setAnimeUpscaleQuality(preset)
+                            aspectRatioToastMessage = "Anime4K Model: ${preset.label}"
+                        },
+                        lineSharpeningEnabled = lineSharpeningEnabled,
+                        onLineSharpeningToggle = { enabled ->
+                            CatalogConfig.setAnimeLineSharpening(enabled)
+                            aspectRatioToastMessage = if (enabled) "Anime Line Sharpening (${animeSharpenStrength.label}): ON" else "Anime Line Sharpening: OFF"
+                        },
+                        animeSharpenStrength = animeSharpenStrength,
+                        onSelectSharpenStrength = { level ->
+                            CatalogConfig.setAnimeSharpenStrength(level)
+                            aspectRatioToastMessage = "Line Sharpening: ${level.label}"
+                        },
+                        animeDebandEnabled = animeDebandEnabled,
+                        onDebandToggle = { enabled ->
+                            CatalogConfig.setAnimeDebandEnabled(enabled)
+                            aspectRatioToastMessage = if (enabled) "Pre-Deband: ON" else "Pre-Deband: OFF"
+                        },
+                        animeTarget4kEnabled = animeTarget4kEnabled,
+                        onTarget4kToggle = { enabled ->
+                            CatalogConfig.setAnimeTarget4kEnabled(enabled)
+                            aspectRatioToastMessage = if (enabled) "4K Target (2160p): ON" else "1440p Target: Default"
+                        },
+                        animeColorProfile = animeColorProfile,
+                        onSelectColorProfile = { profile ->
+                            CatalogConfig.setAnimeColorProfile(profile)
+                            aspectRatioToastMessage = "Color: ${profile.label}"
+                        },
+                        splitCompareEnabled = splitCompareEnabled,
+                        splitCompareRatio = splitCompareRatio,
+                        onSplitCompareToggle = { enabled ->
+                            splitCompareEnabled = enabled
+                            if (enabled) splitCompareRatio = 0.5f
+                        },
+                        onSplitCompareRatioChange = { splitCompareRatio = it },
+                        onInspectFullscreen = { showEnhanceSheet = false },
+                        matchDisplayFrameRate = matchDisplayFrameRate,
+                        onMatchDisplayFrameRateToggle = { enabled ->
+                            CatalogConfig.setMatchDisplayFrameRate(enabled)
+                            aspectRatioToastMessage = if (enabled) "Display frame-rate match: ON" else "Display frame-rate match: OFF"
                         }
-
-                        animeEnhancementStatus?.let { status ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Active: ${status.detailLabel()}",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Anime4K 2x Upscaler",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = animeUpscaleEnabled,
-                                onCheckedChange = {
-                                    CatalogConfig.setAnimeUpscaleEnabled(it)
-                                    aspectRatioToastMessage = if (it) "Anime4K 2x (${animeUpscaleQuality.shortLabel}): ON" else "Anime4K 2x Upscaler: OFF"
-                                }
-                            )
-                        }
-
-                        if (animeUpscaleEnabled || lineSharpeningEnabled) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "CNN Quality Model",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AnimeUpscaleQuality.entries.forEach { preset ->
-                                        val selected = animeUpscaleQuality == preset
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = {
-                                                CatalogConfig.setAnimeUpscaleQuality(preset)
-                                                aspectRatioToastMessage = "Anime4K Model: ${preset.label}"
-                                            },
-                                            label = { Text(preset.label) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                labelColor = MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = animeUpscaleQuality.description,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Anime Line Sharpening",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = lineSharpeningEnabled,
-                                onCheckedChange = {
-                                    CatalogConfig.setAnimeLineSharpening(it)
-                                    aspectRatioToastMessage = if (it) "Anime Line Sharpening (${animeSharpenStrength.label}): ON" else "Anime Line Sharpening: OFF"
-                                }
-                            )
-                        }
-
-                        if (lineSharpeningEnabled) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Line Sharpening Intensity",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AnimeSharpenStrength.entries.forEach { level ->
-                                        val selected = animeSharpenStrength == level
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = {
-                                                CatalogConfig.setAnimeSharpenStrength(level)
-                                                aspectRatioToastMessage = "Line Sharpening: ${level.label}"
-                                            },
-                                            label = { Text(level.label) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                                labelColor = MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Pre-Deband",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = animeDebandEnabled,
-                                onCheckedChange = {
-                                    CatalogConfig.setAnimeDebandEnabled(it)
-                                    aspectRatioToastMessage = if (it) "Pre-Deband: ON" else "Pre-Deband: OFF"
-                                }
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "4K Target (2160p)",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = animeTarget4kEnabled,
-                                onCheckedChange = {
-                                    CatalogConfig.setAnimeTarget4kEnabled(it)
-                                    aspectRatioToastMessage = if (it) "4K Target (2160p): ON" else "1440p Target: Default"
-                                }
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Anime Color Profile",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AnimeColorProfile.entries.forEach { profile ->
-                                    val selected = animeColorProfile == profile
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
-                                            CatalogConfig.setAnimeColorProfile(profile)
-                                            aspectRatioToastMessage = "Color: ${profile.label}"
-                                        },
-                                        label = { Text(profile.label) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                            labelColor = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = animeColorProfile.description,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Before / After Split Compare",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Left: Original • Right: Anime4K + Color",
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            Switch(
-                                checked = splitCompareEnabled,
-                                onCheckedChange = { enabled ->
-                                    splitCompareEnabled = enabled
-                                    if (enabled) splitCompareRatio = 0.5f
-                                }
-                            )
-                        }
-
-                        if (splitCompareEnabled) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Orig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Slider(
-                                    value = splitCompareRatio,
-                                    onValueChange = { splitCompareRatio = it },
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text("Enh", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                            TextButton(
-                                onClick = { showEnhanceSheet = false },
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text("Inspect Fullscreen")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Match Display Refresh Rate",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                        "Sync 24fps anime motion to reduce panning stutter"
-                                    } else {
-                                        "Requires Android 11+ (API 30)"
-                                    },
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            Switch(
-                                checked = matchDisplayFrameRate,
-                                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
-                                onCheckedChange = { enabled ->
-                                    CatalogConfig.setMatchDisplayFrameRate(enabled)
-                                    aspectRatioToastMessage = if (enabled) "Display frame-rate match: ON" else "Display frame-rate match: OFF"
-                                }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
+                    )
                 }
             }
 
@@ -5407,118 +4268,24 @@ fun PlayerDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlayerSettingsSwitchRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = title,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = subtitle,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange
-            )
         }
-    }
-}
 
-@Composable
-private fun PlayerSettingsRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    highlighted: Boolean = false,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+        // Registered last inside PlayerSessionHost so it handles Back ahead of DetailScreen.
+        BackHandler {
+            when {
+                showCountdownSheet -> showCountdownSheet = false
+                showPlaybackSettingsModal -> showPlaybackSettingsModal = false
+                showStreamsSheet -> showStreamsSheet = false
+                showSourceSheet -> showSourceSheet = false
+                showSpeedSheet -> showSpeedSheet = false
+                showSubtitlesSheet -> showSubtitlesSheet = false
+                showAudioSheet -> showAudioSheet = false
+                showEnhanceSheet -> showEnhanceSheet = false
+                showPictureSheet -> showPictureSheet = false
+                showSettingsSheet -> showSettingsSheet = false
+                isFullscreenMode -> exitFullscreen()
+                else -> onDismiss()
             }
-            Icon(
-                imageVector = Icons.Default.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp)
-            )
         }
     }
 }
@@ -5581,12 +4348,44 @@ private class ExoVideoEffectsHolder {
 }
 
 @Composable
+private fun SecondarySubtitleOverlay(
+    positionState: LongState,
+    secondaryCues: List<SecondarySubtitleCue>,
+    enabled: Boolean,
+    trackLabel: String?,
+    textColor: Color,
+    backgroundArgb: Int,
+    isBold: Boolean,
+    compact: Boolean,
+    tablet: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    if (!enabled || trackLabel.isNullOrBlank() || secondaryCues.isEmpty()) return
+    val activeText by remember(secondaryCues) {
+        derivedStateOf {
+            SecondarySubtitleHelper.findActiveCueText(secondaryCues, positionState.longValue)
+        }
+    }
+    val line = activeText ?: return
+    SecondarySubtitleBanner(
+        text = line,
+        textColor = textColor,
+        backgroundArgb = backgroundArgb,
+        isBold = isBold,
+        compact = compact,
+        tablet = tablet,
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun SecondarySubtitleBanner(
     text: String,
     textColor: Color,
     backgroundArgb: Int,
     isBold: Boolean,
     compact: Boolean,
+    tablet: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val bgColor = if (backgroundArgb == android.graphics.Color.TRANSPARENT) {
@@ -5594,20 +4393,30 @@ private fun SecondarySubtitleBanner(
     } else {
         Color(backgroundArgb)
     }
+    val fontSize = when {
+        tablet -> 16.sp
+        compact -> 11.5.sp
+        else -> 13.5.sp
+    }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .widthIn(max = if (tablet) 640.dp else if (compact) 340.dp else 520.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
-            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 3.dp else 5.dp)
+            .padding(
+                horizontal = if (tablet) 14.dp else if (compact) 8.dp else 12.dp,
+                vertical = if (tablet) 6.dp else if (compact) 3.dp else 5.dp
+            )
     ) {
         Text(
             text = text,
             color = textColor,
             fontFamily = GeistFontFamily,
-            fontSize = if (compact) 11.5.sp else 14.5.sp,
+            fontSize = fontSize,
             fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Medium,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall.copy(
+                lineHeight = (fontSize.value * 1.32f).sp,
                 shadow = Shadow(
                     color = Color.Black.copy(alpha = 0.85f),
                     offset = Offset(1f, 1f),
@@ -5768,80 +4577,6 @@ private data class EmbeddedAudioTrack(
     val isSelected: Boolean,
     val trackGroup: TrackGroup
 )
-
-private data class EmbeddedVideoTrack(
-    val key: String,
-    val groupIndex: Int,
-    val trackIndex: Int,
-    val width: Int,
-    val height: Int,
-    val bitrate: Int,
-    val shortLabel: String,
-    val isSelected: Boolean,
-    val trackGroup: TrackGroup
-)
-
-private fun serverQualityRank(srv: PluginServer): Int {
-    val label = "${srv.name} ${srv.sourceId}".lowercase()
-    return when {
-        Regex("""\b(2160p?|4k)\b|::2160""").containsMatchIn(label) -> 100
-        Regex("""\b1080p?\b|::1080|full\s*hd|\bfhd\b""").containsMatchIn(label) -> 90
-        label.contains("vidstream") || label.contains("megacloud") ||
-            label.contains("hd-2") || label.contains("hd-1") ||
-            label.contains("ok.ru") || label.contains("okru::") ||
-            label.contains("google drive") || label.contains("gdrive::") ||
-            label.contains("archive") || label.contains("blogger") -> 78
-        Regex("""\b720p?\b|::720""").containsMatchIn(label) -> 68
-        Regex("""\b480p?\b|\bsd\b""").containsMatchIn(label) -> 50
-        label.contains("kiwi") -> 45
-        Regex("""\b360p?\b|::360""").containsMatchIn(label) -> 30
-        else -> 70
-    }
-}
-
-private fun extractEmbeddedVideoTracks(tracks: Tracks): List<EmbeddedVideoTrack> {
-    val candidates = mutableListOf<EmbeddedVideoTrack>()
-    tracks.groups.forEachIndexed { groupIdx, group ->
-        if (group.type != C.TRACK_TYPE_VIDEO) return@forEachIndexed
-        val mediaGroup = group.mediaTrackGroup
-        for (trackIdx in 0 until mediaGroup.length) {
-            if (!group.isTrackSupported(trackIdx)) continue
-            val fmt = mediaGroup.getFormat(trackIdx)
-            val h = fmt.height.coerceAtLeast(0)
-            val w = fmt.width.coerceAtLeast(0)
-            if (h <= 0 && w <= 0) continue
-            val shortLabel = when {
-                h >= 2160 -> "4K"
-                h > 0 -> "${h}p"
-                w >= 3840 -> "4K"
-                w >= 1920 -> "1080p"
-                w >= 1280 -> "720p"
-                else -> "${w}w"
-            }
-            candidates.add(
-                EmbeddedVideoTrack(
-                    key = "${groupIdx}_${trackIdx}_${h}_${fmt.bitrate}",
-                    groupIndex = groupIdx,
-                    trackIndex = trackIdx,
-                    width = w,
-                    height = h,
-                    bitrate = fmt.bitrate.coerceAtLeast(0),
-                    shortLabel = shortLabel,
-                    isSelected = group.isTrackSelected(trackIdx),
-                    trackGroup = mediaGroup,
-                )
-            )
-        }
-    }
-    return candidates
-        .sortedWith(
-            compareByDescending<EmbeddedVideoTrack> { it.height }
-                .thenByDescending { it.width }
-                .thenByDescending { it.bitrate }
-                .thenByDescending { it.isSelected }
-        )
-        .distinctBy { it.shortLabel }
-}
 
 private data class ServerAudioOption(
     val typeKey: String,
@@ -6039,11 +4774,18 @@ private fun enforceMatchParentCentered(view: View?) {
     }
 }
 
-private fun ensureSubtitleParentForMode(playerView: PlayerView, useFullViewportOverlay: Boolean) {
+private fun ensureSubtitleParentForMode(
+    playerView: PlayerView,
+    unscaledSubtitleHost: ViewGroup?,
+    useUnscaledOverlay: Boolean
+) {
     val subtitleView = playerView.subtitleView ?: return
     val contentFrame = playerView.findViewById<ViewGroup>(androidx.media3.ui.R.id.exo_content_frame)
-    val overlayFrame = playerView.overlayFrameLayout
-    val targetParent: ViewGroup? = if (useFullViewportOverlay) overlayFrame else contentFrame
+    val targetParent: ViewGroup? = if (useUnscaledOverlay && unscaledSubtitleHost != null) {
+        unscaledSubtitleHost
+    } else {
+        contentFrame
+    }
     if (targetParent != null && subtitleView.parent !== targetParent) {
         (subtitleView.parent as? ViewGroup)?.removeView(subtitleView)
         targetParent.addView(
@@ -6053,48 +4795,6 @@ private fun ensureSubtitleParentForMode(playerView: PlayerView, useFullViewportO
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-    }
-}
-
-private enum class VideoPictureMode(
-    val shortLabel: String,
-    val title: String,
-    val subtitle: String,
-    val toastLabel: String,
-    val exoResizeMode: Int
-) {
-    FIT(
-        shortLabel = "Fit",
-        title = "Fit (Original 16:9)",
-        subtitle = "Keep original video ratio with no cropping",
-        toastLabel = "Picture: Fit (Original)",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-    ),
-    COVER(
-        shortLabel = "Cover",
-        title = "Cover (Zoom to Fill)",
-        subtitle = "Crop edges to fill wide displays without black bars",
-        toastLabel = "Picture: Cover (Fill)",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    ),
-    STRETCH(
-        shortLabel = "Stretch",
-        title = "Stretch (Full Screen)",
-        subtitle = "Stretch frame to fill entire viewport",
-        toastLabel = "Picture: Stretch (Full)",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
-    ),
-    CLASSIC_4_3(
-        shortLabel = "4:3",
-        title = "Classic 4:3",
-        subtitle = "Retro 4:3 framing for classic anime",
-        toastLabel = "Picture: Classic 4:3",
-        exoResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-    );
-
-    companion object {
-        fun fromName(name: String?): VideoPictureMode =
-            entries.firstOrNull { it.name == name } ?: FIT
     }
 }
 

@@ -160,4 +160,71 @@ class KAnipmTest {
             assertTrue("Beta master should mark Japanese audio DEFAULT=YES for sub", betaMaster.contains("""LANGUAGE="ja",DEFAULT=YES"""))
         }
     }
+
+    @Test
+    fun selectBestVariantPrefersAdaptiveMasterThen2160And1440Over1080() {
+        val discrete = listOf(
+            com.kanime.plugin.kanipm.models.SettlarVariant(
+                url = "https://cdn.example/ep-720p.mp4",
+                server = "Ani.pm",
+                type = "mp4",
+                referer = "https://embed.settlar.io/",
+                embedUrl = "https://embed.settlar.io/e",
+                audioLang = "ja",
+                subtitles = emptyList(),
+                qualityScore = KAnipm.scoreVariantQuality("https://cdn.example/ep-720p.mp4", "mp4", "720p")
+            ),
+            com.kanime.plugin.kanipm.models.SettlarVariant(
+                url = "https://cdn.example/ep-1440p.mp4",
+                server = "Ani.pm",
+                type = "mp4",
+                referer = "https://embed.settlar.io/",
+                embedUrl = "https://embed.settlar.io/e",
+                audioLang = "ja",
+                subtitles = emptyList(),
+                qualityScore = KAnipm.scoreVariantQuality("https://cdn.example/ep-1440p.mp4", "mp4", "1440p")
+            ),
+            com.kanime.plugin.kanipm.models.SettlarVariant(
+                url = "https://cdn.example/ep-2160p.mp4",
+                server = "Ani.pm",
+                type = "mp4",
+                referer = "https://embed.settlar.io/",
+                embedUrl = "https://embed.settlar.io/e",
+                audioLang = "ja",
+                subtitles = emptyList(),
+                qualityScore = KAnipm.scoreVariantQuality("https://cdn.example/ep-2160p.mp4", "mp4", "2160p")
+            )
+        )
+        assertEquals("https://cdn.example/ep-2160p.mp4", KAnipm.selectBestVariant(discrete)?.url)
+
+        val master = com.kanime.plugin.kanipm.models.SettlarVariant(
+            url = "https://cdn.example/master.m3u8",
+            server = "Ani.pm",
+            type = "hls",
+            referer = "https://embed.settlar.io/",
+            embedUrl = "https://embed.settlar.io/e",
+            audioLang = "ja",
+            subtitles = emptyList(),
+            qualityScore = KAnipm.scoreVariantQuality("https://cdn.example/master.m3u8", "hls", "Auto")
+        )
+        assertEquals("https://cdn.example/master.m3u8", KAnipm.selectBestVariant(discrete + master)?.url)
+    }
+
+    @Test
+    fun liveEndToEnd_fairyTailFinalSeriesLoadsAll51Episodes() {
+        for (title in listOf(
+            "Fairy Tail: Final Series",
+            "Fairy Tail Final Season",
+            "FAIRY TAIL (2018)"
+        )) {
+            val slug = KAnipm.findSlug(title)
+            assertNotNull("Expected slug for '$title'", slug)
+            assertEquals("settlar|313|99749", slug)
+
+            val episodes = KAnipm.getEpisodes(slug!!)
+            assertEquals("Expected all 51 episodes for '$title'", 51, episodes.size)
+            assertEquals(1.0, episodes.first().num, 0.001)
+            assertEquals(51.0, episodes.last().num, 0.001)
+        }
+    }
 }

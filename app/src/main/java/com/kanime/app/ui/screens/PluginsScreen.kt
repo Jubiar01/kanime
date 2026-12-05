@@ -111,6 +111,7 @@ import com.kanime.app.data.plugin.CatalogUpdateInfo
 import com.kanime.app.data.plugin.PluginBridge
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeBottomSheet
+import com.kanime.app.ui.components.KanimeBottomSheetHeader
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
@@ -316,6 +317,7 @@ fun PluginsScreen(
         AlertDialog(
             onDismissRequest = { pluginToUninstall = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = {
                 Text(
                     stringResource(
@@ -354,6 +356,7 @@ fun PluginsScreen(
         AlertDialog(
             onDismissRequest = { pluginToUpdate = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = {
                 Text(
                     text = if (target.hasUpdate) stringResource(R.string.plugins_update_available) else target.name
@@ -411,6 +414,7 @@ fun PluginsScreen(
         AlertDialog(
             onDismissRequest = { showAddJsonDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = { Text(stringResource(R.string.plugins_add_json)) },
             text = {
                 OutlinedTextField(
@@ -452,6 +456,7 @@ fun PluginsScreen(
         AlertDialog(
             onDismissRequest = { showConfigDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
             title = { Text(stringResource(R.string.plugins_configure)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
@@ -643,40 +648,24 @@ internal fun WhatsNewSheetBody(
         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
     ) {
         // Header: clear "What's new" + explicit "Catalog vN" label
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.plugins_release_notes),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                val catalogSub = buildString {
-                    append(
-                        if (info.catalogUpdateAvailable && info.newVersion > info.currentVersion) {
-                            stringResource(R.string.plugins_catalog_upgrade, info.currentVersion, info.newVersion)
-                        } else {
-                            stringResource(R.string.plugins_catalog_label, info.newVersion)
-                        }
-                    )
-                    if (!info.releaseDate.isNullOrBlank()) {
-                        append(" · ")
-                        append(info.releaseDate)
+        KanimeBottomSheetHeader(
+            title = stringResource(R.string.plugins_release_notes),
+            subtitle = buildString {
+                append(
+                    if (info.catalogUpdateAvailable && info.newVersion > info.currentVersion) {
+                        stringResource(R.string.plugins_catalog_upgrade, info.currentVersion, info.newVersion)
+                    } else {
+                        stringResource(R.string.plugins_catalog_label, info.newVersion)
                     }
-                }
-                Text(
-                    text = catalogSub,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
                 )
-            }
-            IconButton(onClick = onDismissLater) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
-            }
-        }
+                if (!info.releaseDate.isNullOrBlank()) {
+                    append(" · ")
+                    append(info.releaseDate)
+                }
+            },
+            icon = Icons.Default.SystemUpdate,
+            onCloseClick = onDismissLater
+        )
 
         // Section (a): Catalog notes & Apply CTA
         if (showCatalogSection) {

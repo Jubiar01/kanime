@@ -287,6 +287,7 @@ object KAnipm {
         if (queries.isEmpty()) return null
 
         val deduped = LinkedHashMap<String, AnipmSearchResult>()
+        val deadCandidates = HashSet<String>()
         for (q in queries) {
             val hits = search(q)
             for (item in hits) {
@@ -294,14 +295,30 @@ object KAnipm {
             }
             val early = TitleMatcher.pickBestMatch(title, deduped.values.toList())
             if (early != null && early.hasAnyEpisodes &&
+                !deadCandidates.contains("${early.source}|${early.id}") &&
                 TitleMatcher.titleIdentityScore(listOf(title), listOf(early.title) + early.providerTitles) >= 0.90
             ) {
-                return early.compoundSlug
+                when (verifyAndCacheBootstrap(early.source, early.id)) {
+                    true -> return early.compoundSlug
+                    false -> deadCandidates.add("${early.source}|${early.id}")
+                    null -> return early.compoundSlug
+                }
             }
         }
 
-        val best = TitleMatcher.pickBestMatch(title, deduped.values.toList())
-        return best?.compoundSlug
+        val ranked = TitleMatcher.rankMatches(title, deduped.values.toList())
+        if (ranked.isEmpty()) return null
+
+        var firstTransientFallback: AnipmSearchResult? = null
+        for (candidate in ranked.take(4)) {
+            if (deadCandidates.contains("${candidate.source}|${candidate.id}")) continue
+            when (verifyAndCacheBootstrap(candidate.source, candidate.id)) {
+                true -> return candidate.compoundSlug
+                false -> deadCandidates.add("${candidate.source}|${candidate.id}")
+                null -> if (firstTransientFallback == null) firstTransientFallback = candidate
+            }
+        }
+        return firstTransientFallback?.compoundSlug
     }
 
     // ── Bootstrap & Episodes ──────────────────────────────────
@@ -380,7 +397,9 @@ object KAnipm {
         }
     }
 
-    private fun fetchBootstrap(source: String, id: String, epKey: String, audio: String): AnipmBootstrapResult? {
+    private data class BootstrapFetchOutcome(val httpCode: Int, val result: AnipmBootstrapResult?)
+
+    private fun fetchBootstrapWithStatus(source: String, id: String, epKey: String, audio: String): BootstrapFetchOutcome {
         val lang = if (audio.equals("dub", ignoreCase = true)) "dub" else "sub"
         val encSource = URLEncoder.encode(source, "UTF-8")
         val encId = URLEncoder.encode(id, "UTF-8")
@@ -389,9 +408,44 @@ object KAnipm {
         val res = httpGet(url)
         if (res.code !in 200..299) {
             Log.w(TAG, "bootstrap HTTP ${res.code} for $source/$id ep=$epKey lang=$lang")
-            return null
+            return BootstrapFetchOutcome(res.code, null)
         }
-        return parseBootstrapResponse(res.body, source, id, 0)
+        return BootstrapFetchOutcome(res.code, parseBootstrapResponse(res.body, source, id, 0))
+    }
+
+    private fun fetchBootstrap(source: String, id: String, epKey: String, audio: String): AnipmBootstrapResult? {
+        return fetchBootstrapWithStatus(source, id, epKey, audio).result
+    }
+
+    /**
+     * Checks whether [source]/[id] actually returns a playable bootstrap payload and populates [bootstrapCache].
+     * Returns `true` if valid episodes exist, `false` if definitively unavailable (404 / empty), or `null` on transient errors.
+     */
+    private fun verifyAndCacheBootstrap(source: String, id: String): Boolean? {
+        val cacheKey = "$source|$id"
+        cacheGet(bootstrapCache, cacheKey, CACHE_TTL_MS)?.let { cached ->
+            return cached.episodes.isNotEmpty() || cached.packages.isNotEmpty()
+        }
+        return try {
+            val subRes = fetchBootstrapWithStatus(source, id, "1", "sub")
+            val chosen = subRes.result?.takeIf { it.episodes.isNotEmpty() || it.packages.isNotEmpty() }
+                ?: fetchBootstrapWithStatus(source, id, "1", "dub").also { dubRes ->
+                    if (subRes.httpCode == 404 && dubRes.httpCode == 404) {
+                        return false
+                    }
+                }.result
+            if (chosen != null && (chosen.episodes.isNotEmpty() || chosen.packages.isNotEmpty())) {
+                bootstrapCache[cacheKey] = CacheEntry(System.currentTimeMillis(), chosen)
+                true
+            } else if (subRes.httpCode in 200..299 || subRes.httpCode == 404) {
+                false
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "verifyAndCacheBootstrap error for $source/$id: ${e.message}")
+            null
+        }
     }
 
     private fun formatEpKey(num: Double): String {
@@ -415,21 +469,30 @@ object KAnipm {
         val cacheKey = "$source|$id"
         val boot = cacheGet(bootstrapCache, cacheKey, CACHE_TTL_MS)
             ?: (fetchBootstrap(source, id, "1", "sub") ?: fetchBootstrap(source, id, "1", "dub"))?.also {
-                if (it.episodes.isNotEmpty()) {
+                if (it.episodes.isNotEmpty() || it.packages.isNotEmpty()) {
                     bootstrapCache[cacheKey] = CacheEntry(System.currentTimeMillis(), it)
                 }
             } ?: return emptyList()
 
         val resolvedAid = if (boot.anilistId > 0) boot.anilistId else anilistIdHint
-        val out = ArrayList<AnipmEpisode>(boot.episodes.size)
+        var lazyBetaRecords: List<AnipmBetaRecord>? = null
+        fun hasBetaEpisode(epNum: Int): Boolean {
+            val records = lazyBetaRecords ?: getBetaRecords(resolvedAid).also { lazyBetaRecords = it }
+            return records.any { rec ->
+                (rec.subAvailable || rec.dubAvailable) && (rec.episodes == null || epNum in rec.episodes)
+            }
+        }
+
+        val out = ArrayList<AnipmEpisode>(maxOf(boot.episodes.size, boot.packages.size))
         for (ep in boot.episodes) {
             val epKey = formatEpKey(ep.number)
             val pkg = boot.packages[epKey]
-            val available = if (pkg != null) {
+            val settlarAvailable = if (pkg != null) {
                 pkg.sub || pkg.dub || pkg.subHard || pkg.dubHard
             } else {
                 ep.sub || ep.dub || boot.packages.isEmpty()
             }
+            val available = settlarAvailable || hasBetaEpisode(ep.number.toInt())
             if (!available) continue
 
             out.add(
@@ -439,6 +502,20 @@ object KAnipm {
                     title = ep.title
                 )
             )
+        }
+
+        if (out.isEmpty() && boot.packages.isNotEmpty()) {
+            for ((epKey, pkg) in boot.packages) {
+                val epNum = epKey.toDoubleOrNull() ?: continue
+                if (!(pkg.sub || pkg.dub || pkg.subHard || pkg.dubHard || hasBetaEpisode(epNum.toInt()))) continue
+                out.add(
+                    AnipmEpisode(
+                        num = epNum,
+                        id = "$source|$id|$resolvedAid|$epKey",
+                        title = "Episode ${formatEpKey(epNum)}"
+                    )
+                )
+            }
         }
         return out.distinctBy { it.num }.sortedBy { it.num }
     }
@@ -609,7 +686,7 @@ object KAnipm {
             if (hasSoft) {
                 servers.add(
                     AnipmServer(
-                        name = "Settlar Softsub • 1080p",
+                        name = "Settlar Softsub",
                         sourceId = "settlar|$source|$id|$epKey|$audio|$audio",
                         type = audio
                     )
@@ -707,6 +784,40 @@ object KAnipm {
         return !cleanPath.endsWith(".m3u8")
     }
 
+    internal fun scoreVariantQuality(source: String, type: String, qualityHint: String): Int {
+        val hintLower = qualityHint.lowercase(Locale.ROOT)
+        val urlRes = Regex("""\b(2160p|1440p|1080p|720p|480p|360p|4k|master)\b""")
+            .findAll(source.lowercase(Locale.ROOT))
+            .joinToString(" ") { it.value }
+        val combined = "$hintLower $urlRes".trim()
+        val isHls = type.equals("hls", ignoreCase = true) ||
+            source.contains(".m3u8", ignoreCase = true) ||
+            source.contains("media.settlar.io", ignoreCase = true)
+        if (isHls && (combined.contains("auto") || combined.contains("master") ||
+                !Regex("""\b(360|480|720|1080|1440|2160|4k)p?\b""").containsMatchIn(combined))
+        ) {
+            return 200
+        }
+        return when {
+            Regex("""\b(2160p?|4k|uhd)\b""").containsMatchIn(combined) -> 150
+            Regex("""\b(1440p?|qhd|2k)\b""").containsMatchIn(combined) -> 140
+            Regex("""\b(1080p?|fhd)\b""").containsMatchIn(combined) -> 130
+            isHls -> 120
+            Regex("""\b720p?\b""").containsMatchIn(combined) -> 90
+            Regex("""\b480p?\b""").containsMatchIn(combined) -> 60
+            Regex("""\b360p?\b""").containsMatchIn(combined) -> 30
+            else -> 80
+        }
+    }
+
+    internal fun selectBestVariant(variants: List<SettlarVariant>): SettlarVariant? {
+        if (variants.isEmpty()) return null
+        return variants.maxWithOrNull(
+            compareBy<SettlarVariant> { it.type == "hls" || it.url.contains(".m3u8", ignoreCase = true) }
+                .thenBy { it.qualityScore }
+        )
+    }
+
     internal fun parsePlaybackSources(
         data: JSONObject,
         embedData: JSONObject,
@@ -763,6 +874,15 @@ object KAnipm {
                 .trim()
                 .takeIf { it.isNotBlank() }
 
+            val qualityHint = listOf(
+                item.optString("quality"),
+                item.optString("label"),
+                item.optString("res"),
+                item.optString("resolution"),
+                item.optInt("height", 0).takeIf { it > 0 }?.let { "${it}p" }.orEmpty()
+            ).filter { it.isNotBlank() }.joinToString(" ")
+            val qualityScore = scoreVariantQuality(source, type, qualityHint)
+
             variants.putIfAbsent(
                 source,
                 SettlarVariant(
@@ -772,7 +892,8 @@ object KAnipm {
                     referer = referer,
                     embedUrl = item.optString("embedUrl").trim().ifBlank { embedUrl },
                     audioLang = audioLang,
-                    subtitles = mapSubtitles(subsArr, referer)
+                    subtitles = mapSubtitles(subsArr, referer),
+                    qualityScore = qualityScore
                 )
             )
         }
@@ -871,8 +992,7 @@ object KAnipm {
                 parsePlaybackSources(result, embedData, embedUrl)
             }
 
-            val chosen = variants.firstOrNull { it.type == "hls" || it.url.contains(".m3u8", ignoreCase = true) }
-                ?: variants.firstOrNull()
+            val chosen = selectBestVariant(variants)
                 ?: return null
 
             val isHls = chosen.type == "hls" || chosen.url.contains(".m3u8", ignoreCase = true) ||

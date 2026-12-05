@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Kanime</string>
+    <string name="app_name">KAnime</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -43,7 +43,7 @@
     <string name="onboarding_appearance_title">Appearance</string>
     <string name="onboarding_appearance_subtitle">Pick your look. Change it anytime.</string>
     <string name="onboarding_permissions_title">Permissions</string>
-    <string name="onboarding_permissions_subtitle">Only what Kanime needs to install plugins.</string>
+    <string name="onboarding_permissions_subtitle">Only what KAnime needs to install plugins.</string>
     <string name="onboarding_perm_install_title">Install unknown apps</string>
     <string name="onboarding_perm_install_reason">Required to install source plugins.</string>
     <string name="onboarding_perm_install_legacy_hint">Enable Unknown sources in system Security settings.</string>
@@ -301,6 +301,10 @@
     <string name="player_lock">Lock</string>
     <string name="player_unlock">Unlock</string>
     <string name="player_fullscreen">Fullscreen</string>
+    <string name="player_close">Close player</string>
+    <string name="player_quality">Quality</string>
+    <string name="player_retry">Retry</string>
+    <string name="episode_playing">Playing</string>
     <string name="player_pip">Picture-in-Picture</string>
     <string name="player_next">Next</string>
     <string name="player_previous">Previous</string>
