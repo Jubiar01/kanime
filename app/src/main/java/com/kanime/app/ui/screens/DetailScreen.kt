@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.filled.Share
@@ -60,6 +61,10 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
@@ -74,6 +79,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -112,11 +118,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.exoplayer.offline.Download
 import androidx.compose.foundation.lazy.rememberLazyListState
 import coil3.compose.AsyncImage
 import com.kanime.app.R
+import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.EpisodeProgress
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.DownloadIds
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
 import com.kanime.app.data.model.Episode
@@ -136,18 +146,21 @@ import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeCard
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
+import com.kanime.app.ui.components.EpisodeDownloadProgressIndicator
 import com.kanime.app.ui.components.KanimeBottomSheet
 import com.kanime.app.ui.components.KanimeBottomSheetHeader
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.KanimeMediaIconButton
+import com.kanime.app.ui.components.LocalKanimeSnackbar
 import com.kanime.app.ui.components.MoviesSection
 import com.kanime.app.ui.components.SeasonsSection
 import com.kanime.app.ui.components.ShimmerBox
 import com.kanime.app.ui.components.rememberSharedShimmerPhase
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.player.InlinePlayerSlots
+import com.kanime.app.ui.theme.ChristmasCardStyle
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowHeightSizeClass
@@ -155,6 +168,7 @@ import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -186,6 +200,10 @@ private fun openExternalUrl(context: Context, url: String) {
     }
 }
 
+/**
+ * Compact download affordance on an episode card: idle icon, live percent while running,
+ * a done badge for downloaded episodes and an error tint when the download failed.
+ */
 @Composable
 fun DetailScreen(
     anime: Anime,
@@ -195,9 +213,22 @@ fun DetailScreen(
     inlinePlayerSlots: InlinePlayerSlots? = null
 ) {
     val context = LocalContext.current
+    val snackbar = LocalKanimeSnackbar.current
     var selectedTab by remember(anime.id) { mutableIntStateOf(0) }
     val isInWatchlist = uiState.watchlistIds.contains(anime.id)
     val coroutineScope = rememberCoroutineScope()
+
+    fun showFeedback(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
+        if (snackbar != null) {
+            snackbar.showMessage(message = message, actionLabel = actionLabel, onAction = onAction)
+        } else {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     var pluginEpisodes by remember(anime.id) { mutableStateOf<List<Episode>?>(null) }
     val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
@@ -218,6 +249,88 @@ fun DetailScreen(
     }
 
     val pluginLookupCache = remember(anime.id) { mutableMapOf<String, CachedPluginLookup>() }
+
+    // Offline downloads: episode cards reflect per-episode download state live.
+    val downloads by DownloadEngine.downloads.collectAsStateWithLifecycle()
+    val pendingDownloadIds by DownloadEngine.pendingEpisodeIds.collectAsStateWithLifecycle()
+    var deleteConfirmEpisode by remember(anime.id) { mutableStateOf<Int?>(null) }
+    val isOfflineDownloadsOnly = uiState.isOfflineDownloadsOnly
+    val downloadedEpisodes = remember(downloads, anime.id, anime.episodeList, anime.bannerUrl, anime.coverUrl) {
+        DownloadEngine.completedEpisodesForAnime(
+            downloadsMap = downloads,
+            animeId = anime.id,
+            metadataEpisodes = anime.episodeList,
+            fallbackThumbnail = anime.bannerUrl.ifBlank { anime.coverUrl },
+        )
+    }
+
+    fun requestEpisodeDownload(episode: Episode, retrying: Boolean = false) {
+        val plugin = activePlugin
+        if (plugin == null || !plugin.isInstalled || !plugin.isEnabled) {
+            showFeedback(
+                message = context.getString(R.string.snackbar_download_no_plugin),
+                actionLabel = context.getString(R.string.action_open_plugins),
+                onAction = { viewModel.openPlugins() }
+            )
+            return
+        }
+        coroutineScope.launch {
+            val error = runCatching {
+                DownloadEngine.enqueueEpisode(context, plugin, anime, episode)
+            }.getOrElse { failure -> failure.message ?: "Download failed" }
+            if (error != null) {
+                showFeedback(error)
+            } else {
+                val msg = if (retrying) {
+                    context.getString(R.string.snackbar_download_retrying, episode.episodeNumber)
+                } else {
+                    context.getString(R.string.snackbar_download_started, episode.episodeNumber)
+                }
+                showFeedback(
+                    message = msg,
+                    actionLabel = context.getString(R.string.action_view_downloads),
+                    onAction = { viewModel.openDownloads() }
+                )
+            }
+        }
+    }
+
+    fun handleDownloadTap(episode: Episode, download: Download?) {
+        val pending = DownloadEngine.isEpisodePending(pendingDownloadIds, anime.id, episode.episodeNumber)
+        when {
+            pending && (download == null || download.state == Download.STATE_FAILED) ->
+                showFeedback(
+                    message = context.getString(R.string.snackbar_download_preparing, episode.episodeNumber),
+                    actionLabel = context.getString(R.string.action_view_downloads),
+                    onAction = { viewModel.openDownloads() }
+                )
+            download == null -> requestEpisodeDownload(episode)
+            download.state == Download.STATE_COMPLETED -> deleteConfirmEpisode = episode.episodeNumber
+            download.state == Download.STATE_FAILED -> requestEpisodeDownload(episode, retrying = true)
+            else -> {
+                val statusMsg = when (download.state) {
+                    Download.STATE_DOWNLOADING, Download.STATE_RESTARTING ->
+                        context.getString(
+                            R.string.snackbar_download_progress,
+                            download.percentDownloaded.toInt().coerceIn(0, 100)
+                        )
+                    Download.STATE_QUEUED ->
+                        if (CatalogConfig.downloadWifiOnly) {
+                            context.getString(R.string.snackbar_download_waiting_wifi)
+                        } else {
+                            context.getString(R.string.snackbar_download_queued)
+                        }
+                    Download.STATE_STOPPED -> context.getString(R.string.snackbar_download_paused)
+                    else -> context.getString(R.string.snackbar_download_pending)
+                }
+                showFeedback(
+                    message = statusMsg,
+                    actionLabel = context.getString(R.string.action_view_downloads),
+                    onAction = { viewModel.openDownloads() }
+                )
+            }
+        }
+    }
 
     var sourceAvailability by remember(anime.id) {
         mutableStateOf<SourceAvailabilityState>(
@@ -349,6 +462,7 @@ fun DetailScreen(
 
     LaunchedEffect(
         anime.id,
+        isOfflineDownloadsOnly,
         activePlugin?.id,
         activePlugin?.isInstalled,
         activePlugin?.isEnabled,
@@ -357,6 +471,7 @@ fun DetailScreen(
         anime.romajiTitle,
         anime.japaneseTitle
     ) {
+        if (isOfflineDownloadsOnly) return@LaunchedEffect
         fetchPluginEpisodes(forceRefresh = false)
     }
 
@@ -382,7 +497,7 @@ fun DetailScreen(
     val catalogByNum = remember(anime.episodeList) {
         anime.episodeList.associateBy { it.episodeNumber }
     }
-    val displayEpisodes = remember(pluginEpisodes, catalogByNum) {
+    val onlineEpisodes = remember(pluginEpisodes, catalogByNum) {
         val pluginEps = pluginEpisodes ?: return@remember emptyList()
         pluginEps.map { pEp ->
             val meta = catalogByNum[pEp.episodeNumber]
@@ -401,6 +516,59 @@ fun DetailScreen(
             } else pEp
         }
     }
+    val displayEpisodes = remember(isOfflineDownloadsOnly, downloadedEpisodes, onlineEpisodes) {
+        if (isOfflineDownloadsOnly) downloadedEpisodes else onlineEpisodes
+    }
+    val effectiveSourceAvailability = if (isOfflineDownloadsOnly) {
+        SourceAvailabilityState.Available(
+            pluginName = context.getString(R.string.detail_offline_mode_title),
+            episodeCount = downloadedEpisodes.size
+        )
+    } else {
+        sourceAvailability
+    }
+    val effectiveSourceShortName = if (isOfflineDownloadsOnly) {
+        context.getString(R.string.detail_offline_mode_short)
+    } else {
+        activeSourceShortName
+    }
+    val downloadedFallbackEpisodes = if (!isOfflineDownloadsOnly &&
+        (effectiveSourceAvailability is SourceAvailabilityState.Unavailable ||
+            effectiveSourceAvailability is SourceAvailabilityState.NoActivePlugin)
+    ) {
+        downloadedEpisodes
+    } else {
+        emptyList()
+    }
+
+    fun requestDownloadAllEpisodes() {
+        val plugin = activePlugin
+        if (plugin == null || !plugin.isInstalled || !plugin.isEnabled) {
+            showFeedback(
+                message = context.getString(R.string.snackbar_download_no_plugin),
+                actionLabel = context.getString(R.string.action_open_plugins),
+                onAction = { viewModel.openPlugins() }
+            )
+            return
+        }
+        val episodes = displayEpisodes
+        if (episodes.isEmpty()) {
+            showFeedback(context.getString(R.string.snackbar_download_no_episodes))
+            return
+        }
+        val queuedCount = DownloadEngine.enqueueEpisodes(context, plugin, anime, episodes)
+        val msg = when {
+            queuedCount == 1 -> context.getString(R.string.snackbar_download_started, episodes.firstOrNull()?.episodeNumber ?: 1)
+            queuedCount > 1 -> context.getString(R.string.snackbar_download_batch_started, queuedCount)
+            else -> context.getString(R.string.snackbar_download_batch_already)
+        }
+        showFeedback(
+            message = msg,
+            actionLabel = context.getString(R.string.action_view_downloads),
+            onAction = { viewModel.openDownloads() }
+        )
+    }
+
     val animeForPlayback = remember(anime, displayEpisodes) {
         anime.copy(episodeList = displayEpisodes)
     }
@@ -424,6 +592,29 @@ fun DetailScreen(
         if (!uiState.selectedAnimeExtras.seasonsLoaded) viewModel.loadSeasonsForSelected()
     }
 
+    if (deleteConfirmEpisode != null) {
+        AlertDialog(
+            onDismissRequest = { deleteConfirmEpisode = null },
+            title = { Text("Delete downloaded episode?") },
+            text = {
+                Text("Episode ${deleteConfirmEpisode} will be removed from this device. You can download it again at any time.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val download = DownloadEngine.findByEpisode(anime.id, deleteConfirmEpisode ?: 0)
+                    if (download != null) {
+                        DownloadEngine.removeDownload(context, download.request.id)
+                        showFeedback(context.getString(R.string.snackbar_download_deleted))
+                    }
+                    deleteConfirmEpisode = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmEpisode = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     DetailScreenContent(
         anime = anime,
         displayEpisodes = displayEpisodes,
@@ -433,8 +624,8 @@ fun DetailScreen(
         extras = uiState.selectedAnimeExtras,
         selectedTab = selectedTab,
         onSelectTab = { selectedTab = it },
-        sourceAvailability = sourceAvailability,
-        activeSourceShortName = activeSourceShortName,
+        sourceAvailability = effectiveSourceAvailability,
+        activeSourceShortName = effectiveSourceShortName,
         availablePlugins = availablePlugins,
         activeSourceId = activeSourceId,
         showSourceSheet = showSourceSheet,
@@ -445,20 +636,49 @@ fun DetailScreen(
         selectedCharacterPictures = uiState.selectedCharacterPictures,
         onBackClick = onBackClick,
         onRefresh = {
-            viewModel.refreshSelectedAnime()
-            coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
+            if (isOfflineDownloadsOnly) {
+                viewModel.exitOfflineDownloadsMode()
+            } else {
+                viewModel.refreshSelectedAnime()
+                coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
+            }
         },
-        onToggleWatchlist = { viewModel.toggleWatchlist(anime.id) },
+        onToggleWatchlist = {
+            val result = viewModel.toggleWatchlistWithUndo(anime.id)
+            if (result != null) {
+                if (result.isNowSaved) {
+                    showFeedback(
+                        message = context.getString(R.string.snackbar_saved_watchlist, result.anime.title),
+                        actionLabel = context.getString(R.string.action_view_library),
+                        onAction = { viewModel.openSavedWatchlist() }
+                    )
+                } else {
+                    showFeedback(
+                        message = context.getString(R.string.snackbar_removed_watchlist, result.anime.title),
+                        actionLabel = context.getString(R.string.action_undo),
+                        onAction = { viewModel.restoreWatchlistItem(result.anime, result.previousIndex) }
+                    )
+                }
+            }
+        },
         onPlayEpisode = { ep -> viewModel.playEpisode(animeForPlayback, ep) },
         onSwitchPlugin = { plugin ->
             if (!plugin.isInstalled) {
-                Toast.makeText(context, context.getString(R.string.plugins_msg_not_installed, plugin.name), Toast.LENGTH_SHORT).show()
+                showFeedback(
+                    message = context.getString(R.string.plugins_msg_not_installed, plugin.name),
+                    actionLabel = context.getString(R.string.action_open_plugins),
+                    onAction = { viewModel.openPlugins() }
+                )
             } else if (!plugin.isEnabled) {
-                Toast.makeText(context, context.getString(R.string.plugins_msg_disabled, plugin.name), Toast.LENGTH_SHORT).show()
+                showFeedback(
+                    message = context.getString(R.string.plugins_msg_disabled, plugin.name),
+                    actionLabel = context.getString(R.string.action_open_plugins),
+                    onAction = { viewModel.openPlugins() }
+                )
             } else {
                 PluginManager.setActiveSource(plugin.id)
                 showSourceSheet = false
-                Toast.makeText(context, context.getString(R.string.plugins_msg_source_switched, plugin.name), Toast.LENGTH_SHORT).show()
+                showFeedback(context.getString(R.string.plugins_msg_source_switched, plugin.name))
             }
         },
         onOpenCharacter = { viewModel.openCharacter(it) },
@@ -482,7 +702,19 @@ fun DetailScreen(
         },
         episodeProgress = episodeProgress,
         resumeTarget = resumeTarget,
+        downloadForEpisode = { epNumber ->
+            // Reading the collected `downloads` state here subscribes episode items to live updates.
+            DownloadEngine.pickFromDownloads(downloads, anime.id, epNumber)
+        },
+        isDownloadPending = { epNumber ->
+            DownloadEngine.isEpisodePending(pendingDownloadIds, anime.id, epNumber)
+        },
+        onDownloadTap = { ep, download -> handleDownloadTap(ep, download) },
+        onDownloadAllEpisodes = { requestDownloadAllEpisodes() },
         inlinePlayerSlots = inlinePlayerSlots,
+        isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+        downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+        onViewAllEpisodes = { viewModel.exitOfflineDownloadsMode() },
         onCountdownElapsed = {
             viewModel.refreshNextAiringForSelected()
             coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
@@ -522,8 +754,15 @@ internal fun DetailScreenContent(
     onShare: () -> Unit = {},
     episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
     resumeTarget: ResumeTarget? = null,
+    downloadForEpisode: (Int) -> Download? = { null },
+    isDownloadPending: (Int) -> Boolean = { false },
+    onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
+    onDownloadAllEpisodes: () -> Unit = {},
     onCountdownElapsed: () -> Unit = {},
-    inlinePlayerSlots: InlinePlayerSlots? = null
+    inlinePlayerSlots: InlinePlayerSlots? = null,
+    isOfflineDownloadsOnly: Boolean = false,
+    downloadedFallbackEpisodes: List<Episode> = emptyList(),
+    onViewAllEpisodes: () -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
     val lowPowerDevice = LocalLowPowerDevice.current
@@ -659,9 +898,16 @@ internal fun DetailScreenContent(
                             onOpenAnimeByMalId = onOpenAnimeByMalId,
                             onOpenExternalUrl = onOpenExternalUrl,
                             episodeProgress = episodeProgress,
+                            downloadForEpisode = downloadForEpisode,
+                            isDownloadPending = isDownloadPending,
+                            onDownloadTap = onDownloadTap,
+                            onDownloadAllEpisodes = onDownloadAllEpisodes,
                             onCountdownElapsed = onCountdownElapsed,
                             horizontalPadding = 0.dp,
-                            playingEpisodeNumber = playingEpisodeNumber
+                            playingEpisodeNumber = playingEpisodeNumber,
+                            isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                            downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                            onViewAllEpisodes = onViewAllEpisodes
                         )
                     }
                 }
@@ -797,11 +1043,18 @@ internal fun DetailScreenContent(
                                 onOpenAnimeByMalId = onOpenAnimeByMalId,
                                 onOpenExternalUrl = onOpenExternalUrl,
                                 episodeProgress = episodeProgress,
+                                downloadForEpisode = downloadForEpisode,
+                                isDownloadPending = isDownloadPending,
+                                onDownloadTap = onDownloadTap,
+                                onDownloadAllEpisodes = onDownloadAllEpisodes,
                                 onCountdownElapsed = onCountdownElapsed,
                                 horizontalPadding = 0.dp,
                                 playingEpisodeNumber = playingEpisodeNumber,
                                 episodeWindowLimit = episodeWindowLimit,
-                                onLoadMoreEpisodes = loadMoreEpisodes
+                                onLoadMoreEpisodes = loadMoreEpisodes,
+                                isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                                downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                                onViewAllEpisodes = onViewAllEpisodes
                             )
                         }
                     }
@@ -925,11 +1178,18 @@ internal fun DetailScreenContent(
                         onOpenAnimeByMalId = onOpenAnimeByMalId,
                         onOpenExternalUrl = onOpenExternalUrl,
                         episodeProgress = episodeProgress,
+                        downloadForEpisode = downloadForEpisode,
+                        isDownloadPending = isDownloadPending,
+                        onDownloadTap = onDownloadTap,
+                        onDownloadAllEpisodes = onDownloadAllEpisodes,
                         onCountdownElapsed = onCountdownElapsed,
                         horizontalPadding = compactHorizontalPad,
                         playingEpisodeNumber = playingEpisodeNumber,
                         episodeWindowLimit = episodeWindowLimit,
-                        onLoadMoreEpisodes = loadMoreEpisodes
+                        onLoadMoreEpisodes = loadMoreEpisodes,
+                        isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                        downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                        onViewAllEpisodes = onViewAllEpisodes
                     )
                 }
             }
@@ -999,11 +1259,18 @@ internal fun DetailScreenContent(
                     onOpenAnimeByMalId = onOpenAnimeByMalId,
                     onOpenExternalUrl = onOpenExternalUrl,
                     episodeProgress = episodeProgress,
+                    downloadForEpisode = downloadForEpisode,
+                    isDownloadPending = isDownloadPending,
+                    onDownloadTap = onDownloadTap,
+                    onDownloadAllEpisodes = onDownloadAllEpisodes,
                     onCountdownElapsed = onCountdownElapsed,
                     horizontalPadding = compactHorizontalPad,
                     playingEpisodeNumber = playingEpisodeNumber,
                     episodeWindowLimit = episodeWindowLimit,
-                    onLoadMoreEpisodes = loadMoreEpisodes
+                    onLoadMoreEpisodes = loadMoreEpisodes,
+                    isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                    downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                    onViewAllEpisodes = onViewAllEpisodes
                 )
             }
         }
@@ -1133,6 +1400,7 @@ private fun DetailBackdropCard(
             .fillMaxWidth()
             .height(height)
             .clip(MaterialTheme.shapes.extraLarge)
+            .christmasCardFrame(MaterialTheme.shapes.extraLarge, ChristmasCardStyle.Hero)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         AsyncImage(
@@ -1185,16 +1453,18 @@ private fun DetailMetaChips(
             }
         }
 
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            shape = PillShape
-        ) {
-            Text(
-                text = anime.status,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            )
+        if (anime.status.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = PillShape
+            ) {
+                Text(
+                    text = anime.status,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
 
         val nextEp = anime.nextAiringEpisode
@@ -1507,6 +1777,7 @@ private fun DetailCompactHero(
                     .width(coverWidth)
                     .aspectRatio(2f / 3f)
                     .clip(MaterialTheme.shapes.large)
+                    .christmasCardFrame(MaterialTheme.shapes.large, ChristmasCardStyle.Poster)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             )
             Column(
@@ -1599,6 +1870,7 @@ private fun DetailSourceSelectorBar(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
+            .christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Row(
             modifier = Modifier
@@ -1678,6 +1950,78 @@ private fun DetailSourceSelectorBar(
     }
 }
 
+@Composable
+private fun OfflineDownloadsBannerBar(
+    downloadedCount: Int,
+    onViewAllEpisodes: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .christmasCardFrame(MaterialTheme.shapes.large)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.DownloadDone,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_offline_mode_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1
+                )
+                Text(
+                    text = stringResource(R.string.detail_offline_mode_subtitle, downloadedCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                onClick = onViewAllEpisodes,
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_view_all_episodes),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 private fun LazyListScope.detailTabItems(
     selectedTab: Int,
     anime: Anime,
@@ -1693,15 +2037,30 @@ private fun LazyListScope.detailTabItems(
     onOpenAnimeByMalId: (Int, String, String?) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     episodeProgress: Map<Int, EpisodeProgress>,
+    downloadForEpisode: (Int) -> Download? = { null },
+    isDownloadPending: (Int) -> Boolean = { false },
+    onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
+    onDownloadAllEpisodes: () -> Unit = {},
     onCountdownElapsed: () -> Unit,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     playingEpisodeNumber: Int? = null,
     episodeWindowLimit: Int = displayEpisodes.size,
-    onLoadMoreEpisodes: () -> Unit = {}
+    onLoadMoreEpisodes: () -> Unit = {},
+    isOfflineDownloadsOnly: Boolean = false,
+    downloadedFallbackEpisodes: List<Episode> = emptyList(),
+    onViewAllEpisodes: () -> Unit = {}
 ) {
     // Tab 0: Episodes
     if (selectedTab == 0) {
-        if (sourceAvailability is SourceAvailabilityState.Checking ||
+        if (isOfflineDownloadsOnly) {
+            item(key = "offline_downloads_banner", contentType = "offline_banner") {
+                OfflineDownloadsBannerBar(
+                    downloadedCount = displayEpisodes.size,
+                    onViewAllEpisodes = onViewAllEpisodes,
+                    modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)
+                )
+            }
+        } else if (sourceAvailability is SourceAvailabilityState.Checking ||
             sourceAvailability is SourceAvailabilityState.Available
         ) {
             item(key = "plugin_selector_bar", contentType = "plugin_selector_bar") {
@@ -1760,19 +2119,60 @@ private fun LazyListScope.detailTabItems(
             }
 
             is SourceAvailabilityState.Available -> {
+                if (isOfflineDownloadsOnly && displayEpisodes.isEmpty()) {
+                    item(key = "offline_downloads_empty") {
+                        EmptyStateView(
+                            icon = Icons.Default.DownloadDone,
+                            title = stringResource(R.string.detail_offline_empty),
+                            actionLabel = stringResource(R.string.detail_view_all_episodes),
+                            onAction = onViewAllEpisodes
+                        )
+                    }
+                }
                 val windowedEpisodes = if (displayEpisodes.size <= episodeWindowLimit) {
                     displayEpisodes
                 } else {
                     displayEpisodes.subList(0, episodeWindowLimit.coerceAtLeast(1))
                 }
+                if (displayEpisodes.size >= 2 && !isOfflineDownloadsOnly) {
+                    item(key = "download_all_episodes", contentType = "download_all") {
+                        // Reactive: reads the download state per episode, so the button hides
+                        // itself the moment every episode has finished downloading.
+                        val allDownloaded = displayEpisodes.all { episode ->
+                            downloadForEpisode(episode.episodeNumber)?.state == Download.STATE_COMPLETED
+                        }
+                        if (!allDownloaded) {
+                            Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 2.dp)) {
+                                KanimeButton(
+                                    text = "Download all episodes",
+                                    icon = Icons.Default.Download,
+                                    style = KanimeButtonStyle.Outlined,
+                                    onClick = onDownloadAllEpisodes,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
                 items(windowedEpisodes, key = { "${it.id}_${it.episodeNumber}" }, contentType = { "episode_card" }) { episode ->
                     Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 5.dp)) {
+                        val episodeDownload = downloadForEpisode(episode.episodeNumber)
+                        val episodePending = isDownloadPending(episode.episodeNumber)
                         EpisodeCard(
                             episode = episode,
                             animeId = anime.id,
                             onClick = { onPlayEpisode(episode) },
                             progress = episodeProgress[episode.episodeNumber],
-                            isPlaying = playingEpisodeNumber == episode.episodeNumber
+                            isPlaying = playingEpisodeNumber == episode.episodeNumber,
+                            download = episodeDownload,
+                            isDownloadPending = episodePending,
+                            trailingAction = {
+                                EpisodeDownloadProgressIndicator(
+                                    download = episodeDownload,
+                                    isPreparing = episodePending,
+                                    onClick = { onDownloadTap(episode, episodeDownload) }
+                                )
+                            }
                         )
                     }
                 }
@@ -1797,6 +2197,42 @@ private fun LazyListScope.detailTabItems(
             }
 
             is SourceAvailabilityState.Unavailable -> {
+                if (downloadedFallbackEpisodes.isNotEmpty()) {
+                    item(key = "offline_fallback_header") {
+                        Text(
+                            text = stringResource(R.string.detail_downloaded_on_device, downloadedFallbackEpisodes.size),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)
+                        )
+                    }
+                    items(
+                        downloadedFallbackEpisodes,
+                        key = { "offline_${it.id}_${it.episodeNumber}" },
+                        contentType = { "episode_card" }
+                    ) { episode ->
+                        Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 5.dp)) {
+                            val episodeDownload = downloadForEpisode(episode.episodeNumber)
+                            EpisodeCard(
+                                episode = episode,
+                                animeId = anime.id,
+                                onClick = { onPlayEpisode(episode) },
+                                progress = episodeProgress[episode.episodeNumber],
+                                isPlaying = playingEpisodeNumber == episode.episodeNumber,
+                                download = episodeDownload,
+                                isDownloadPending = false,
+                                trailingAction = {
+                                    EpisodeDownloadProgressIndicator(
+                                        download = episodeDownload,
+                                        isPreparing = false,
+                                        onClick = { onDownloadTap(episode, episodeDownload) }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
                 item(key = "source_unavailable") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
@@ -1804,6 +2240,7 @@ private fun LazyListScope.detailTabItems(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPadding, vertical = 8.dp)
+                            .christmasCardFrame(MaterialTheme.shapes.large)
                     ) {
                         Column(
                             modifier = Modifier.padding(KanimeSpacing.lg),
@@ -1841,6 +2278,42 @@ private fun LazyListScope.detailTabItems(
             }
 
             is SourceAvailabilityState.NoActivePlugin -> {
+                if (downloadedFallbackEpisodes.isNotEmpty()) {
+                    item(key = "offline_fallback_header_noplugin") {
+                        Text(
+                            text = stringResource(R.string.detail_downloaded_on_device, downloadedFallbackEpisodes.size),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)
+                        )
+                    }
+                    items(
+                        downloadedFallbackEpisodes,
+                        key = { "offline_np_${it.id}_${it.episodeNumber}" },
+                        contentType = { "episode_card" }
+                    ) { episode ->
+                        Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 5.dp)) {
+                            val episodeDownload = downloadForEpisode(episode.episodeNumber)
+                            EpisodeCard(
+                                episode = episode,
+                                animeId = anime.id,
+                                onClick = { onPlayEpisode(episode) },
+                                progress = episodeProgress[episode.episodeNumber],
+                                isPlaying = playingEpisodeNumber == episode.episodeNumber,
+                                download = episodeDownload,
+                                isDownloadPending = false,
+                                trailingAction = {
+                                    EpisodeDownloadProgressIndicator(
+                                        download = episodeDownload,
+                                        isPreparing = false,
+                                        onClick = { onDownloadTap(episode, episodeDownload) }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
                 item(key = "no_plugin") {
                     EmptyStateView(
                         icon = Icons.Default.ExtensionOff,
@@ -2048,6 +2521,7 @@ private fun LazyListScope.detailTabItems(
                                         .width(126.dp)
                                         .aspectRatio(2f / 3f)
                                         .clip(MaterialTheme.shapes.medium)
+                                        .christmasCardFrame(MaterialTheme.shapes.medium, ChristmasCardStyle.Poster)
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                         .clickable { onOpenExternalUrl(pic.image) },
                                     contentScale = ContentScale.Crop
@@ -2105,7 +2579,7 @@ private fun DetailInfoSection(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Column(
             modifier = Modifier.padding(KanimeSpacing.lg),
@@ -2289,7 +2763,7 @@ private fun SourcePickerSheetBody(
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
                         }
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2342,7 +2816,7 @@ private fun CharacterRowCard(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
     ) {
         Row(
             modifier = Modifier
@@ -2550,6 +3024,7 @@ private fun CharacterDetailsSheetBody(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 4.dp)
+                                        .christmasCardFrame(MaterialTheme.shapes.small)
                                 ) {
                                     Text(
                                         text = spoiler,
@@ -2585,6 +3060,7 @@ private fun CharacterDetailsSheetBody(
                                         .width(92.dp)
                                         .aspectRatio(2f / 3f)
                                         .clip(MaterialTheme.shapes.small)
+                                        .christmasCardFrame(MaterialTheme.shapes.small, ChristmasCardStyle.Poster)
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                     contentScale = ContentScale.Crop
                                 )
@@ -2607,6 +3083,7 @@ private fun CharacterDetailsSheetBody(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     shape = MaterialTheme.shapes.small,
                                     modifier = Modifier.fillMaxWidth()
+                                        .christmasCardFrame(MaterialTheme.shapes.small)
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(8.dp),
@@ -2658,6 +3135,7 @@ private fun CharacterDetailsSheetBody(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     shape = MaterialTheme.shapes.small,
                                     modifier = Modifier.fillMaxWidth()
+                                        .christmasCardFrame(MaterialTheme.shapes.small)
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(8.dp),
@@ -2718,7 +3196,7 @@ private fun ThemeSongCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
     ) {
         Row(
             modifier = Modifier
@@ -2790,6 +3268,7 @@ private fun VideoCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(MaterialTheme.shapes.medium)
+                .christmasCardFrame(MaterialTheme.shapes.medium, ChristmasCardStyle.Poster)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
         ) {
             if (thumbUrl != null) {
@@ -2899,6 +3378,7 @@ private fun RecommendationCard(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(MaterialTheme.shapes.medium)
+                .christmasCardFrame(MaterialTheme.shapes.medium, ChristmasCardStyle.Poster)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             AsyncImage(

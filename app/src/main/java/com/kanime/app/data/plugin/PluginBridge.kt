@@ -1,14 +1,22 @@
 package com.kanime.app.data.plugin
 
+import android.content.ContentProviderClient
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,6 +69,18 @@ object PluginBridge {
     const val KOPENSUBTITLE_AUTHORITY = "com.kanime.plugin.kopensubtitle.provider"
     const val KOPENSUBTITLE_PACKAGE = "com.kanime.plugin.kopensubtitle"
 
+    const val LEASE_OWNER_DOWNLOAD = "download"
+    const val LEASE_OWNER_PLAYER = "player"
+    private const val PLUGIN_KEEPALIVE_INTERVAL_MS = 4_000L
+
+    private val leaseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val leaseMutex = Mutex()
+    private val ownerAuthorities = ConcurrentHashMap<String, Set<String>>()
+    private val activeLeases = ConcurrentHashMap<String, ContentProviderClient>()
+    private var leaseKeepaliveJob: Job? = null
+    @Volatile
+    private var leaseAppContext: Context? = null
+
     fun isPluginInstalled(context: Context, packageName: String = KANIKOTO_PACKAGE): Boolean {
         if (packageName.isBlank()) return false
         return try {
@@ -72,6 +92,168 @@ object PluginBridge {
     }
 
     private val warmedAuthorities = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Replaces the set of plugin provider authorities held open by [owner].
+     *
+     * Holding an unstable [ContentProviderClient] plus periodic `ping` calls keeps the external
+     * plugin process bound above `APP_BACKGROUND` on Android 14–16 so the OS firewall does not cut
+     * off DNS/sockets for loopback proxies (`127.0.0.1:<port>`) mid-episode or mid-download.
+     */
+    suspend fun setOwnerLeases(context: Context, owner: String, authorities: Set<String>) {
+        val clean = authorities.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val appCtx = context.applicationContext
+        leaseAppContext = appCtx
+        withContext(Dispatchers.IO) {
+            leaseMutex.withLock {
+                if (clean.isEmpty()) {
+                    ownerAuthorities.remove(owner)
+                } else {
+                    ownerAuthorities[owner] = clean
+                }
+                reconcileLeasesLocked(appCtx)
+            }
+        }
+    }
+
+    /**
+     * Ensures [owner] holds an active lease on [authority] and verifies the plugin proxy is awake.
+     */
+    suspend fun acquireOwnerLease(context: Context, owner: String, authority: String) {
+        val clean = authority.trim()
+        if (clean.isBlank()) return
+        val appCtx = context.applicationContext
+        leaseAppContext = appCtx
+        withContext(Dispatchers.IO) {
+            var existingClient: ContentProviderClient? = null
+            leaseMutex.withLock {
+                val prev = ownerAuthorities[owner].orEmpty()
+                if (clean !in prev) {
+                    ownerAuthorities[owner] = prev + clean
+                }
+                val current = activeLeases[clean]
+                if (current == null) {
+                    acquireLeaseLocked(appCtx, clean)
+                } else {
+                    existingClient = current
+                }
+                ensureKeepaliveLoopLocked()
+            }
+            val client = existingClient ?: return@withContext
+            val alive = runCatching {
+                client.call("ping", null, null) != null
+            }.getOrDefault(false)
+            if (!alive) {
+                leaseMutex.withLock {
+                    if (activeLeases[clean] === client) {
+                        closeProviderClient(client)
+                        activeLeases.remove(clean)
+                    }
+                    if (!activeLeases.containsKey(clean) && clean in unionNeededAuthorities()) {
+                        acquireLeaseLocked(appCtx, clean)
+                    }
+                    ensureKeepaliveLoopLocked()
+                }
+            }
+        }
+    }
+
+    suspend fun releaseOwnerLeases(owner: String) {
+        withContext(Dispatchers.IO) {
+            leaseMutex.withLock {
+                ownerAuthorities.remove(owner)
+                val appCtx = leaseAppContext ?: return@withLock
+                reconcileLeasesLocked(appCtx)
+            }
+        }
+    }
+
+    fun releaseOwnerLeasesAsync(owner: String) {
+        leaseScope.launch { releaseOwnerLeases(owner) }
+    }
+
+    private fun unionNeededAuthorities(): Set<String> {
+        val merged = HashSet<String>()
+        for (set in ownerAuthorities.values) {
+            merged.addAll(set)
+        }
+        return merged
+    }
+
+    private fun reconcileLeasesLocked(appCtx: Context) {
+        val needed = unionNeededAuthorities()
+        val toRemove = activeLeases.keys.filter { it !in needed }
+        for (auth in toRemove) {
+            activeLeases.remove(auth)?.let { closeProviderClient(it) }
+            Log.d(TAG, "Released plugin lease for $auth")
+        }
+        for (auth in needed) {
+            if (!activeLeases.containsKey(auth)) {
+                acquireLeaseLocked(appCtx, auth)
+            }
+        }
+        ensureKeepaliveLoopLocked()
+    }
+
+    private fun acquireLeaseLocked(appCtx: Context, authority: String) {
+        runCatching {
+            val client = appCtx.contentResolver.acquireUnstableContentProviderClient(
+                Uri.parse("content://$authority")
+            ) ?: return@runCatching
+            activeLeases[authority] = client
+            // Initial ping wakes the external plugin process and promotes its UID immediately.
+            runCatching { client.call("ping", null, null) }
+            Log.d(TAG, "Acquired plugin lease for $authority")
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to acquire plugin lease for $authority", error)
+        }
+    }
+
+    private fun ensureKeepaliveLoopLocked() {
+        if (activeLeases.isNotEmpty() && leaseKeepaliveJob?.isActive != true) {
+            leaseKeepaliveJob = leaseScope.launch { runLeaseKeepaliveLoop() }
+        } else if (activeLeases.isEmpty()) {
+            leaseKeepaliveJob?.cancel()
+            leaseKeepaliveJob = null
+        }
+    }
+
+    private suspend fun runLeaseKeepaliveLoop() {
+        while (true) {
+            delay(PLUGIN_KEEPALIVE_INTERVAL_MS)
+            val snapshot = activeLeases.entries.toList()
+            if (snapshot.isEmpty()) break
+            for ((authority, client) in snapshot) {
+                val alive = runCatching {
+                    client.call("ping", null, null) != null
+                }.getOrDefault(false)
+                if (!alive) {
+                    Log.w(TAG, "Plugin lease dropped for $authority; re-acquiring")
+                    val appCtx = leaseAppContext ?: continue
+                    leaseMutex.withLock {
+                        if (activeLeases[authority] === client) {
+                            activeLeases.remove(authority)
+                            closeProviderClient(client)
+                            if (authority in unionNeededAuthorities()) {
+                                acquireLeaseLocked(appCtx, authority)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeProviderClient(client: ContentProviderClient) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                client.close()
+            } else {
+                @Suppress("DEPRECATION")
+                client.release()
+            }
+        }
+    }
 
     private fun callProvider(context: Context, authority: String, method: String, arg: String? = null): Bundle? {
         if (authority.isBlank()) return null
@@ -206,7 +388,15 @@ object PluginBridge {
     }
 
     suspend fun getServers(context: Context, episodeId: String, authority: String = KANIKOTO_AUTHORITY): List<PluginServer> = withContext(Dispatchers.IO) {
-        val bundle = callProvider(context, authority, "getServers", episodeId)
+        ensureProviderWarmed(context, authority)
+        val firstBundle = callProvider(context, authority, "getServers", episodeId)
+        val bundle = if (firstBundle == null) {
+            warmedAuthorities.remove(authority)
+            ensureProviderWarmed(context, authority)
+            callProvider(context, authority, "getServers", episodeId)
+        } else {
+            firstBundle
+        }
         val jsonStr = bundle?.getString("result") ?: return@withContext emptyList()
         val list = mutableListOf<PluginServer>()
         try {

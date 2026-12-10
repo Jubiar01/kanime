@@ -53,6 +53,7 @@ import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -177,7 +178,7 @@ fun UpcomingEpisodeCountdownCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val cardWidth = maxWidth

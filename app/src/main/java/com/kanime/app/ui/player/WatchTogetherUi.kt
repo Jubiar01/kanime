@@ -1,0 +1,1061 @@
+package com.kanime.app.ui.player
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.AddReaction
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.kanime.app.R
+import com.kanime.app.data.watchtogether.WatchTogetherClient
+import com.kanime.app.data.watchtogether.WatchTogetherCodes
+import com.kanime.app.data.watchtogether.WatchTogetherConnectionState
+import com.kanime.app.data.watchtogether.WatchTogetherMember
+import com.kanime.app.data.watchtogether.WatchTogetherPhase
+import com.kanime.app.data.watchtogether.WatchTogetherProtocol
+import com.kanime.app.data.watchtogether.WatchTogetherReactionEvent
+import com.kanime.app.data.watchtogether.WatchTogetherRoomState
+import com.kanime.app.data.watchtogether.WatchTogetherUiState
+import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.PillShape
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+@Composable
+internal fun WatchTogetherSheetContent(
+    isWide: Boolean,
+    uiState: WatchTogetherUiState,
+    onCreateRoom: (nickname: String, relayUrl: String) -> Unit,
+    onJoinRoom: (code: String, nickname: String, relayUrl: String) -> Unit,
+    onLeaveRoom: () -> Unit,
+    onCopyCode: (String) -> Unit,
+    onShareCode: (String) -> Unit,
+    onClearError: () -> Unit,
+) {
+    val activeRoom = uiState.activeRoom
+    if (activeRoom != null) {
+        ActiveWatchTogetherPanel(
+            isWide = isWide,
+            room = activeRoom,
+            connectionState = uiState.connectionState,
+            isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting,
+            reconnectAttempt = (uiState.phase as? WatchTogetherPhase.Reconnecting)?.attempt ?: 0,
+            onCopyCode = { onCopyCode(activeRoom.code) },
+            onShareCode = { onShareCode(activeRoom.code) },
+            onLeaveRoom = onLeaveRoom,
+        )
+    } else {
+        LobbyWatchTogetherPanel(
+            uiState = uiState,
+            onCreateRoom = onCreateRoom,
+            onJoinRoom = onJoinRoom,
+            onClearError = onClearError,
+        )
+    }
+}
+
+@Composable
+private fun LobbyWatchTogetherPanel(
+    uiState: WatchTogetherUiState,
+    onCreateRoom: (nickname: String, relayUrl: String) -> Unit,
+    onJoinRoom: (code: String, nickname: String, relayUrl: String) -> Unit,
+    onClearError: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isJoining = uiState.phase is WatchTogetherPhase.Joining
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Create, 1 = Join
+    var nickname by rememberSaveable(uiState.nickname) { mutableStateOf(uiState.nickname) }
+    var joinCode by rememberSaveable(uiState.lastJoinCode) { mutableStateOf(uiState.lastJoinCode) }
+    var relayUrl by rememberSaveable(uiState.relayUrl) { mutableStateOf(uiState.relayUrl) }
+    var showServerField by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = colorScheme.surfaceContainer,
+            shape = PillShape,
+            border = BorderStroke(0.7.dp, colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    stringResource(R.string.watch_together_create_tab),
+                    stringResource(R.string.watch_together_join_tab),
+                ).forEachIndexed { idx, label ->
+                    val selected = selectedTab == idx
+                    Surface(
+                        onClick = {
+                            selectedTab = idx
+                            onClearError()
+                        },
+                        color = if (selected) colorScheme.primaryContainer else Color.Transparent,
+                        shape = PillShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 9.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = nickname,
+            onValueChange = { next ->
+                nickname = next.filter { it.code >= 0x20 && it.code != 0x7F }
+                    .take(WatchTogetherProtocol.MAX_NICKNAME_LENGTH)
+                onClearError()
+            },
+            label = { Text(stringResource(R.string.watch_together_nickname_label)) },
+            placeholder = { Text(stringResource(R.string.watch_together_nickname_hint)) },
+            singleLine = true,
+            enabled = !isJoining,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = if (selectedTab == 0) ImeAction.Done else ImeAction.Next,
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (selectedTab == 1) {
+            OutlinedTextField(
+                value = joinCode,
+                onValueChange = { raw ->
+                    joinCode = WatchTogetherCodes.filterCodeInput(raw)
+                    onClearError()
+                },
+                label = { Text(stringResource(R.string.watch_together_code_label)) },
+                placeholder = { Text(stringResource(R.string.watch_together_code_hint)) },
+                supportingText = {
+                    Text(stringResource(R.string.watch_together_code_supporting))
+                },
+                singleLine = true,
+                enabled = !isJoining,
+                textStyle = TextStyle(
+                    fontFamily = GeistFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 3.sp,
+                ),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH && !isJoining) {
+                            onJoinRoom(joinCode, nickname, relayUrl)
+                        }
+                    },
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showServerField = !showServerField }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.watch_together_relay_label),
+                color = colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = relayUrl.removePrefix("wss://").removePrefix("ws://").take(26),
+                    color = colorScheme.primary,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (showServerField) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        if (showServerField) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = relayUrl,
+                    onValueChange = {
+                        relayUrl = it.trim()
+                        onClearError()
+                    },
+                    label = { Text(stringResource(R.string.watch_together_relay_url_label)) },
+                    placeholder = { Text(WatchTogetherClient.DEFAULT_RELAY_URL) },
+                    singleLine = true,
+                    enabled = !isJoining,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (relayUrl != WatchTogetherClient.DEFAULT_RELAY_URL) {
+                    TextButton(
+                        onClick = { relayUrl = WatchTogetherClient.DEFAULT_RELAY_URL },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text(stringResource(R.string.watch_together_relay_reset))
+                    }
+                }
+            }
+        }
+
+        if (!uiState.errorMessage.isNullOrBlank()) {
+            Surface(
+                color = colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = uiState.errorMessage,
+                    color = colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+        }
+
+        val ctaEnabled = if (selectedTab == 0) !isJoining else (!isJoining && joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH)
+        Button(
+            onClick = {
+                if (selectedTab == 0) {
+                    onCreateRoom(nickname, relayUrl)
+                } else {
+                    onJoinRoom(joinCode, nickname, relayUrl)
+                }
+            },
+            enabled = ctaEnabled,
+            shape = PillShape,
+            contentPadding = PaddingValues(vertical = 13.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (isJoining) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = colorScheme.onPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.watch_together_connecting))
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Group,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (selectedTab == 0) {
+                        stringResource(R.string.watch_together_create_cta)
+                    } else {
+                        stringResource(R.string.watch_together_join_cta)
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.watch_together_privacy_note),
+            color = colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
+
+@Composable
+private fun ActiveWatchTogetherPanel(
+    isWide: Boolean,
+    room: WatchTogetherRoomState,
+    connectionState: WatchTogetherConnectionState,
+    isReconnecting: Boolean,
+    reconnectAttempt: Int,
+    onCopyCode: () -> Unit,
+    onShareCode: () -> Unit,
+    onLeaveRoom: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val columns = if (isWide) 3 else 2
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ConnectionStatusBadge(
+                        connectionState = connectionState,
+                        isReconnecting = isReconnecting,
+                        attempt = reconnectAttempt,
+                    )
+                    Surface(
+                        color = if (room.isHost) colorScheme.primaryContainer else colorScheme.secondaryContainer,
+                        shape = PillShape,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (room.isHost) {
+                                WatchTogetherCrownIcon(
+                                    color = colorScheme.onPrimaryContainer,
+                                    size = 13.dp,
+                                )
+                            }
+                            Text(
+                                text = if (room.isHost) {
+                                    stringResource(R.string.watch_together_role_host)
+                                } else {
+                                    stringResource(R.string.watch_together_role_viewer)
+                                },
+                                color = if (room.isHost) colorScheme.onPrimaryContainer else colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.watch_together_room_code_heading),
+                        color = colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(
+                        text = room.code.toCharArray().joinToString(" "),
+                        color = colorScheme.onSurface,
+                        fontFamily = GeistFontFamily,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 2.sp,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onCopyCode,
+                        shape = PillShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.watch_together_copy))
+                    }
+                    Button(
+                        onClick = onShareCode,
+                        shape = PillShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_share))
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.watch_together_members_count,
+                    room.members.size,
+                    WatchTogetherProtocol.MAX_MEMBERS,
+                ),
+                color = colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = stringResource(R.string.watch_together_ep_indicator, room.episodeNumber),
+                color = colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            room.members.chunked(columns).forEach { rowMembers ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowMembers.forEach { member ->
+                        WatchTogetherMemberChip(
+                            member = member,
+                            isHost = member.id == room.hostId,
+                            isLocal = member.id == room.localMemberId,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(columns - rowMembers.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+        OutlinedButton(
+            onClick = onLeaveRoom,
+            shape = PillShape,
+            border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.55f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.error),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.watch_together_leave),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStatusBadge(
+    connectionState: WatchTogetherConnectionState,
+    isReconnecting: Boolean,
+    attempt: Int,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val (dotColor, label) = when {
+        isReconnecting || connectionState == WatchTogetherConnectionState.RECONNECTING -> {
+            colorScheme.tertiary to if (attempt > 0) {
+                stringResource(R.string.watch_together_reconnecting_attempt, attempt)
+            } else {
+                stringResource(R.string.watch_together_reconnecting)
+            }
+        }
+        connectionState == WatchTogetherConnectionState.CONNECTED -> {
+            Color(0xFF4ADE80) to stringResource(R.string.watch_together_connected)
+        }
+        connectionState == WatchTogetherConnectionState.CONNECTING -> {
+            colorScheme.primary to stringResource(R.string.watch_together_connecting)
+        }
+        else -> {
+            colorScheme.error to stringResource(R.string.watch_together_disconnected)
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = label,
+            color = colorScheme.onSurface,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun WatchTogetherMemberChip(
+    member: WatchTogetherMember,
+    isHost: Boolean,
+    isLocal: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = if (isHost) colorScheme.primaryContainer.copy(alpha = 0.65f) else colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (isHost) colorScheme.primary.copy(alpha = 0.4f) else colorScheme.outlineVariant.copy(alpha = 0.25f),
+        ),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isHost) colorScheme.primary else colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = member.initials,
+                    color = if (isHost) colorScheme.onPrimary else colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = member.nickname,
+                        color = colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isHost) {
+                        WatchTogetherCrownIcon(
+                            color = colorScheme.primary,
+                            size = 13.dp,
+                        )
+                    }
+                }
+                if (isLocal || !member.connected) {
+                    Text(
+                        text = if (!member.connected) {
+                            stringResource(R.string.watch_together_member_offline)
+                        } else {
+                            stringResource(R.string.watch_together_member_you)
+                        },
+                        color = if (!member.connected) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WatchTogetherCrownIcon(
+    color: Color,
+    size: Dp = 14.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.10f, h * 0.80f)
+            lineTo(w * 0.14f, h * 0.30f)
+            lineTo(w * 0.34f, h * 0.56f)
+            lineTo(w * 0.50f, h * 0.18f)
+            lineTo(w * 0.66f, h * 0.56f)
+            lineTo(w * 0.86f, h * 0.30f)
+            lineTo(w * 0.90f, h * 0.80f)
+            close()
+        }
+        drawPath(path = path, color = color)
+    }
+}
+
+/**
+ * Non-blocking in-player Watch Together overlays:
+ * - Compact presence row (up to 4 initial chips + "+N"), dismissible without blocking video controls
+ * - Floating 6-emoji reaction trigger + horizontal picker
+ * - 2-second floating & fading emoji reactions over the video surface
+ */
+@Composable
+internal fun BoxScope.WatchTogetherVideoOverlay(
+    uiState: WatchTogetherUiState,
+    controlsVisible: Boolean,
+    controlsLocked: Boolean,
+    compact: Boolean,
+    onOpenSheet: () -> Unit,
+    onSendReaction: (String) -> Unit,
+) {
+    if (!uiState.isSessionActive) return
+    val room = uiState.activeRoom ?: return
+
+    var hudDismissed by remember(room.code) { mutableStateOf(false) }
+    var pickerExpanded by remember(room.code) { mutableStateOf(false) }
+
+    LaunchedEffect(pickerExpanded) {
+        if (pickerExpanded) {
+            delay(4500L)
+            pickerExpanded = false
+        }
+    }
+
+    // 1. Floating reaction emojis (never intercept touches).
+    WatchTogetherReactionsOverlay(
+        reactions = uiState.activeReactions,
+        compact = compact,
+    )
+
+    if (controlsLocked) return
+
+    // 2. Compact presence row (up to 4 chips + "+N"), positioned clear of top bar chrome.
+    val topPadding = when {
+        compact && controlsVisible -> 48.dp
+        compact -> 8.dp
+        controlsVisible -> 68.dp
+        else -> 14.dp
+    }
+    val endPadding = if (compact) 10.dp else 20.dp
+
+    if (!hudDismissed) {
+        WatchTogetherPresencePill(
+            room = room,
+            isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting ||
+                uiState.connectionState == WatchTogetherConnectionState.RECONNECTING,
+            compact = compact,
+            onOpenSheet = onOpenSheet,
+            onDismissHud = {
+                hudDismissed = true
+                pickerExpanded = false
+            },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = topPadding, end = endPadding)
+                .zIndex(7f),
+        )
+
+        // 3. Reaction trigger + 6-emoji bar at BottomStart (never collides with SkipSegmentOverlay at BottomEnd).
+        val bottomPadding = when {
+            compact && controlsVisible -> 52.dp
+            compact -> 10.dp
+            controlsVisible -> 118.dp
+            else -> 20.dp
+        }
+        val startPadding = if (compact) 10.dp else 20.dp
+
+        WatchTogetherReactionBar(
+            expanded = pickerExpanded,
+            compact = compact,
+            onToggleExpanded = { pickerExpanded = !pickerExpanded },
+            onSelectEmoji = { emoji ->
+                onSendReaction(emoji)
+                pickerExpanded = false
+            },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = startPadding, bottom = bottomPadding)
+                .zIndex(7f),
+        )
+    } else if (controlsVisible) {
+        // Tiny non-intrusive restore pill only when controls are shown.
+        Surface(
+            onClick = { hudDismissed = false },
+            shape = PillShape,
+            color = Color.Black.copy(alpha = 0.56f),
+            contentColor = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = topPadding, end = endPadding)
+                .zIndex(7f),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Group,
+                    contentDescription = stringResource(R.string.watch_together_show_hud),
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "${room.members.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTogetherPresencePill(
+    room: WatchTogetherRoomState,
+    isReconnecting: Boolean,
+    compact: Boolean,
+    onOpenSheet: () -> Unit,
+    onDismissHud: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visibleMembers = room.members.take(4)
+    val overflowCount = (room.members.size - visibleMembers.size).coerceAtLeast(0)
+    val chipSize = if (compact) 22.dp else 26.dp
+
+    Surface(
+        onClick = onOpenSheet,
+        shape = PillShape,
+        color = Color.Black.copy(alpha = 0.62f),
+        border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.18f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                start = if (compact) 6.dp else 8.dp,
+                end = if (compact) 4.dp else 6.dp,
+                top = 4.dp,
+                bottom = 4.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (isReconnecting) {
+                Icon(
+                    imageVector = Icons.Rounded.WifiOff,
+                    contentDescription = stringResource(R.string.watch_together_reconnecting),
+                    tint = Color(0xFFFBBF24),
+                    modifier = Modifier.size(13.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF4ADE80)),
+                )
+            }
+
+            visibleMembers.forEach { member ->
+                val isHost = member.id == room.hostId
+                Box(
+                    modifier = Modifier
+                        .size(chipSize)
+                        .clip(CircleShape)
+                        .background(
+                            if (isHost) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.22f)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = member.initials,
+                        color = if (isHost) MaterialTheme.colorScheme.onPrimary else Color.White,
+                        fontSize = if (compact) 9.sp else 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (overflowCount > 0) {
+                Surface(
+                    shape = PillShape,
+                    color = Color.White.copy(alpha = 0.18f),
+                ) {
+                    Text(
+                        text = "+$overflowCount",
+                        color = Color.White,
+                        fontSize = if (compact) 9.sp else 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismissHud),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VisibilityOff,
+                    contentDescription = stringResource(R.string.watch_together_hide_hud),
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTogetherReactionBar(
+    expanded: Boolean,
+    compact: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSelectEmoji: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            onClick = onToggleExpanded,
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.62f),
+            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.18f)),
+            modifier = Modifier.size(if (compact) 34.dp else 40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.AddReaction,
+                    contentDescription = stringResource(R.string.watch_together_react),
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.9f, animationSpec = tween(140)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+        ) {
+            Surface(
+                shape = PillShape,
+                color = Color.Black.copy(alpha = 0.72f),
+                border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.18f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WatchTogetherProtocol.ALLOWED_REACTIONS.forEach { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (compact) 30.dp else 34.dp)
+                                .clip(CircleShape)
+                                .clickable { onSelectEmoji(emoji) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = emoji,
+                                fontSize = if (compact) 17.sp else 20.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTogetherReactionsOverlay(
+    reactions: List<WatchTogetherReactionEvent>,
+    compact: Boolean,
+) {
+    if (reactions.isEmpty()) return
+    val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(6f),
+    ) {
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+
+        reactions.forEach { reaction ->
+            key(reaction.id) {
+                val progress = remember(reaction.id) { Animatable(0f) }
+                LaunchedEffect(reaction.id, reducedMotion) {
+                    if (reducedMotion) {
+                        progress.snapTo(0.35f)
+                    } else {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 2000, easing = LinearOutSlowInEasing),
+                        )
+                    }
+                }
+                val p = progress.value
+                val alpha = if (p < 0.45f) 1f else (1f - ((p - 0.45f) / 0.55f)).coerceIn(0f, 1f)
+                val baseX = (widthPx * reaction.laneFraction).coerceIn(24f, (widthPx - 80f).coerceAtLeast(24f))
+                val swayX = if (reducedMotion) 0f else sin(p * 6.283f) * (if (compact) 10f else 18f)
+                val startY = heightPx * 0.78f
+                val travelY = heightPx * 0.52f
+                val currentY = startY - (travelY * p)
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (baseX + swayX).roundToInt(),
+                                y = currentY.roundToInt(),
+                            )
+                        }
+                        .graphicsLayer { this.alpha = alpha },
+                ) {
+                    Text(
+                        text = reaction.emoji,
+                        fontSize = if (compact) 24.sp else 30.sp,
+                    )
+                    Surface(
+                        shape = PillShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                    ) {
+                        Text(
+                            text = reaction.senderNickname,
+                            color = Color.White,
+                            fontSize = if (compact) 9.sp else 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -47,11 +48,14 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
+import com.kanime.app.ui.theme.ChristmasCardStyle
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalChristmasTheme
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import java.util.Locale
 
@@ -97,7 +101,11 @@ fun AnimeCard(
         colorScheme.inverseSurface.copy(alpha = 0.84f)
     }
     val pillFg = if (isDark) colorScheme.onSurface else colorScheme.inverseOnSurface
-    val starTint = if (isDark) colorScheme.tertiary else colorScheme.inversePrimary
+    val starTint = when {
+        LocalChristmasTheme.current -> Color(0xFFFFD06E)
+        isDark -> colorScheme.tertiary
+        else -> colorScheme.inversePrimary
+    }
 
     val scoreCd = formattedScore?.let { stringResource(R.string.card_cd_score, it) }
     val episodesCd = if (anime.episodes > 0) stringResource(R.string.card_cd_episodes, anime.episodes) else null
@@ -128,6 +136,7 @@ fun AnimeCard(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(MaterialTheme.shapes.large)
+                .christmasCardFrame(MaterialTheme.shapes.large, ChristmasCardStyle.Poster)
                 .background(colorScheme.surfaceContainerHigh)
         ) {
             AsyncImage(

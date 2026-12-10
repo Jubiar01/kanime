@@ -108,6 +108,7 @@ import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
+import com.kanime.app.ui.theme.christmasCardFrame
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -695,7 +696,7 @@ private fun AppearanceStepBody(
         )
 
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -797,7 +798,7 @@ private fun PermissionsStepBody(
         }
 
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -869,7 +870,7 @@ private fun PermissionsStepBody(
         }
 
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -940,7 +941,7 @@ private fun PermissionsStepBody(
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
             ) {
                 Row(
                     modifier = Modifier.padding(KanimeSpacing.lg),
@@ -1015,7 +1016,7 @@ private fun PluginStepBody(
         )
 
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             color = if (pendingCatalogUpdate != null) {
                 MaterialTheme.colorScheme.tertiaryContainer
@@ -1102,7 +1103,7 @@ private fun PluginStepBody(
                 val readyToInstall = plugin.isApkDownloaded && !plugin.isInstalled
 
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {

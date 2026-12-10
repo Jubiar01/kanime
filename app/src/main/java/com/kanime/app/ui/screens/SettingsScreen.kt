@@ -23,10 +23,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
@@ -39,6 +44,8 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -56,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,13 +78,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
+import android.widget.Toast
 import com.kanime.app.data.api.CatalogConfig
+import com.kanime.app.data.crash.CrashHandler
+import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
@@ -91,6 +103,7 @@ import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
+import com.kanime.app.ui.theme.christmasCardFrame
 import kotlinx.coroutines.launch
 
 @Composable
@@ -120,6 +133,7 @@ fun SettingsScreen(
     }
     val themeMode by ThemePreferences.themeModeFlow.collectAsStateWithLifecycle()
     val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
+    val christmasTheme by ThemePreferences.christmasThemeFlow.collectAsStateWithLifecycle()
     val tmdbApiKey by CatalogConfig.tmdbApiKeyFlow.collectAsStateWithLifecycle()
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
     val spoilerFree by CatalogConfig.spoilerFreeFlow.collectAsStateWithLifecycle()
@@ -130,12 +144,24 @@ fun SettingsScreen(
     val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
     val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
     val autoSkipIntroOutro by CatalogConfig.autoSkipIntroOutroFlow.collectAsStateWithLifecycle()
+    val smoothMotion60Fps by CatalogConfig.smoothMotion60FpsFlow.collectAsStateWithLifecycle()
     val matchDisplayFrameRate by CatalogConfig.matchDisplayFrameRateFlow.collectAsStateWithLifecycle()
     val rememberAnimePrefs by CatalogConfig.rememberAnimePrefsFlow.collectAsStateWithLifecycle()
+    val downloadWifiOnly by CatalogConfig.downloadWifiOnlyFlow.collectAsStateWithLifecycle()
     val (episodeAlertsEnabled, setEpisodeAlertsEnabled) = rememberEpisodeAlertsToggle()
 
     val activePluginCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
-    val pluginUpdateCount = remember(plugins) { plugins.count { it.hasUpdate } }
+    val lastFetchedCatalog by PluginManager.lastFetchedCatalogFlow.collectAsStateWithLifecycle()
+    val configVersion by PluginManager.pluginConfigVersionFlow.collectAsStateWithLifecycle()
+    val catalogUpdatePending = remember(lastFetchedCatalog, configVersion) {
+        if (
+            lastFetchedCatalog?.catalogUpdateAvailable == true &&
+            (lastFetchedCatalog?.newVersion ?: 0) > configVersion
+        ) 1 else 0
+    }
+    val pluginUpdateCount = remember(plugins, catalogUpdatePending) {
+        plugins.count { it.hasUpdate } + catalogUpdatePending
+    }
 
     LaunchedEffect(Unit) {
         PluginManager.checkPluginStatusAsync(context)
@@ -146,6 +172,7 @@ fun SettingsScreen(
         onEpisodeAlertsChange = setEpisodeAlertsEnabled,
         themeMode = themeMode,
         dynamicColor = dynamicColor,
+        christmasTheme = christmasTheme,
         supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
         activePluginCount = activePluginCount,
         pluginUpdateCount = pluginUpdateCount,
@@ -162,16 +189,24 @@ fun SettingsScreen(
         tmdbApiKey = tmdbApiKey,
         onThemeModeChange = { ThemePreferences.setThemeMode(context, it) },
         onDynamicColorChange = { ThemePreferences.setDynamicColor(context, it) },
+        onChristmasThemeChange = { ThemePreferences.setChristmasTheme(context, it) },
         onOpenPlugins = { viewModel.openPlugins() },
         onChoosePluginFolder = { folderPickerLauncher.launch(null) },
         onOpenSetup = { OnboardingPreferences.reset(context) },
         onAutoPlayNextChange = { viewModel.setAutoPlayNext(it) },
         autoSkipIntroOutro = autoSkipIntroOutro,
         onAutoSkipIntroOutroChange = CatalogConfig::setAutoSkipIntroOutro,
+        smoothMotion60Fps = smoothMotion60Fps,
+        onSmoothMotion60FpsChange = CatalogConfig::setSmoothMotion60Fps,
         matchDisplayFrameRate = matchDisplayFrameRate,
         onMatchDisplayFrameRateChange = CatalogConfig::setMatchDisplayFrameRate,
         rememberAnimePrefs = rememberAnimePrefs,
         onRememberAnimePrefsChange = CatalogConfig::setRememberAnimePrefs,
+        downloadWifiOnly = downloadWifiOnly,
+        onDownloadWifiOnlyChange = { enabled ->
+            CatalogConfig.setDownloadWifiOnly(enabled)
+            DownloadEngine.applyWifiOnlyRequirement(context, enabled)
+        },
         onUpscaleEnabledChange = { viewModel.setAnimeUpscaleEnabled(it) },
         onUpscaleQualityChange = { viewModel.setAnimeUpscaleQuality(it) },
         onLineSharpeningChange = { viewModel.setAnimeLineSharpening(it) },
@@ -202,6 +237,8 @@ internal fun SettingsScreenContent(
     tmdbApiKey: String,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    christmasTheme: Boolean = false,
+    onChristmasThemeChange: (Boolean) -> Unit = {},
     onOpenPlugins: () -> Unit,
     onChoosePluginFolder: () -> Unit,
     onOpenSetup: () -> Unit,
@@ -225,10 +262,14 @@ internal fun SettingsScreenContent(
     onSpoilerFreeChange: (Boolean) -> Unit = {},
     autoSkipIntroOutro: Boolean = false,
     onAutoSkipIntroOutroChange: (Boolean) -> Unit = {},
+    smoothMotion60Fps: Boolean = false,
+    onSmoothMotion60FpsChange: (Boolean) -> Unit = {},
     matchDisplayFrameRate: Boolean = true,
     onMatchDisplayFrameRateChange: (Boolean) -> Unit = {},
     rememberAnimePrefs: Boolean = true,
     onRememberAnimePrefsChange: (Boolean) -> Unit = {},
+    downloadWifiOnly: Boolean = true,
+    onDownloadWifiOnlyChange: (Boolean) -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
     val horizontalPad = windowSize.horizontalPadding
@@ -303,6 +344,20 @@ internal fun SettingsScreenContent(
                                 onCheckedChange = onDynamicColorChange
                             )
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        SettingsSwitchRow(
+                            icon = Icons.Default.AcUnit,
+                            title = stringResource(R.string.settings_christmas),
+                            checked = christmasTheme,
+                            onCheckedChange = onChristmasThemeChange
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_christmas_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = KanimeSpacing.minTouchTarget)
+                        )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         SettingsSwitchRow(
@@ -472,10 +527,33 @@ internal fun SettingsScreenContent(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                         SettingsSwitchRow(
+                            icon = Icons.Default.SlowMotionVideo,
+                            title = stringResource(R.string.settings_smooth_60fps),
+                            checked = smoothMotion60Fps,
+                            onCheckedChange = onSmoothMotion60FpsChange
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        SettingsSwitchRow(
                             icon = Icons.Default.History,
                             title = stringResource(R.string.settings_remember_anime_prefs),
                             checked = rememberAnimePrefs,
                             onCheckedChange = onRememberAnimePrefsChange
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.DownloadForOffline,
+                            title = stringResource(R.string.settings_downloads_wifi_only),
+                            checked = downloadWifiOnly,
+                            onCheckedChange = onDownloadWifiOnlyChange
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_downloads_wifi_only_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -524,11 +602,98 @@ internal fun SettingsScreenContent(
                 }
             }
 
+            item(key = "diagnostics") {
+                val context = LocalContext.current
+                var reportsVersion by remember { mutableIntStateOf(0) }
+                val crashReports = remember(reportsVersion) { CrashHandler.reportFiles(context) }
+                val latestReport = crashReports.firstOrNull()
+
+                SettingsGroup(title = stringResource(R.string.settings_diagnostics)) {
+                    Column(
+                        modifier = Modifier.padding(KanimeSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(KanimeSpacing.md))
+                            Column {
+                                Text(
+                                    text = if (latestReport != null) {
+                                        stringResource(R.string.crash_latest, CrashHandler.reportTimestamp(latestReport))
+                                    } else {
+                                        stringResource(R.string.crash_none)
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (latestReport != null) {
+                                    Text(
+                                        text = CrashHandler.reportSummary(latestReport),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        if (latestReport != null) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                                TextButton(onClick = {
+                                    if (CrashHandler.copyToClipboard(context, latestReport)) {
+                                        Toast.makeText(context, context.getString(R.string.crash_copied_toast), Toast.LENGTH_SHORT).show()
+                                    }
+                                }) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.crash_copy))
+                                }
+                                TextButton(onClick = {
+                                    runCatching { context.startActivity(CrashHandler.shareIntent(context, latestReport)) }
+                                }) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.crash_share))
+                                }
+                                TextButton(onClick = {
+                                    CrashHandler.deleteReports(context)
+                                    reportsVersion += 1
+                                }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.crash_clear), color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        TextButton(onClick = {
+                            CrashHandler.writeTestReport(context)
+                            reportsVersion += 1
+                            Toast.makeText(context, context.getString(R.string.crash_test_written), Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.crash_test_write))
+                        }
+                    }
+                }
+            }
+
             item(key = "advanced") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
                 ) {
                     Column(modifier = Modifier.padding(KanimeSpacing.lg)) {
                         Row(
@@ -797,7 +962,7 @@ private fun SettingsGroup(
         Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
         ) {
             content()
         }

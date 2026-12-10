@@ -25,6 +25,7 @@ object ThemePreferences {
     private const val PREFS_NAME = "kanime_ui_theme_prefs"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+    private const val KEY_CHRISTMAS_THEME = "christmas_theme"
 
     private var prefs: SharedPreferences? = null
 
@@ -34,12 +35,16 @@ object ThemePreferences {
     private val _dynamicColor = MutableStateFlow(true)
     val dynamicColorFlow: StateFlow<Boolean> = _dynamicColor.asStateFlow()
 
+    private val _christmasTheme = MutableStateFlow(false)
+    val christmasThemeFlow: StateFlow<Boolean> = _christmasTheme.asStateFlow()
+
     fun init(context: Context) {
         if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
         _themeMode.value = ThemeMode.fromId(sp.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id))
         _dynamicColor.value = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
+        _christmasTheme.value = sp.getBoolean(KEY_CHRISTMAS_THEME, false)
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -52,6 +57,12 @@ object ThemePreferences {
         init(context)
         _dynamicColor.value = enabled
         prefs?.edit()?.putBoolean(KEY_DYNAMIC_COLOR, enabled)?.apply()
+    }
+
+    fun setChristmasTheme(context: Context, enabled: Boolean) {
+        init(context)
+        _christmasTheme.value = enabled
+        prefs?.edit()?.putBoolean(KEY_CHRISTMAS_THEME, enabled)?.apply()
     }
 
     fun cycleThemeMode(context: Context, isCurrentlyDark: Boolean) {

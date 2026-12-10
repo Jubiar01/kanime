@@ -2,14 +2,19 @@ package com.kanime.app.ui.components
 
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,9 +50,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.offline.Download
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.EpisodeProgress
+import com.kanime.app.data.download.computeDownloadFraction
+import com.kanime.app.data.download.formatDownloadBytes
 import com.kanime.app.data.model.Episode
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
@@ -55,6 +64,7 @@ import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 
 private val EPISODE_MINUTES_REGEX = Regex("^(\\d+)\\s*m(in)?$", RegexOption.IGNORE_CASE)
@@ -63,6 +73,7 @@ private val EPISODE_MINUTES_REGEX = Regex("^(\\d+)\\s*m(in)?$", RegexOption.IGNO
  * Minimalist Material 3 episode row card with bounded Coil decoding,
  * runtime/progress badges, and spoiler-free masking support.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EpisodeCard(
     episode: Episode,
@@ -70,7 +81,10 @@ fun EpisodeCard(
     modifier: Modifier = Modifier,
     progress: EpisodeProgress? = null,
     animeId: String = "",
-    isPlaying: Boolean = false
+    isPlaying: Boolean = false,
+    download: Download? = null,
+    isDownloadPending: Boolean = false,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     val hidden = LocalEpisodeSpoilers.current.hides(animeId, episode.episodeNumber)
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
@@ -113,6 +127,26 @@ fun EpisodeCard(
     val playBadgeFg = if (isDark) colorScheme.onSurface else colorScheme.inverseOnSurface
     val thumbWidth = if (windowSize.isCompactWidth) 108.dp else 124.dp
 
+    val dlState = download?.state
+    val isDlActive = isDownloadPending ||
+        dlState == Download.STATE_DOWNLOADING ||
+        dlState == Download.STATE_QUEUED ||
+        dlState == Download.STATE_RESTARTING
+    val dlFraction = if (download != null) {
+        computeDownloadFraction(
+            percentDownloaded = download.percentDownloaded,
+            bytesDownloaded = download.bytesDownloaded,
+            contentLength = download.contentLength,
+        )
+    } else {
+        null
+    }
+    val animatedDlProgress by animateFloatAsState(
+        targetValue = dlFraction ?: 0f,
+        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 250),
+        label = "EpisodeCardDownloadProgress",
+    )
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -126,10 +160,12 @@ fun EpisodeCard(
                 indication = ripple(color = colorScheme.primary),
                 role = Role.Button,
                 onClick = onClick
-            ),
+            )
+            .christmasCardFrame(MaterialTheme.shapes.medium),
         shape = MaterialTheme.shapes.medium,
         color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -219,9 +255,10 @@ fun EpisodeCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = stringResource(if (hidden) R.string.episode_number else R.string.episode_label, episode.episodeNumber),
@@ -249,6 +286,41 @@ fun EpisodeCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isPlaying) colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else colorScheme.onSurfaceVariant
                         )
+                    }
+                    val dlStatusPill: Pair<String, Boolean>? = when {
+                        dlState == Download.STATE_DOWNLOADING -> {
+                            val pct = dlFraction?.let { "${(it * 100f).toInt().coerceIn(0, 100)}%" }
+                            val size = download.bytesDownloaded.takeIf { it > 0L }?.let { formatDownloadBytes(it) }
+                            val label = listOfNotNull(pct, size).joinToString(" · ").ifBlank { "Downloading…" }
+                            label to false
+                        }
+                        dlState == Download.STATE_RESTARTING -> "Resuming…" to false
+                        dlState == Download.STATE_QUEUED -> {
+                            val pct = dlFraction?.takeIf { it >= 0.01f }?.let { " ${(it * 100f).toInt()}%" }.orEmpty()
+                            "Queued$pct" to false
+                        }
+                        isDownloadPending -> "Preparing…" to false
+                        dlState == Download.STATE_FAILED -> "Failed" to true
+                        dlState == Download.STATE_STOPPED -> {
+                            val pct = dlFraction?.takeIf { it >= 0.01f }?.let { " ${(it * 100f).toInt()}%" }.orEmpty()
+                            "Paused$pct" to false
+                        }
+                        else -> null
+                    }
+                    if (dlStatusPill != null) {
+                        val (pillText, isErr) = dlStatusPill
+                        Surface(
+                            color = if (isErr) colorScheme.errorContainer else colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            shape = PillShape
+                        ) {
+                            Text(
+                                text = pillText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isErr) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                     if (!hidden && episode.isFiller) {
                         Surface(
@@ -303,6 +375,11 @@ fun EpisodeCard(
                 }
             }
 
+            if (trailingAction != null) {
+                Spacer(modifier = Modifier.width(KanimeSpacing.sm))
+                trailingAction()
+            }
+
             Spacer(modifier = Modifier.width(KanimeSpacing.sm))
 
             Surface(
@@ -319,6 +396,28 @@ fun EpisodeCard(
                     )
                 }
             }
+        }
+        if (isDlActive || dlState == Download.STATE_STOPPED) {
+            if (dlFraction != null && (dlFraction > 0f || (download?.bytesDownloaded ?: 0L) > 0L)) {
+                LinearProgressIndicator(
+                    progress = { animatedDlProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = if (dlState == Download.STATE_DOWNLOADING) colorScheme.primary else colorScheme.primary.copy(alpha = 0.6f),
+                    trackColor = colorScheme.primary.copy(alpha = 0.14f),
+                    strokeCap = StrokeCap.Butt,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.primary.copy(alpha = 0.14f),
+                )
+            }
+        }
         }
     }
 }

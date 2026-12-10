@@ -11,4 +11,10 @@ class ThemePreferencesTest {
         assertTrue(ThemePreferences.dynamicColorFlow.value)
         assertEquals(ThemeMode.SYSTEM, ThemePreferences.themeModeFlow.value)
     }
+
+    @Test
+    fun christmasThemeDefaultsToOff() {
+        // The festive palette + snowfall must be strictly opt-in from Settings > Appearance.
+        assertTrue(!ThemePreferences.christmasThemeFlow.value)
+    }
 }

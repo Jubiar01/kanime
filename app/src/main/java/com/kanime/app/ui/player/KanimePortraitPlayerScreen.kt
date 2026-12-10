@@ -49,6 +49,7 @@ import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import kotlinx.coroutines.launch
 
@@ -184,6 +185,9 @@ fun KanimePortraitPlayerScreen(
     onDoubleTapRight: () -> Unit = onForward10,
     onRatingBadgeClick: () -> Unit = {},
     onCountdownElapsed: () -> Unit = {},
+    onScrubbingChanged: (Boolean) -> Unit = {},
+    watchTogetherActive: Boolean = false,
+    onWatchTogetherClick: (() -> Unit)? = null,
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -239,7 +243,8 @@ fun KanimePortraitPlayerScreen(
                         onPlayPauseToggle = onPlayPauseToggle,
                         onRewind10 = onRewind10,
                         onForward10 = onForward10,
-                        onSeekTo = onSeekTo
+                        onSeekTo = onSeekTo,
+                        onScrubbingChanged = onScrubbingChanged
                     )
                 }
 
@@ -261,6 +266,8 @@ fun KanimePortraitPlayerScreen(
                 onCastClick = onCastClick,
                 onSettingsClick = onSettingsClick,
                 onFullscreenClick = onFullscreenClick,
+                watchTogetherActive = watchTogetherActive,
+                onWatchTogetherClick = onWatchTogetherClick,
                 modifier = Modifier.padding(
                     horizontal = metrics.horizontalPadding,
                     vertical = if (metrics.isShortHeight) 4.dp else 6.dp
@@ -525,6 +532,8 @@ private fun PlayerTopAppBar(
     onCastClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onFullscreenClick: () -> Unit,
+    watchTogetherActive: Boolean = false,
+    onWatchTogetherClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val iconSpacing = if (metrics.isCompactWidth) 2.dp else 4.dp
@@ -554,6 +563,19 @@ private fun PlayerTopAppBar(
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(iconSpacing)) {
+            if (onWatchTogetherClick != null) {
+                IconButton(onClick = onWatchTogetherClick) {
+                    Icon(
+                        imageVector = Icons.Rounded.Group,
+                        contentDescription = stringResource(R.string.watch_together_title),
+                        tint = if (watchTogetherActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
             IconButton(onClick = onCastClick) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
@@ -587,11 +609,16 @@ private fun VideoControlsOverlay(
     onPlayPauseToggle: () -> Unit,
     onRewind10: () -> Unit,
     onForward10: () -> Unit,
-    onSeekTo: (Long) -> Unit
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnScrubbingChanged(false) }
+    }
     val liveProgress = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val displayedProgress = if (isScrubbing) scrubFraction else liveProgress
     val displayedPositionMs = if (isScrubbing) (scrubFraction * safeDuration).toLong() else currentPositionMs
@@ -670,11 +697,13 @@ private fun VideoControlsOverlay(
             KanimeSlider(
                 value = displayedProgress,
                 onValueChange = { fraction ->
+                    if (!isScrubbing) latestOnScrubbingChanged(true)
                     isScrubbing = true
                     scrubFraction = fraction
                 },
                 onValueChangeFinished = {
                     isScrubbing = false
+                    latestOnScrubbingChanged(false)
                     onSeekTo((scrubFraction * safeDuration).toLong())
                 },
                 modifier = Modifier.weight(1f),
@@ -981,7 +1010,7 @@ private fun EpisodeRowCard(
 
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(cardShape),
         shape = cardShape,
         color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {

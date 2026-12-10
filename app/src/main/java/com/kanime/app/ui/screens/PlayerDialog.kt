@@ -30,6 +30,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import android.view.Gravity
@@ -45,8 +46,16 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -72,12 +81,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,6 +102,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.exoplayer.offline.Download
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -131,6 +143,8 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kanime.app.R
@@ -139,6 +153,7 @@ import com.kanime.app.data.api.AnimePlaybackPrefsStore
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.EpisodeSkipTimes
 import com.kanime.app.data.api.SkipSegment
+import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.Episode
 import com.kanime.app.data.plugin.PluginBridge
@@ -172,7 +187,9 @@ import com.kanime.app.ui.player.PlayerSettingsHubSheetContent
 import com.kanime.app.ui.player.PlayerSoundBoostEffect
 import com.kanime.app.ui.player.PlayerSourceSheetContent
 import com.kanime.app.ui.player.PlayerSpeedSheetContent
+import com.kanime.app.ui.player.DolbyPassthroughOutputProvider
 import com.kanime.app.ui.player.EmbeddedVideoTrack
+import com.kanime.app.ui.player.isDolbyAudioMimeType
 import com.kanime.app.ui.player.PlayerStreamsSheetContent
 import com.kanime.app.ui.player.PlayerSubtitlesSheetContent
 import com.kanime.app.ui.player.SecondarySubtitleCue
@@ -184,7 +201,13 @@ import com.kanime.app.ui.player.VideoPictureMode
 import com.kanime.app.ui.player.VideoQualityMode
 import com.kanime.app.ui.player.VideoQualityOption
 import com.kanime.app.ui.player.VideoQualitySelector
+import com.kanime.app.ui.player.RecoveryAction
+import com.kanime.app.ui.player.ServerRecoveryTracker
 import com.kanime.app.ui.player.applyCaptionStyle
+import com.kanime.app.ui.player.extractHttpStatusCode
+import com.kanime.app.ui.player.isLoopbackStreamUrl
+import com.kanime.app.ui.player.planServersToTry
+import com.kanime.app.ui.player.selectTransportFallbackCandidate
 import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeEnhancementStatus
 import com.kanime.app.ui.player.anime.AnimeLiveRenderState
@@ -197,13 +220,21 @@ import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.theme.DevicePerformanceTier
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.KAnimeTheme
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemePreferences
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
+import com.kanime.app.data.watchtogether.WatchTogetherCommand
+import com.kanime.app.data.watchtogether.WatchTogetherController
+import com.kanime.app.data.watchtogether.WatchTogetherUiState
+import com.kanime.app.ui.components.KanimeSnackbarHost
+import com.kanime.app.ui.player.WatchTogetherSheetContent
+import com.kanime.app.ui.player.WatchTogetherVideoOverlay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -238,6 +269,103 @@ internal fun detectStreamMimeType(streamUrl: String, streamType: String?): Strin
         streamType.equals("mp4", ignoreCase = true) || looksLikeDirectVideo -> MimeTypes.VIDEO_MP4
         streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
         else -> null
+    }
+}
+
+/**
+ * Playback preference order for a plugin's servers: the user's audio type first, then
+ * quality-ranked names (1080p/HD-1/HD-2/Vidstream/MegaCloud ahead of lower tiers and kiwi
+ * mirrors). Shared by stream resolution and transport-error auto-fallback so both walk the
+ * exact same order.
+ */
+internal fun preferredServerOrder(selectedAudioType: String): Comparator<PluginServer> {
+    return compareByDescending<PluginServer> { it.type.equals(selectedAudioType, ignoreCase = true) }
+        .thenByDescending { VideoQualitySelector.serverQualityRank(it) }
+        .thenByDescending { !it.sourceId.startsWith("kiwi") }
+}
+
+/**
+ * Picks the next untried server after a transport-level playback failure (bad HTTP status,
+ * expired/blocked stream link, refused local proxy port, malformed manifest). Returns null when
+ * every known server has already been attempted, so the caller can surface the manual error UI.
+ */
+internal fun nextTransportFallbackServer(
+    availableServers: List<PluginServer>,
+    failedSourceIds: Set<String>,
+    selectedAudioType: String
+): PluginServer? = selectTransportFallbackCandidate(
+    availableServers = availableServers,
+    failedSourceIds = failedSourceIds,
+    selectedAudioType = selectedAudioType
+)
+
+/**
+ * Session-scoped memory of the last known-good servers & streams per (plugin, anime, episode).
+ *
+ * The plugin's stream extraction (embed-page scrape) is the slowest step of opening a player, so
+ * without this cache every reopen — and every auto-fallback onto an already-good server — walked
+ * the whole "Resolving anime → Loading servers → Connecting to X..." chain again even though the
+ * server had just worked ("player is always finding a server"). A hit replays the known-good
+ * stream instantly; entries expire quickly (stream links are short-lived) and are purged as soon
+ * as ExoPlayer reports a transport error, so dead links are always re-extracted fresh.
+ */
+internal object ResolvedStreamCache {
+    private const val ENTRY_TTL_MS = 30L * 60L * 1000L
+
+    private data class CachedServers(val servers: List<PluginServer>, val cachedAtMs: Long)
+    private data class CachedStream(val server: PluginServer, val stream: PluginStream, val cachedAtMs: Long)
+
+    private val serversByKey = HashMap<String, CachedServers>()
+    private val streamsByKey = HashMap<String, CachedStream>()
+
+    fun episodeKey(pluginId: String, animeId: String, episodeNumber: Int): String =
+        "$pluginId|$animeId|$episodeNumber"
+
+    fun streamKey(episodeKey: String, serverSourceId: String): String =
+        "$episodeKey|$serverSourceId"
+
+    @Synchronized
+    fun servers(episodeKey: String, nowMs: Long = System.currentTimeMillis()): List<PluginServer>? {
+        val entry = serversByKey[episodeKey] ?: return null
+        if (nowMs - entry.cachedAtMs > ENTRY_TTL_MS) {
+            serversByKey.remove(episodeKey)
+            return null
+        }
+        return entry.servers
+    }
+
+    @Synchronized
+    fun putServers(episodeKey: String, servers: List<PluginServer>, nowMs: Long = System.currentTimeMillis()) {
+        if (servers.isEmpty()) return
+        serversByKey[episodeKey] = CachedServers(servers, nowMs)
+    }
+
+    @Synchronized
+    fun stream(streamKey: String, nowMs: Long = System.currentTimeMillis()): Pair<PluginServer, PluginStream>? {
+        val entry = streamsByKey[streamKey] ?: return null
+        if (nowMs - entry.cachedAtMs > ENTRY_TTL_MS) {
+            streamsByKey.remove(streamKey)
+            return null
+        }
+        return entry.server to entry.stream
+    }
+
+    @Synchronized
+    fun putStream(streamKey: String, server: PluginServer, stream: PluginStream, nowMs: Long = System.currentTimeMillis()) {
+        if (stream.m3u8.isNullOrBlank() && stream.type.equals("iframe", ignoreCase = true)) return
+        streamsByKey[streamKey] = CachedStream(server, stream, nowMs)
+    }
+
+    /** Forgets a server's cached stream, e.g. when ExoPlayer reports its link as dead. */
+    @Synchronized
+    fun purgeStream(streamKey: String) {
+        streamsByKey.remove(streamKey)
+    }
+
+    @Synchronized
+    fun clear() {
+        serversByKey.clear()
+        streamsByKey.clear()
     }
 }
 
@@ -630,6 +758,9 @@ fun PlayerSessionHost(
     onNextEpisode: (() -> Unit)? = null,
     onPreviousEpisode: (() -> Unit)? = null,
     onSelectEpisode: ((Episode) -> Unit)? = null,
+    watchTogetherController: WatchTogetherController? = null,
+    onWatchTogetherSwitchEpisode: ((animeId: String, episodeNumber: Int, positionMs: Long) -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
     content: @Composable (InlinePlayerSlots?) -> Unit
 ) {
     val context = LocalContext.current
@@ -654,8 +785,23 @@ fun PlayerSessionHost(
     var resolutionState by remember(anime.id, episode.episodeNumber) {
         mutableStateOf<StreamResolutionState>(StreamResolutionState.Loading("Loading episode ${episode.episodeNumber}..."))
     }
-    var availableServers by remember { mutableStateOf<List<PluginServer>>(emptyList()) }
-    var selectedServer by remember { mutableStateOf<PluginServer?>(null) }
+    // Non-null while the player is serving a completed offline download.
+    var playingOfflineDownload by remember(anime.id, episode.episodeNumber) { mutableStateOf<Download?>(null) }
+    var availableServers by remember(anime.id, episode.episodeNumber, activeSourceId) {
+        mutableStateOf<List<PluginServer>>(emptyList())
+    }
+    var selectedServer by remember(anime.id, episode.episodeNumber, activeSourceId) {
+        mutableStateOf<PluginServer?>(null)
+    }
+    var autoSelectStream by remember(anime.id, activeSourceId) { mutableStateOf(true) }
+    var preferredManualServerName by remember(anime.id, activeSourceId) { mutableStateOf<String?>(null) }
+    val serverRecoveryTracker = remember(anime.id, episode.episodeNumber, activeSourceId) { ServerRecoveryTracker() }
+    // Servers whose stream already died with a transport error in ExoPlayer (bad HTTP status,
+    // dead/expired link, refused proxy port). Kept so automatic fallback walks forward instead
+    // of looping between the same dead servers; cleared on a fresh full resolve or healthy play.
+    var transportFailedSourceIds by remember(anime.id, episode.episodeNumber, activeSourceId) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     var selectedAudioType by remember(anime.id) { mutableStateOf(savedAnimePrefs?.audioType ?: "sub") } // e.g. "sub", "dub", "raw", "id"
     var embeddedAudioTracks by remember { mutableStateOf<List<EmbeddedAudioTrack>>(emptyList()) }
     var selectedEmbeddedAudioKey by remember { mutableStateOf<String?>(null) }
@@ -678,7 +824,16 @@ fun PlayerSessionHost(
     var showPictureSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showCountdownSheet by remember { mutableStateOf(false) }
+    var showWatchTogetherSheet by remember { mutableStateOf(false) }
     var showPlaybackSettingsModal by remember { mutableStateOf(false) }
+
+    val wtController = watchTogetherController
+    val fallbackWtState = remember { MutableStateFlow(WatchTogetherUiState()) }
+    val wtState by (wtController?.state ?: fallbackWtState).collectAsStateWithLifecycle()
+    var isUserScrubbing by remember { mutableStateOf(false) }
+    var wtNudgedSpeed by remember { mutableStateOf<Float?>(null) }
+    val latestWtState by rememberUpdatedState(wtState)
+    val latestOnWatchTogetherSwitchEpisode by rememberUpdatedState(onWatchTogetherSwitchEpisode)
     val soundBoostLevel by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
     var soundBoostUnavailable by remember { mutableStateOf(false) }
     val nightModeAudio by CatalogConfig.nightModeAudioFlow.collectAsStateWithLifecycle()
@@ -717,7 +872,6 @@ fun PlayerSessionHost(
     }
     var subtitleSheetTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Style
     val captionStyle by CatalogConfig.captionStyleFlow.collectAsStateWithLifecycle()
-    var autoSelectStream by remember { mutableStateOf(true) }
     var extensionSearchQuery by remember { mutableStateOf("") }
     var sourceFilterTab by remember { mutableStateOf("Installed") } // "Installed" or "All Plugins"
 
@@ -734,7 +888,9 @@ fun PlayerSessionHost(
     val animeDebandEnabled by CatalogConfig.animeDebandEnabledFlow.collectAsStateWithLifecycle()
     val animeTarget4kEnabled by CatalogConfig.animeTarget4kEnabledFlow.collectAsStateWithLifecycle()
     val animeColorProfile by CatalogConfig.animeColorProfileFlow.collectAsStateWithLifecycle()
+    val smoothMotion60Fps by CatalogConfig.smoothMotion60FpsFlow.collectAsStateWithLifecycle()
     val matchDisplayFrameRate by CatalogConfig.matchDisplayFrameRateFlow.collectAsStateWithLifecycle()
+    val audioPassthroughEnabled by CatalogConfig.audioPassthroughFlow.collectAsStateWithLifecycle()
     val autoSkipIntroOutro by CatalogConfig.autoSkipIntroOutroFlow.collectAsStateWithLifecycle()
     var splitCompareEnabled by remember { mutableStateOf(false) }
     var splitCompareRatio by remember { mutableFloatStateOf(0.5f) }
@@ -749,13 +905,34 @@ fun PlayerSessionHost(
             ?: embeddedVideoTracks.firstOrNull { it.isSelected }
     }
     val activeVideoResolutionLabel = activeVideoTrack?.shortLabel ?: "Auto"
-    val isVideoEnhanced = animeUpscaleEnabled || lineSharpeningEnabled || animeColorProfile != AnimeColorProfile.NATURAL
-    val qualityBadgeText = animeEnhancementStatus?.badgeLabel() ?: when {
+    val isVideoEnhanced = animeUpscaleEnabled || lineSharpeningEnabled ||
+        animeColorProfile != AnimeColorProfile.NATURAL || smoothMotion60Fps
+    val baseEnhancementLabel = animeEnhancementStatus?.badgeLabel() ?: when {
         animeUpscaleEnabled && lineSharpeningEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel} • SHARP"
         animeUpscaleEnabled -> "A4K ${if (animeTarget4kEnabled) "4K" else "2x"} ${animeUpscaleQuality.shortLabel}"
         lineSharpeningEnabled -> "A4K SHARP"
         animeColorProfile != AnimeColorProfile.NATURAL -> animeColorProfile.label
+        else -> null
+    }
+    val qualityBadgeText = when {
+        baseEnhancementLabel != null && smoothMotion60Fps -> "$baseEnhancementLabel • 60fps"
+        baseEnhancementLabel != null -> baseEnhancementLabel
+        smoothMotion60Fps -> "60fps"
         else -> activeVideoResolutionLabel
+    }
+
+    // Dolby bitstream passthrough status for the audio sheet.
+    val activeEmbeddedAudioTrack = embeddedAudioTracks.firstOrNull { it.key == selectedEmbeddedAudioKey }
+        ?: embeddedAudioTracks.firstOrNull { it.isSelected }
+    val activeAudioIsDolby = isDolbyAudioMimeType(activeEmbeddedAudioTrack?.sampleMimeType)
+    val deviceSupportsDolbyBitstream = remember {
+        runCatching {
+            val caps = AudioCapabilities.getCapabilities(context)
+            caps.supportsEncoding(C.ENCODING_AC3) ||
+                caps.supportsEncoding(C.ENCODING_E_AC3) ||
+                caps.supportsEncoding(C.ENCODING_E_AC3_JOC) ||
+                caps.supportsEncoding(C.ENCODING_AC4)
+        }.getOrDefault(false)
     }
 
     // Double-tap seek feedback state (-10s left / +10s right, accumulates on rapid taps)
@@ -773,6 +950,17 @@ fun PlayerSessionHost(
 
     // ExoPlayer & Picture / Aspect ratio state
     var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(false) }
+    // Short debounce so a quick seek does not flash a "Buffering" badge for one frame.
+    var showBufferingIndicator by remember { mutableStateOf(false) }
+    LaunchedEffect(isBuffering) {
+        if (isBuffering) {
+            delay(400)
+            showBufferingIndicator = true
+        } else {
+            showBufferingIndicator = false
+        }
+    }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     val livePositionRef = remember(anime.id, episode.episodeNumber) {
         java.util.concurrent.atomic.AtomicLong(0L)
@@ -877,6 +1065,26 @@ fun PlayerSessionHost(
     val latestOnNextEpisode by rememberUpdatedState(onNextEpisode)
     // The outgoing player can save once more after autoplay selects the next episode.
     val latestOnSaveProgress by key(anime.id, episode.episodeNumber) { rememberUpdatedState(onSaveProgress) }
+
+    LaunchedEffect(wtState.isSessionActive, wtState.isHost) {
+        if (!wtState.isSessionActive || wtState.isHost) {
+            wtNudgedSpeed = null
+        }
+    }
+
+    LaunchedEffect(wtState.isSessionActive, anime.id, episode.episodeNumber, resolutionState) {
+        if (wtState.isSessionActive && resolutionState !is StreamResolutionState.Success) {
+            wtController?.updateLocalPlaybackState(
+                animeId = anime.id,
+                episodeNumber = episode.episodeNumber,
+                positionMs = initialPositionMs.coerceAtLeast(0L),
+                isPlaying = false,
+                isBuffering = true,
+                isUserScrubbing = false,
+                playbackSpeed = playbackSpeed,
+            )
+        }
+    }
 
     // AniSkip Intro / Recap / Outro timestamps matched to the exact stream duration
     var skipTimes by remember(anime.id, episode.episodeNumber) { mutableStateOf(EpisodeSkipTimes()) }
@@ -1087,6 +1295,7 @@ fun PlayerSessionHost(
         showPictureSheet,
         showSettingsSheet,
         showCountdownSheet,
+        showWatchTogetherSheet,
         showPlaybackSettingsModal
     ) {
         if (
@@ -1102,6 +1311,7 @@ fun PlayerSessionHost(
             !showPictureSheet &&
             !showSettingsSheet &&
             !showCountdownSheet &&
+            !showWatchTogetherSheet &&
             !showPlaybackSettingsModal
         ) {
             delay(5000)
@@ -1109,12 +1319,68 @@ fun PlayerSessionHost(
         }
     }
 
+    val activeLeasePlugin = currentActivePlugin?.takeIf { it.isInstalled && it.isEnabled }
+    LaunchedEffect(activeLeasePlugin?.id, activeLeasePlugin?.providerAuthority, playingOfflineDownload) {
+        val authority = activeLeasePlugin?.takeIf { playingOfflineDownload == null }?.providerAuthority.orEmpty()
+        PluginBridge.setOwnerLeases(
+            context = context,
+            owner = PluginBridge.LEASE_OWNER_PLAYER,
+            authorities = if (authority.isNotBlank()) setOf(authority) else emptySet(),
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            PluginBridge.releaseOwnerLeasesAsync(PluginBridge.LEASE_OWNER_PLAYER)
+        }
+    }
+
     // Resolve stream via the active installed plugin through PluginBridge
     var resolveJob by remember { mutableStateOf<Job?>(null) }
-    fun resolveStream(serverToUse: PluginServer? = null) {
+    fun resolveStream(
+        serverToUse: PluginServer? = null,
+        autoChain: Boolean = false,
+        forceFresh: Boolean = false,
+    ) {
         resolveJob?.cancel()
         resolveJob = coroutineScope.launch {
-            PluginManager.checkPluginStatus(context)
+            // A full (non-fallback) resolve starts a clean attempt across every server again.
+            if (serverToUse == null) transportFailedSourceIds = emptySet()
+
+            // A completed offline download short-circuits everything: instant start, zero data
+            // usage, and it is the most reliable copy the user can have. Explicit server
+            // switches (serverToUse != null) always go online as requested.
+            if (serverToUse == null) {
+                val offlineDownload = DownloadEngine.findCompleted(anime.id, episode.episodeNumber)
+                if (offlineDownload != null) {
+                    val meta = DownloadEngine.decodeMeta(offlineDownload)
+                    DownloadEngine.registerReferer(offlineDownload.request.uri.toString(), meta?.referer)
+                    playingOfflineDownload = offlineDownload
+                    selectedServer = PluginServer(name = "Downloaded", sourceId = offlineDownload.request.id, type = "sub")
+                    availableServers = emptyList()
+                    val offlineStreamType = if (offlineDownload.request.mimeType == MimeTypes.VIDEO_MP4) "mp4" else "hls"
+                    resolutionState = StreamResolutionState.Success(
+                        PluginStream(
+                            embedUrl = "",
+                            m3u8 = offlineDownload.request.uri.toString(),
+                            referer = meta?.referer,
+                            subtitles = meta?.subtitles?.map { sub ->
+                                PluginSubtitle(
+                                    lang = sub.lang,
+                                    url = Uri.fromFile(java.io.File(sub.localPath)).toString(),
+                                    isDefault = false,
+                                    langCode = sub.langCode,
+                                )
+                            }.orEmpty(),
+                            serverName = "Downloaded",
+                            type = offlineStreamType,
+                        )
+                    )
+                    aspectRatioToastMessage = "Playing downloaded episode"
+                    return@launch
+                }
+            }
+            playingOfflineDownload = null
+            PluginManager.checkPluginStatusAsync(context)
             val videoPlugins = PluginManager.plugins.value.filter { it.isVideoPlugin }
             val activePlugin = videoPlugins.firstOrNull { it.id == activeSourceId }
                 ?: videoPlugins.firstOrNull { it.isInstalled && it.isEnabled }
@@ -1132,89 +1398,147 @@ fun PlayerSessionHost(
             }
 
             val authority = activePlugin.providerAuthority
+            PluginBridge.acquireOwnerLease(context, PluginBridge.LEASE_OWNER_PLAYER, authority)
+            val episodeCacheKey = ResolvedStreamCache.episodeKey(activePlugin.id, anime.id, episode.episodeNumber)
             resolutionState = StreamResolutionState.Loading("Loading servers via ${activePlugin.name}...")
             try {
-                val alreadyResolvedForActivePlugin = episode.id.isNotBlank() &&
-                    episode.description == "Streamed via ${activePlugin.name}"
-
-                var servers = if (alreadyResolvedForActivePlugin) {
-                    PluginBridge.getServers(context, episode.id, authority = authority)
-                } else {
-                    emptyList()
+                suspend fun extractStream(srv: PluginServer): PluginStream? {
+                    val first = PluginBridge.getStream(context, srv.sourceId, authority = authority)
+                    if (first != null && !first.m3u8.isNullOrBlank()) return first
+                    // One warm-up + retry: the external plugin process may still be initializing,
+                    // and a single cold scrape must not push the player to hop to another server.
+                    PluginBridge.ping(context, authority = authority)
+                    delay(250L)
+                    return PluginBridge.getStream(context, srv.sourceId, authority = authority) ?: first
                 }
 
-                if (servers.isEmpty()) {
-                    resolutionState = StreamResolutionState.Loading("Resolving anime via ${activePlugin.name}...")
-                    val titleCandidates = listOfNotNull(
-                        anime.englishTitle,
-                        anime.title,
-                        anime.romajiTitle,
-                        anime.japaneseTitle
-                    ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
-                    val episodes = PluginBridge.resolvePluginEpisodesWithRetry(
-                        titleCandidates = titleCandidates,
-                        findSlug = { candidate -> PluginBridge.findSlug(context, candidate, authority = authority) },
-                        getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
-                        warmUp = { PluginBridge.ping(context, authority = authority) }
-                    )
+                var servers = ResolvedStreamCache.servers(episodeCacheKey)
+                if (servers == null) {
+                    val alreadyResolvedForActivePlugin = episode.id.isNotBlank() &&
+                        episode.description == "Streamed via ${activePlugin.name}"
 
-                    if (episodes.isEmpty()) {
-                        resolutionState = StreamResolutionState.Error("Anime '${anime.title}' was not found on ${activePlugin.name}.")
-                        return@launch
+                    servers = if (alreadyResolvedForActivePlugin) {
+                        PluginBridge.getServers(context, episode.id, authority = authority)
+                    } else {
+                        emptyList()
                     }
 
-                    val targetEp = episodes.firstOrNull { it.num == episode.episodeNumber.toDouble() }
-                        ?: episodes.firstOrNull { Math.abs(it.num - episode.episodeNumber) < 0.1 }
-                        ?: episodes.firstOrNull()
+                    if (servers.isEmpty()) {
+                        resolutionState = StreamResolutionState.Loading("Resolving anime via ${activePlugin.name}...")
+                        val titleCandidates = listOfNotNull(
+                            anime.englishTitle,
+                            anime.title,
+                            anime.romajiTitle,
+                            anime.japaneseTitle
+                        ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                        val episodes = PluginBridge.resolvePluginEpisodesWithRetry(
+                            titleCandidates = titleCandidates,
+                            findSlug = { candidate -> PluginBridge.findSlug(context, candidate, authority = authority) },
+                            getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
+                            warmUp = { PluginBridge.ping(context, authority = authority) }
+                        )
 
-                    if (targetEp == null) {
-                        resolutionState = StreamResolutionState.Error("Episode ${episode.episodeNumber} not found on ${activePlugin.name}.")
-                        return@launch
+                        if (episodes.isEmpty()) {
+                            resolutionState = StreamResolutionState.Error("Anime '${anime.title}' was not found on ${activePlugin.name}.")
+                            return@launch
+                        }
+
+                        val targetEp = episodes.firstOrNull { it.num == episode.episodeNumber.toDouble() }
+                            ?: episodes.firstOrNull { Math.abs(it.num - episode.episodeNumber) < 0.1 }
+                            ?: episodes.firstOrNull()
+
+                        if (targetEp == null) {
+                            resolutionState = StreamResolutionState.Error("Episode ${episode.episodeNumber} not found on ${activePlugin.name}.")
+                            return@launch
+                        }
+
+                        resolutionState = StreamResolutionState.Loading("Loading server nodes...")
+                        servers = PluginBridge.getServers(context, targetEp.id, authority = authority)
                     }
-
-                    resolutionState = StreamResolutionState.Loading("Loading server nodes...")
-                    servers = PluginBridge.getServers(context, targetEp.id, authority = authority)
+                    ResolvedStreamCache.putServers(episodeCacheKey, servers)
                 }
                 availableServers = servers
 
-                val sortedServers = servers.sortedWith(
-                    compareByDescending<PluginServer> { it.type.equals(selectedAudioType, ignoreCase = true) }
-                        .thenByDescending { VideoQualitySelector.serverQualityRank(it) }
-                        .thenByDescending { !it.sourceId.startsWith("kiwi") }
+                val sortedServers = servers.sortedWith(preferredServerOrder(selectedAudioType))
+                val serversToTry = planServersToTry(
+                    sortedServers = sortedServers,
+                    serverToUse = serverToUse,
+                    autoChain = autoChain,
+                    preferredManualServerName = preferredManualServerName,
+                    selectedAudioType = selectedAudioType,
+                    failedSourceIds = transportFailedSourceIds,
+                    lockToPreferredManualServer = !autoSelectStream,
                 )
-
-                val serversToTry = if (serverToUse != null) listOf(serverToUse) else sortedServers
                 if (serversToTry.isEmpty()) {
                     resolutionState = StreamResolutionState.Error("No streaming servers available for this episode.")
                     return@launch
                 }
 
-                var foundStream: PluginStream? = null
-                var foundServer: PluginServer? = null
-
-                for (srv in serversToTry) {
-                    resolutionState = StreamResolutionState.Loading("Connecting to ${srv.name} (${srv.type.uppercase()})...")
-                    val stream = PluginBridge.getStream(context, srv.sourceId, authority = authority)
-                    if (stream != null && !stream.m3u8.isNullOrBlank()) {
-                        foundStream = stream
-                        foundServer = srv
-                        break
+                if (forceFresh) {
+                    serversToTry.forEach { srv ->
+                        ResolvedStreamCache.purgeStream(ResolvedStreamCache.streamKey(episodeCacheKey, srv.sourceId))
                     }
                 }
 
-                if (foundStream == null) {
+                var foundStream: PluginStream? = null
+                var foundServer: PluginServer? = null
+
+                // Replay the last known-good extraction for one of the servers we are about to
+                // try instead of re-scraping every server again (the plugin scrape is the slow
+                // part; the cache keeps reopen & auto-fallback instant when a server was good).
+                if (!forceFresh) {
                     for (srv in serversToTry) {
-                        val stream = PluginBridge.getStream(context, srv.sourceId, authority = authority)
-                        if (stream != null && !stream.type.equals("iframe", ignoreCase = true)) {
-                            foundStream = stream
-                            foundServer = srv
+                        if (srv.sourceId in transportFailedSourceIds && srv.sourceId != serverToUse?.sourceId) continue
+                        val cached = ResolvedStreamCache.stream(
+                            ResolvedStreamCache.streamKey(episodeCacheKey, srv.sourceId)
+                        )
+                        if (cached != null) {
+                            foundServer = cached.first
+                            foundStream = cached.second
                             break
                         }
                     }
                 }
 
+                if (foundStream == null) {
+                    // Single pass over the servers: prefer the first playable m3u8 stream and
+                    // remember the first non-iframe result as a fallback — no second probe round.
+                    var nonIframeFallback: Pair<PluginServer, PluginStream>? = null
+                    for (srv in serversToTry) {
+                        resolutionState = StreamResolutionState.Loading("Connecting to ${srv.name} (${srv.type.uppercase()})...")
+                        val stream = extractStream(srv)
+                        if (stream == null) continue
+                        if (!stream.m3u8.isNullOrBlank()) {
+                            foundStream = stream
+                            foundServer = srv
+                            break
+                        }
+                        if (nonIframeFallback == null && !stream.type.equals("iframe", ignoreCase = true)) {
+                            nonIframeFallback = srv to stream
+                        }
+                    }
+                    if (foundStream == null) {
+                        nonIframeFallback?.let { (srv, stream) ->
+                            foundServer = srv
+                            foundStream = stream
+                        }
+                    }
+                }
+
                 if (foundStream != null && foundServer != null) {
+                    ResolvedStreamCache.putStream(
+                        ResolvedStreamCache.streamKey(episodeCacheKey, foundServer.sourceId),
+                        foundServer,
+                        foundStream,
+                    )
+                    if (foundServer.sourceId in transportFailedSourceIds) {
+                        transportFailedSourceIds = transportFailedSourceIds - foundServer.sourceId
+                    }
+                    val switchedServer = selectedServer?.sourceId != foundServer.sourceId
                     selectedServer = foundServer
+                    if (switchedServer) {
+                        serverRecoveryTracker.onServerSelected(foundServer.sourceId)
+                    }
                     resolutionState = StreamResolutionState.Success(foundStream)
                 } else {
                     resolutionState = StreamResolutionState.Error("Unable to connect to streaming servers on ${activePlugin.name}. Please verify plugin is installed and active.")
@@ -1227,14 +1551,107 @@ fun PlayerSessionHost(
         }
     }
 
+    fun selectServerManually(srv: PluginServer) {
+        autoSelectStream = false
+        preferredManualServerName = srv.name
+        transportFailedSourceIds = transportFailedSourceIds - srv.sourceId
+        if (selectedServer?.sourceId == srv.sourceId && resolutionState is StreamResolutionState.Success) {
+            aspectRatioToastMessage = "Locked to ${srv.name}"
+            return
+        }
+        pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
+        selectedEmbeddedAudioKey = null
+        embeddedAudioTracks = emptyList()
+        selectedVideoTrackKey = null
+        embeddedVideoTracks = emptyList()
+        pendingVideoTrackSelection = null
+        preferredManualVideoHeight = null
+        if (videoQualityMode == VideoQualityMode.MANUAL) {
+            videoQualityMode = VideoQualityMode.DEFAULT_1080P
+        }
+        videoTrackSelectionNonce += 1
+        selectedServer = srv
+        serverRecoveryTracker.onServerSelected(srv.sourceId)
+        resolveStream(srv)
+        aspectRatioToastMessage = "Switching server to ${srv.name}"
+    }
+
+    fun retryPlaybackStream() {
+        val currentSrv = selectedServer
+        if (currentSrv != null && !autoSelectStream && availableServers.any { it.sourceId == currentSrv.sourceId }) {
+            transportFailedSourceIds = transportFailedSourceIds - currentSrv.sourceId
+            serverRecoveryTracker.onServerSelected(currentSrv.sourceId)
+            resolveStream(currentSrv, autoChain = false, forceFresh = true)
+        } else {
+            selectedServer = null
+            preferredManualServerName = null
+            serverRecoveryTracker.onServerSelected(null)
+            resolveStream(forceFresh = true)
+        }
+    }
+
     LaunchedEffect(anime.id, episode.episodeNumber, selectedAudioType, activeSourceId) {
         resolveStream()
     }
 
+    val latestSelectedServer by rememberUpdatedState(selectedServer)
+    val latestAvailableServers by rememberUpdatedState(availableServers)
+    val latestTransportFailedIds by rememberUpdatedState(transportFailedSourceIds)
+    val latestAutoSelectStream by rememberUpdatedState(autoSelectStream)
+    val latestSelectedAudioType by rememberUpdatedState(selectedAudioType)
+    val latestActivePluginAuthority by rememberUpdatedState(activeLeasePlugin?.providerAuthority)
+
+    val latestRefreshSameServer by rememberUpdatedState { srv: PluginServer, resumePositionMs: Long ->
+        if (resumePositionMs > 0L) pendingAudioResumePosMs = resumePositionMs
+        resolveStream(srv, autoChain = false, forceFresh = true)
+    }
+
+    val latestReportManualError by rememberUpdatedState { serverName: String, resumePositionMs: Long ->
+        if (resumePositionMs > 0L) pendingAudioResumePosMs = resumePositionMs
+        resolutionState = StreamResolutionState.Error(
+            "$serverName connection interrupted. Tap Retry to reconnect or choose another server."
+        )
+    }
+
+    // Transport-error recovery, invoked from ExoPlayer's error listener only after same-server
+    // reconnect and fresh re-extraction have both failed in this burst (and autoSelectStream is on).
+    val latestTransportServerFallback by rememberUpdatedState { failedSourceId: String?, resumePositionMs: Long ->
+        val failedSet = buildSet {
+            addAll(transportFailedSourceIds)
+            if (!failedSourceId.isNullOrBlank()) add(failedSourceId)
+        }
+        transportFailedSourceIds = failedSet
+        // The failed server's cached stream is a dead link: forget it so the next attempt
+        // re-extracts a fresh stream instead of replaying the expired one.
+        if (!failedSourceId.isNullOrBlank()) {
+            val videoPlugins = PluginManager.plugins.value.filter { it.isVideoPlugin }
+            val pluginForEpisode = videoPlugins.firstOrNull { it.id == activeSourceId }
+                ?: videoPlugins.firstOrNull { it.isInstalled && it.isEnabled }
+                ?: videoPlugins.firstOrNull()
+            if (pluginForEpisode != null) {
+                ResolvedStreamCache.purgeStream(
+                    ResolvedStreamCache.streamKey(
+                        ResolvedStreamCache.episodeKey(pluginForEpisode.id, anime.id, episode.episodeNumber),
+                        failedSourceId,
+                    )
+                )
+            }
+        }
+        val nextServer = nextTransportFallbackServer(availableServers, failedSet, selectedAudioType)
+        if (nextServer == null) {
+            false
+        } else {
+            preferredManualServerName = null
+            if (resumePositionMs > 0L) pendingAudioResumePosMs = resumePositionMs
+            resolveStream(nextServer, autoChain = true)
+            true
+        }
+    }
+
     // Fetch online subtitles asynchronously in the background when "Use KOpenSubtitle" is enabled
-    LaunchedEffect(anime.id, episode.episodeNumber, useOpenSubtitle, activeSubtitlePlugin?.providerAuthority) {
+    LaunchedEffect(anime.id, episode.episodeNumber, useOpenSubtitle, activeSubtitlePlugin?.providerAuthority, playingOfflineDownload) {
         val subPlugin = activeSubtitlePlugin
-        if (!useOpenSubtitle || subPlugin == null) return@LaunchedEffect
+        if (!useOpenSubtitle || subPlugin == null || playingOfflineDownload != null) return@LaunchedEffect
         if (openSubtitleFetched) {
             if (openSubtitleTracks.isNotEmpty() && subtitlesEnabled) {
                 val hasCurrentOpenSub = openSubtitleTracks.any { it.lang.equals(selectedSubtitleTrack, ignoreCase = true) }
@@ -1443,7 +1860,14 @@ fun PlayerSessionHost(
                         }
                         mutableLongStateOf(startMs)
                     }
-                    val resumePlayWhenReadyRef = remember(streamUrl) { mutableStateOf(true) }
+                    val resumePlayWhenReadyRef = remember(streamUrl) {
+                        val initialPlay = if (wtState.isSessionActive && !wtState.isHost) {
+                            wtState.activeRoom?.isPlaying ?: true
+                        } else {
+                            true
+                        }
+                        mutableStateOf(initialPlay)
+                    }
                     LaunchedEffect(streamUrl, anime.id, episode.episodeNumber) {
                         if (initialPositionMs >= 5_000L) {
                             aspectRatioToastMessage = "Resumed at ${formatTime(initialPositionMs)}"
@@ -1458,6 +1882,13 @@ fun PlayerSessionHost(
                         AnimeShaderStatusTracker { status ->
                             mainHandler.post { animeEnhancementStatus = status }
                         }
+                    }
+
+                    // Feed the Anime4K quality governor the real stream frame rate so a pipeline
+                    // that renders slower than the episode is detected and stepped down instead of
+                    // freezing the picture while audio keeps playing.
+                    LaunchedEffect(detectedVideoFrameRate) {
+                        liveRenderState.targetFrameRate = detectedVideoFrameRate
                     }
 
                     val exoPlayer = remember(streamUrl, animeRebuildGeneration, videoEffectsDisabledByError) {
@@ -1485,9 +1916,20 @@ fun PlayerSessionHost(
                                 .build()
                         }
 
-                        val dataSourceFactory = buildRoutedMediaDataSourceFactory(context, stream.referer)
+                        val dataSourceFactory = if (playingOfflineDownload != null) {
+                            // Downloaded episode: serve everything from the shared offline cache
+                            // (instant start, no network) with the original referer for any gaps.
+                            DownloadEngine.playbackDataSourceFactory(streamUrl, stream.referer)
+                        } else {
+                            buildRoutedMediaDataSourceFactory(context, stream.referer)
+                        }
                         val mediaSourceFactory = DefaultMediaSourceFactory(context)
                             .setDataSourceFactory(dataSourceFactory)
+                            .apply {
+                                if (playingOfflineDownload == null) {
+                                    setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
+                                }
+                            }
 
                         val initialTextLang = if (subtitlesEnabled && selectedSubtitleTrack != "Off") {
                             subtitleLanguageCode(selectedSubtitleTrack)
@@ -1517,6 +1959,16 @@ fun PlayerSessionHost(
                             ): AudioSink = DefaultAudioSink.Builder(context)
                                 .setEnableFloatOutput(enableFloatOutput)
                                 .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                                .setAudioOutputProvider(
+                                    // OFF: Dolby tracks decode on-device to PCM so session effects
+                                    // (Sound Booster, Night Mode, audio sync delay) keep working.
+                                    // ON: the untouched AC-3/E-AC-3/Atmos bitstream is preferred for
+                                    // TV boxes, soundbars & AVRs (true Dolby Atmos output).
+                                    DolbyPassthroughOutputProvider(
+                                        context,
+                                        forceBitstream = CatalogConfig.audioPassthroughEnabled
+                                    )
+                                )
                                 .setAudioProcessors(arrayOf(audioDelayProcessor))
                                 .build()
                         }
@@ -1528,6 +1980,7 @@ fun PlayerSessionHost(
                         val debandForBuild = CatalogConfig.animeDebandEnabled
                         val target4kForBuild = CatalogConfig.animeTarget4kEnabled
                         val colorGradingForBuild = CatalogConfig.animeColorProfile != AnimeColorProfile.NATURAL || splitCompareEnabled
+                        val smoothMotionForBuild = CatalogConfig.smoothMotion60Fps
                         val animeVideoEffects = if (videoEffectsDisabledByError) {
                             emptyList()
                         } else {
@@ -1540,6 +1993,7 @@ fun PlayerSessionHost(
                                 debandEnabled = debandForBuild,
                                 target4kEnabled = target4kForBuild,
                                 colorGradingEnabled = colorGradingForBuild,
+                                smoothMotion60FpsEnabled = smoothMotionForBuild,
                                 liveRenderState = liveRenderState,
                                 statusTracker = animeStatusTracker,
                             )
@@ -1563,12 +2017,19 @@ fun PlayerSessionHost(
                             .setMediaSourceFactory(mediaSourceFactory)
                             .setHandleAudioBecomingNoisy(true)
                             .build().apply {
-                                val streamMimeType = detectStreamMimeType(streamUrl, stream.type)
+                                val streamMimeType = playingOfflineDownload?.request?.mimeType
+                                    ?: detectStreamMimeType(streamUrl, stream.type)
+                                val offlineStreamKeys = playingOfflineDownload?.request?.streamKeys.orEmpty()
 
                                 val mediaItem = MediaItem.Builder()
                                     .setUri(Uri.parse(streamUrl))
                                     .setMimeType(streamMimeType)
                                     .setSubtitleConfigurations(subtitleConfigs)
+                                    .apply {
+                                        if (offlineStreamKeys.isNotEmpty()) {
+                                            setStreamKeys(offlineStreamKeys)
+                                        }
+                                    }
                                     .build()
 
                                 if (animeVideoEffects.isNotEmpty()) {
@@ -1591,6 +2052,7 @@ fun PlayerSessionHost(
                                     debandEnabled = debandForBuild,
                                     target4kEnabled = target4kForBuild,
                                     colorGradingEnabled = colorGradingForBuild,
+                                    smoothMotion60Fps = smoothMotionForBuild,
                                 )
 
                                 setMediaItem(mediaItem)
@@ -1698,6 +2160,18 @@ fun PlayerSessionHost(
                                             return
                                         }
 
+                                        // A forced Dolby bitstream that the current output cannot
+                                        // carry fails right at AudioTrack init. Disarm the toggle
+                                        // once and rebuild with on-device decoding instead of
+                                        // surfacing an error or walking servers for a good stream.
+                                        if (CatalogConfig.audioPassthroughEnabled &&
+                                            error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+                                        ) {
+                                            CatalogConfig.setAudioPassthroughEnabled(false)
+                                            aspectRatioToastMessage = "Dolby passthrough not supported on this output — decoding on device"
+                                            return
+                                        }
+
                                         val isDecoderOrFormatError =
                                             error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
                                                 error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
@@ -1713,7 +2187,91 @@ fun PlayerSessionHost(
                                                 error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
                                                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
                                                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                                        if (videoQualityMode == VideoQualityMode.MANUAL && (isDecoderOrFormatError || isIoOrNetworkError)) {
+                                        if (isIoOrNetworkError) {
+                                            val resumeMs = if (currentPosition > 0L) currentPosition else livePositionRef.get().coerceAtLeast(0L)
+                                            val currentSrv = latestSelectedServer
+                                            val isLoopback = isLoopbackStreamUrl(streamUrl)
+                                            val httpCode = extractHttpStatusCode(error)
+                                            val candidateCheck = nextTransportFallbackServer(
+                                                latestAvailableServers,
+                                                latestTransportFailedIds + listOfNotNull(currentSrv?.sourceId),
+                                                latestSelectedAudioType,
+                                            ) != null
+                                            when (
+                                                serverRecoveryTracker.decideRecovery(
+                                                    nowMs = SystemClock.elapsedRealtime(),
+                                                    currentSourceId = currentSrv?.sourceId ?: streamUrl,
+                                                    httpStatusCode = httpCode,
+                                                    isLoopbackUrl = isLoopback,
+                                                    autoSelectStream = latestAutoSelectStream,
+                                                    hasFallbackCandidate = candidateCheck,
+                                                )
+                                            ) {
+                                                RecoveryAction.NONE -> return
+
+                                                RecoveryAction.REPREPARE_SAME_URL -> {
+                                                    val srvLabel = currentSrv?.name
+                                                    aspectRatioToastMessage = if (srvLabel.isNullOrBlank()) {
+                                                        "Reconnecting to the stream…"
+                                                    } else {
+                                                        "Reconnecting to $srvLabel…"
+                                                    }
+                                                    val playerRef = this@apply
+                                                    resumePositionRef.longValue = resumeMs
+                                                    val auth = latestActivePluginAuthority.orEmpty()
+                                                    if (isLoopback && auth.isNotBlank()) {
+                                                        coroutineScope.launch {
+                                                            PluginBridge.acquireOwnerLease(
+                                                                context,
+                                                                PluginBridge.LEASE_OWNER_PLAYER,
+                                                                auth,
+                                                            )
+                                                            if (playbackBridge.activeExoPlayer === playerRef) {
+                                                                playerRef.seekTo(resumeMs)
+                                                                playerRef.prepare()
+                                                                playerRef.playWhenReady = true
+                                                            }
+                                                        }
+                                                    } else {
+                                                        seekTo(resumeMs)
+                                                        prepare()
+                                                        playWhenReady = true
+                                                    }
+                                                    return
+                                                }
+
+                                                RecoveryAction.REFRESH_SAME_SERVER -> {
+                                                    val srv = currentSrv
+                                                    if (srv != null) {
+                                                        aspectRatioToastMessage = "Refreshing ${srv.name}…"
+                                                        latestRefreshSameServer(srv, resumeMs)
+                                                        return
+                                                    }
+                                                }
+
+                                                RecoveryAction.SWITCH_TO_FALLBACK -> {
+                                                    val failedServerName = currentSrv?.name
+                                                    if (latestTransportServerFallback(currentSrv?.sourceId, resumeMs)) {
+                                                        aspectRatioToastMessage = if (failedServerName.isNullOrBlank()) {
+                                                            "Playback error (${error.errorCodeName}) — switching server"
+                                                        } else {
+                                                            "Server $failedServerName unavailable — switching"
+                                                        }
+                                                        return
+                                                    }
+                                                }
+
+                                                RecoveryAction.SHOW_MANUAL_RETRY -> {
+                                                    val srvName = currentSrv?.name ?: "Server"
+                                                    aspectRatioToastMessage = "$srvName connection interrupted — tap Retry or switch server"
+                                                    latestReportManualError(srvName, resumeMs)
+                                                    return
+                                                }
+                                            }
+                                            aspectRatioToastMessage = "Playback error (${error.errorCodeName}) — try switching server"
+                                            return
+                                        }
+                                        if (videoQualityMode == VideoQualityMode.MANUAL && isDecoderOrFormatError) {
                                             val failedHeight = preferredManualVideoHeight
                                             val resumeMs = if (currentPosition > 0L) currentPosition else livePositionRef.get().coerceAtLeast(0L)
                                             videoQualityMode = VideoQualityMode.DEFAULT_1080P
@@ -1737,9 +2295,11 @@ fun PlayerSessionHost(
                                     }
 
                                     override fun onPlaybackStateChanged(playbackState: Int) {
+                                        isBuffering = playbackState == Player.STATE_BUFFERING
                                         if (playbackState == Player.STATE_ENDED) {
                                             if (duration > 0L) latestOnSaveProgress?.invoke(duration, duration)
-                                            if (latestAutoPlayNext && latestOnNextEpisode != null && !autoPlayTriggered.value) {
+                                            val followerBlockedAutoPlay = latestWtState.isSessionActive && !latestWtState.isHost
+                                            if (!followerBlockedAutoPlay && latestAutoPlayNext && latestOnNextEpisode != null && !autoPlayTriggered.value) {
                                                 autoPlayTriggered.value = true
                                                 latestOnNextEpisode?.invoke()
                                             } else {
@@ -1844,7 +2404,7 @@ fun PlayerSessionHost(
                         appliedSubSignatureRef.value = currentSubSignature
                     }
 
-                    // Debounced clean ExoPlayer rebuild when Anime4K / color pipeline toggles change
+                    // Debounced clean ExoPlayer rebuild when Anime4K / color / 60fps pipeline toggles change
                     val needsColorGradingOrSplit = animeColorProfile != AnimeColorProfile.NATURAL || splitCompareEnabled
                     LaunchedEffect(
                         exoPlayer,
@@ -1855,6 +2415,7 @@ fun PlayerSessionHost(
                         animeDebandEnabled,
                         animeTarget4kEnabled,
                         needsColorGradingOrSplit,
+                        smoothMotion60Fps,
                     ) {
                         if (
                             exoVideoEffectsHolder.matches(
@@ -1865,11 +2426,12 @@ fun PlayerSessionHost(
                                 animeDebandEnabled,
                                 animeTarget4kEnabled,
                                 needsColorGradingOrSplit,
+                                smoothMotion60Fps,
                             )
                         ) {
                             return@LaunchedEffect
                         }
-                        if (!exoVideoEffectsHolder.pipelineConfigured && !animeUpscaleEnabled && !lineSharpeningEnabled && !needsColorGradingOrSplit) {
+                        if (!exoVideoEffectsHolder.pipelineConfigured && !animeUpscaleEnabled && !lineSharpeningEnabled && !needsColorGradingOrSplit && !smoothMotion60Fps) {
                             exoVideoEffectsHolder.update(
                                 false,
                                 false,
@@ -1879,6 +2441,7 @@ fun PlayerSessionHost(
                                 animeDebandEnabled,
                                 animeTarget4kEnabled,
                                 false,
+                                false,
                             )
                             return@LaunchedEffect
                         }
@@ -1887,6 +2450,28 @@ fun PlayerSessionHost(
                         resumePlayWhenReadyRef.value = exoPlayer.playWhenReady || exoPlayer.isPlaying
                         videoEffectsDisabledByError = false
                         animeRebuildGeneration += 1
+                    }
+
+                    // Clean ExoPlayer rebuild when the Dolby bitstream passthrough toggle changes:
+                    // the audio sink and its output provider are built at player construction time.
+                    val lastSeenPassthroughSetting = remember { mutableStateOf<Boolean?>(null) }
+                    LaunchedEffect(audioPassthroughEnabled) {
+                        if (lastSeenPassthroughSetting.value == null ||
+                            lastSeenPassthroughSetting.value == audioPassthroughEnabled
+                        ) {
+                            lastSeenPassthroughSetting.value = audioPassthroughEnabled
+                            return@LaunchedEffect
+                        }
+                        lastSeenPassthroughSetting.value = audioPassthroughEnabled
+                        delay(200L)
+                        resumePositionRef.longValue = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        resumePlayWhenReadyRef.value = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                        animeRebuildGeneration += 1
+                        aspectRatioToastMessage = if (audioPassthroughEnabled) {
+                            "Dolby bitstream passthrough: ON"
+                        } else {
+                            "Dolby passthrough: OFF — decoding on device"
+                        }
                     }
 
                     // Dual subtitles: asynchronously load & parse secondary subtitle track cues
@@ -1912,7 +2497,11 @@ fun PlayerSessionHost(
 
                     // Pause/resume cleanly across lifecycle changes (while preserving PiP playback)
                     DisposableEffect(lifecycleOwner, exoPlayer) {
-                        var wasPlayingOnStop = false
+                        // Playback intent captured at pause time. ON_STOP runs after ON_PAUSE has
+                        // already paused the player, so it must not re-read the player there: the
+                        // player always reports "paused" and returning to the app froze the video.
+                        var resumePlaybackOnReturn = false
+                        var capturedPlaybackIntent = false
                         val observer = LifecycleEventObserver { _, event ->
                             when (event) {
                                 Lifecycle.Event.ON_PAUSE -> {
@@ -1923,17 +2512,26 @@ fun PlayerSessionHost(
                                     resumePositionRef.longValue = pausePos
                                     latestOnSaveProgress?.invoke(pausePos, pauseDur)
                                     if (!inPipNow) {
-                                        wasPlayingOnStop = exoPlayer.playWhenReady || exoPlayer.isPlaying
-                                        resumePlayWhenReadyRef.value = wasPlayingOnStop
+                                        resumePlaybackOnReturn = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                                        resumePlayWhenReadyRef.value = resumePlaybackOnReturn
+                                        capturedPlaybackIntent = true
                                         exoPlayer.pause()
+                                    } else {
+                                        // In PiP playback continues; capture at ON_STOP instead.
+                                        capturedPlaybackIntent = false
                                     }
                                 }
                                 Lifecycle.Event.ON_STOP -> {
-                                    wasPlayingOnStop = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                                    if (!capturedPlaybackIntent) {
+                                        // ON_PAUSE ran in PiP and left playback untouched, so the
+                                        // player still honestly reflects whether it was playing.
+                                        resumePlaybackOnReturn = exoPlayer.playWhenReady || exoPlayer.isPlaying
+                                        resumePlayWhenReadyRef.value = resumePlaybackOnReturn
+                                    }
                                     val stopPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                     val stopDur = exoPlayer.duration.coerceAtLeast(0L)
                                     resumePositionRef.longValue = stopPos
-                                    resumePlayWhenReadyRef.value = wasPlayingOnStop
+                                    resumePlayWhenReadyRef.value = resumePlaybackOnReturn
                                     latestOnSaveProgress?.invoke(stopPos, stopDur)
                                     exoPlayer.pause()
                                 }
@@ -1943,8 +2541,9 @@ fun PlayerSessionHost(
                                         exoPlayer.prepare()
                                         if (pos > 0L) exoPlayer.seekTo(pos)
                                     }
-                                    if (wasPlayingOnStop) {
-                                        wasPlayingOnStop = false
+                                    if (resumePlaybackOnReturn) {
+                                        resumePlaybackOnReturn = false
+                                        resumePlayWhenReadyRef.value = true
                                         exoPlayer.playWhenReady = true
                                         exoPlayer.play()
                                     }
@@ -1997,6 +2596,7 @@ fun PlayerSessionHost(
                         showPictureSheet = false
                         showSettingsSheet = false
                         showCountdownSheet = false
+                        showWatchTogetherSheet = false
                         showPlaybackSettingsModal = false
                         try {
                             val vs = exoPlayer.videoSize
@@ -2049,7 +2649,14 @@ fun PlayerSessionHost(
                                 if (intent?.action != ACTION_PIP_CONTROL) return
                                 when (intent.getIntExtra(EXTRA_PIP_COMMAND, -1)) {
                                     PIP_CMD_PLAY_PAUSE -> {
-                                        if (exoPlayer.isPlaying) pausePlayback() else resumeOrPlay()
+                                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        if (exoPlayer.isPlaying) {
+                                            pausePlayback()
+                                            wtController?.onLocalPause(pos)
+                                        } else {
+                                            resumeOrPlay()
+                                            wtController?.onLocalPlay(pos)
+                                        }
                                     }
                                     PIP_CMD_REWIND -> {
                                         val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
@@ -2058,6 +2665,7 @@ fun PlayerSessionHost(
                                         secondarySubtitleClockMs.longValue = target
                                         if (showControls) currentPositionMs = target
                                         resumePositionRef.longValue = target
+                                        wtController?.onLocalSeek(target)
                                     }
                                     PIP_CMD_FORWARD -> {
                                         val dur = exoPlayer.duration.coerceAtLeast(0L)
@@ -2071,6 +2679,7 @@ fun PlayerSessionHost(
                                         secondarySubtitleClockMs.longValue = target
                                         if (showControls) currentPositionMs = target
                                         resumePositionRef.longValue = target
+                                        wtController?.onLocalSeek(target)
                                     }
                                 }
                             }
@@ -2114,8 +2723,14 @@ fun PlayerSessionHost(
                         doubleTapSeekNonce++
                     }
 
-                    LaunchedEffect(exoPlayer, playbackSpeed) {
-                        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                    val effectiveExoSpeed = if (wtState.isSessionActive && !wtState.isHost) {
+                        wtNudgedSpeed ?: playbackSpeed
+                    } else {
+                        playbackSpeed
+                    }
+                    LaunchedEffect(exoPlayer, effectiveExoSpeed, playbackSpeed) {
+                        exoPlayer.playbackParameters = PlaybackParameters(effectiveExoSpeed)
+                        liveRenderState.playbackSpeed = playbackSpeed
                     }
 
                     LaunchedEffect(exoPlayer) {
@@ -2194,6 +2809,17 @@ fun PlayerSessionHost(
                         while (true) {
                             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            val readyAndPlaying = exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying
+                            if (serverRecoveryTracker.onPlaybackStateTick(
+                                    nowMs = SystemClock.elapsedRealtime(),
+                                    isReadyAndPlaying = readyAndPlaying,
+                                    serverMarkedFailed = selectedServer?.sourceId?.let { it in transportFailedSourceIds } == true,
+                                )
+                            ) {
+                                selectedServer?.sourceId?.let { recoveredId ->
+                                    transportFailedSourceIds = transportFailedSourceIds - recoveredId
+                                }
+                            }
                             livePositionRef.set(pos)
                             if (pos > 0L) {
                                 resumePositionRef.longValue = pos
@@ -2211,7 +2837,17 @@ fun PlayerSessionHost(
                             if (segNow != activeSkipSegment) {
                                 activeSkipSegment = segNow
                             }
-                            if (segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
+                            wtController?.updateLocalPlaybackState(
+                                animeId = anime.id,
+                                episodeNumber = episode.episodeNumber,
+                                positionMs = pos,
+                                isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
+                                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
+                                isUserScrubbing = isUserScrubbing,
+                                playbackSpeed = playbackSpeed,
+                            )
+                            val canAutoSkip = !latestWtState.isSessionActive || latestWtState.isHost
+                            if (canAutoSkip && segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
                                 val segKey = "${segNow.type}_${segNow.startMs}"
                                 if (segKey !in autoSkippedSegmentKeys && pos < segNow.endMs - 1500L) {
                                     autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
@@ -2228,6 +2864,7 @@ fun PlayerSessionHost(
                                     }
                                     activeSkipSegment = latestSkipTimes.activeSegmentAt(target)
                                     latestOnSaveProgress?.invoke(target, dur)
+                                    wtController?.onLocalSeek(target)
                                 }
                             }
                             if (tick % 16 == 0 && (pos > 2_000L || dur > 0L)) {
@@ -2335,16 +2972,29 @@ fun PlayerSessionHost(
                         }
                     }
 
-                    PlayerSoundBoostEffect(exoPlayer, soundBoostLevel) { soundBoostUnavailable = it }
-                    PlayerAudioNightModeEffect(exoPlayer, nightModeAudio) { nightModeUnavailable = it }
+                    // Passthrough sends the encoded bitstream straight to the output, so
+                    // PCM-session audio effects cannot apply — keep them disengaged while on.
+                    if (!audioPassthroughEnabled) {
+                        PlayerSoundBoostEffect(exoPlayer, soundBoostLevel) { soundBoostUnavailable = it }
+                        PlayerAudioNightModeEffect(exoPlayer, nightModeAudio) { nightModeUnavailable = it }
+                    }
 
-                    // Display Refresh Rate Matching (24fps / 120Hz judder fix on Android 11+)
-                    DisposableEffect(playerView, detectedVideoFrameRate, matchDisplayFrameRate, effectiveInPip) {
+                    // Display Refresh Rate Matching (syncs 60fps when motion interpolation is active, else native 24fps)
+                    DisposableEffect(playerView, detectedVideoFrameRate, matchDisplayFrameRate, smoothMotion60Fps, videoEffectsDisabledByError, effectiveInPip) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             val surface = (playerView.videoSurfaceView as? SurfaceView)?.holder?.surface
                             if (surface != null && surface.isValid) {
-                                val targetRate = if (matchDisplayFrameRate && !effectiveInPip && detectedVideoFrameRate > 0f) {
+                                val effectiveTargetFps = if (
+                                    smoothMotion60Fps &&
+                                    !videoEffectsDisabledByError &&
+                                    detectedVideoFrameRate in 10f..48f
+                                ) {
+                                    60f
+                                } else {
                                     detectedVideoFrameRate
+                                }
+                                val targetRate = if (matchDisplayFrameRate && !effectiveInPip && effectiveTargetFps > 0f) {
+                                    effectiveTargetFps
                                 } else {
                                     0f
                                 }
@@ -2423,21 +3073,28 @@ fun PlayerSessionHost(
         }
     }
 
+    // The movable content below is created once, so plain captured values (PiP/fullscreen flags,
+    // orientation) would stay frozen at their first-composition value. Keep them in state so the
+    // video surface always adopts the current mode.
+    val latestEffectiveInPip by rememberUpdatedState(effectiveInPip)
+    val latestIsFullscreenMode by rememberUpdatedState(isFullscreenMode)
+    val latestIsLandscape by rememberUpdatedState(isLandscape)
+
     val sharedVideoSurface = remember(playerView, subtitleHostView) {
         movableContentOf {
             val baseScaleX = when {
-                effectiveInPip -> 1f
+                latestEffectiveInPip -> 1f
                 pictureMode == VideoPictureMode.CLASSIC_4_3 -> 0.75f
-                !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
-                !isFullscreenMode && pictureMode == VideoPictureMode.STRETCH -> 1.16f
+                !latestIsFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
+                !latestIsFullscreenMode && pictureMode == VideoPictureMode.STRETCH -> 1.16f
                 else -> 1f
             }
             val baseScaleY = when {
-                effectiveInPip -> 1f
-                !isFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
+                latestEffectiveInPip -> 1f
+                !latestIsFullscreenMode && pictureMode == VideoPictureMode.COVER -> 1.18f
                 else -> 1f
             }
-            val zoomFactor = if (effectiveInPip) 1f else videoZoom
+            val zoomFactor = if (latestEffectiveInPip) 1f else videoZoom
 
             Box(
                 modifier = Modifier
@@ -2459,7 +3116,7 @@ fun PlayerSessionHost(
                     update = { pv ->
                         val targetPlayer = playbackBridge.activeExoPlayer
                         if (pv.player !== targetPlayer) pv.player = targetPlayer
-                        val targetResize = if (effectiveInPip) {
+                        val targetResize = if (latestEffectiveInPip) {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
                         } else {
                             pictureMode.exoResizeMode
@@ -2469,7 +3126,7 @@ fun PlayerSessionHost(
                         ensureSubtitleParentForMode(
                             playerView = pv,
                             unscaledSubtitleHost = subtitleHostView,
-                            useUnscaledOverlay = !effectiveInPip
+                            useUnscaledOverlay = !latestEffectiveInPip
                         )
                         val showCaptions = subtitlesEnabled && selectedSubtitleTrack != "Off"
                         pv.subtitleView?.let { sv ->
@@ -2493,8 +3150,17 @@ fun PlayerSessionHost(
                         }
                 )
 
-                if (!effectiveInPip) {
-                    val subtitleInsetsModifier = if (isFullscreenMode && isLandscape) {
+                // A stalled ExoPlayer otherwise looks like a broken/frozen picture with no feedback.
+                PlayerBufferingOverlay(
+                    visible = showBufferingIndicator,
+                    controlsVisible = showControls,
+                    bufferedAheadMs = {
+                        playbackBridge.bufferedPositionMsProvider() - livePositionRef.get()
+                    }
+                )
+
+                if (!latestEffectiveInPip) {
+                    val subtitleInsetsModifier = if (latestIsFullscreenMode && latestIsLandscape) {
                         Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                     } else {
                         Modifier
@@ -2517,19 +3183,19 @@ fun PlayerSessionHost(
                     )
                 }
 
-                if (!effectiveInPip && subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()) {
+                if (!latestEffectiveInPip && subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()) {
                     val isTabletViewport = (viewportHeightDp >= 600f && viewportWidthDp >= 600f)
-                    val isCompactViewport = !isFullscreenMode || viewportWidthDp in 1f..679f || viewportHeightDp in 1f..369f
+                    val isCompactViewport = !latestIsFullscreenMode || viewportWidthDp in 1f..679f || viewportHeightDp in 1f..369f
                     val secondaryTopOffset = when {
-                        !isFullscreenMode -> if (showControls) 44.dp else 10.dp
+                        !latestIsFullscreenMode -> if (showControls) 44.dp else 10.dp
                         showControls && isTabletViewport -> 74.dp
                         showControls && isCompactViewport -> 54.dp
                         showControls -> 64.dp
                         isTabletViewport -> 24.dp
                         else -> 16.dp
                     }
-                    val secondaryCutoutModifier = if (isFullscreenMode) {
-                        if (isLandscape) {
+                    val secondaryCutoutModifier = if (latestIsFullscreenMode) {
+                        if (latestIsLandscape) {
                             Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         } else {
                             Modifier.windowInsetsPadding(WindowInsets.displayCutout)
@@ -2545,15 +3211,15 @@ fun PlayerSessionHost(
                         textColor = Color(captionStyle.textColor.argb),
                         backgroundArgb = captionStyle.background.argb,
                         isBold = captionStyle.isBold,
-                        compact = !isFullscreenMode || isCompactViewport,
-                        tablet = isFullscreenMode && isTabletViewport,
+                        compact = !latestIsFullscreenMode || isCompactViewport,
+                        tablet = latestIsFullscreenMode && isTabletViewport,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .then(secondaryCutoutModifier)
                             .padding(
                                 top = secondaryTopOffset,
-                                start = if (isFullscreenMode && isLandscape) 32.dp else 18.dp,
-                                end = if (isFullscreenMode && isLandscape) 32.dp else 18.dp
+                                start = if (latestIsFullscreenMode && latestIsLandscape) 32.dp else 18.dp,
+                                end = if (latestIsFullscreenMode && latestIsLandscape) 32.dp else 18.dp
                             )
                     )
                 }
@@ -2566,11 +3232,12 @@ fun PlayerSessionHost(
     val inlineQualityLabel = remember(
         selectedServer,
         activeVideoTrack,
-        selectedVideoTrackKey
+        selectedVideoTrackKey,
+        playingOfflineDownload
     ) {
         VideoQualitySelector.resolveQualityChipLabel(
             activeVideoShortLabel = activeVideoTrack?.shortLabel,
-            selectedServerName = selectedServer?.name
+            selectedServerName = if (playingOfflineDownload != null) "Offline" else selectedServer?.name
         )
     }
     val inlineSubtitleLabel = if (!subtitlesEnabled || selectedSubtitleTrack == "Off") "Off" else "Subtitles"
@@ -2604,6 +3271,75 @@ fun PlayerSessionHost(
         status = inlineStatus
     )
 
+    val watchTogetherSubtitle = wtState.activeRoom?.let { room ->
+        stringResource(R.string.watch_together_subtitle_active, room.code, room.members.size)
+    } ?: stringResource(R.string.watch_together_subtitle_idle)
+
+    fun handleUserPlayPauseToggle() {
+        val pos = livePositionRef.get().coerceAtLeast(0L)
+        if (isPlaying) {
+            playbackBridge.pause()
+            wtController?.onLocalPause(pos)
+        } else {
+            playbackBridge.playOrResume()
+            wtController?.onLocalPlay(pos)
+        }
+    }
+
+    fun handleUserSeekTo(targetMs: Long) {
+        playbackBridge.seekTo(targetMs)
+        wtController?.onLocalSeek(targetMs)
+    }
+
+    fun handleUserDoubleTapSeek(deltaSeconds: Int) {
+        playbackBridge.doubleTapSeek(deltaSeconds)
+        wtController?.onLocalSeek(livePositionRef.get())
+    }
+
+    // Collect programmatic Watch Together commands without re-entering onLocal* gesture hooks.
+    LaunchedEffect(wtController, anime.id, episode.episodeNumber) {
+        val controller = wtController ?: return@LaunchedEffect
+        controller.commands.collect { cmd ->
+            when (cmd) {
+                is WatchTogetherCommand.Play -> {
+                    cmd.positionMs?.let { target ->
+                        if (kotlin.math.abs(livePositionRef.get() - target) > 400L) {
+                            playbackBridge.seekTo(target)
+                        }
+                    }
+                    playbackBridge.playOrResume()
+                }
+                WatchTogetherCommand.Pause -> {
+                    playbackBridge.pause()
+                }
+                is WatchTogetherCommand.SeekTo -> {
+                    playbackBridge.seekTo(cmd.positionMs)
+                }
+                is WatchTogetherCommand.SetPlaybackSpeed -> {
+                    val roomSpeed = latestWtState.activeRoom?.playbackSpeed
+                    if (roomSpeed != null && kotlin.math.abs(cmd.speed - roomSpeed) <= 0.001f) {
+                        wtNudgedSpeed = null
+                        if (kotlin.math.abs(playbackSpeed - cmd.speed) > 0.001f) {
+                            playbackSpeed = cmd.speed
+                        }
+                    } else {
+                        wtNudgedSpeed = cmd.speed
+                    }
+                }
+                is WatchTogetherCommand.SwitchEpisode -> {
+                    if (cmd.animeId == anime.id && cmd.episodeNumber == episode.episodeNumber) {
+                        if (kotlin.math.abs(livePositionRef.get() - cmd.positionMs) > 400L) {
+                            playbackBridge.seekTo(cmd.positionMs)
+                        }
+                        if (cmd.playing) playbackBridge.playOrResume() else playbackBridge.pause()
+                    } else {
+                        latestOnWatchTogetherSwitchEpisode?.invoke(cmd.animeId, cmd.episodeNumber, cmd.positionMs)
+                    }
+                }
+            }
+        }
+    }
+
     val inlineSlots = if (shouldRenderInline) {
         InlinePlayerSlots(
             playingEpisodeNumber = episode.episodeNumber,
@@ -2616,6 +3352,7 @@ fun PlayerSessionHost(
                             sharedVideoSurface()
                         }
                     },
+                    onScrubbingChanged = { isUserScrubbing = it },
                     videoOverlayExtras = {
                         DoubleTapSeekOverlay(
                             side = doubleTapSeekSide,
@@ -2627,7 +3364,10 @@ fun PlayerSessionHost(
                             compact = true,
                             bottomPadding = if (showControls) 56.dp else 12.dp,
                             endPadding = 12.dp,
-                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                            onSkip = { seg ->
+                                playbackBridge.skipSegment(seg)
+                                wtController?.onLocalSeek(livePositionRef.get())
+                            }
                         )
                         AutoSkipUndoOverlay(
                             undoState = pendingUndoSkip,
@@ -2636,9 +3376,18 @@ fun PlayerSessionHost(
                             endPadding = 12.dp,
                             onUndo = { (_, originalPosMs) ->
                                 playbackBridge.seekTo(originalPosMs)
+                                wtController?.onLocalSeek(originalPosMs)
                                 pendingUndoSkip = null
                                 aspectRatioToastMessage = "Restored before skip"
                             }
+                        )
+                        WatchTogetherVideoOverlay(
+                            uiState = wtState,
+                            controlsVisible = showControls,
+                            controlsLocked = false,
+                            compact = true,
+                            onOpenSheet = { showWatchTogetherSheet = true },
+                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
                         )
                     },
                     onCloseClick = onDismiss,
@@ -2646,15 +3395,13 @@ fun PlayerSessionHost(
                     onPipClick = { playbackBridge.enterPip() },
                     onSettingsClick = { showSettingsSheet = true },
                     onToggleControls = { showControls = !showControls },
-                    onPlayPauseToggle = {
-                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
-                    },
-                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
-                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
-                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
-                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
-                    onSeekTo = { targetMs -> playbackBridge.seekTo(targetMs) },
-                    onRetryClick = { resolveStream() },
+                    onPlayPauseToggle = { handleUserPlayPauseToggle() },
+                    onRewind10 = { handleUserDoubleTapSeek(-10) },
+                    onForward10 = { handleUserDoubleTapSeek(+10) },
+                    onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
+                    onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
+                    onSeekTo = { targetMs -> handleUserSeekTo(targetMs) },
+                    onRetryClick = { retryPlaybackStream() },
                     onSwitchSourceClick = { showSourceSheet = true },
                     onServersClick = { showStreamsSheet = true },
                     modifier = slotModifier
@@ -2669,7 +3416,9 @@ fun PlayerSessionHost(
                     onSpeedClick = { showSpeedSheet = true },
                     onEnhanceClick = { showEnhanceSheet = true },
                     onPreviousEpisodeClick = { onPreviousEpisode?.invoke() },
-                    onNextEpisodeClick = { onNextEpisode?.invoke() }
+                    onNextEpisodeClick = { onNextEpisode?.invoke() },
+                    watchTogetherActive = wtState.isSessionActive,
+                    onWatchTogetherClick = { showWatchTogetherSheet = true }
                 )
             }
         )
@@ -2733,7 +3482,7 @@ fun PlayerSessionHost(
                                         onDoubleTapLeft = {},
                                         onDoubleTapRight = {},
                                         onSeekTo = {},
-                                        onRetryClick = { resolveStream() },
+                                        onRetryClick = { retryPlaybackStream() },
                                         onSwitchSourceClick = { showSourceSheet = true },
                                         onServersClick = { showStreamsSheet = true },
                                         modifier = Modifier
@@ -2754,10 +3503,10 @@ fun PlayerSessionHost(
                                         )
                                 }
 
-                                val portraitQualityChipLabel = remember(selectedServer, activeVideoTrack) {
+                                val portraitQualityChipLabel = remember(selectedServer, activeVideoTrack, playingOfflineDownload) {
                                     VideoQualitySelector.resolveQualityChipLabel(
                                         activeVideoShortLabel = activeVideoTrack?.shortLabel,
-                                        selectedServerName = selectedServer?.name
+                                        selectedServerName = if (playingOfflineDownload != null) "Offline" else selectedServer?.name
                                     )
                                 }
 
@@ -2800,6 +3549,9 @@ fun PlayerSessionHost(
                                     videoSurface = {
                                         sharedVideoSurface()
                                     },
+                                    onScrubbingChanged = { isUserScrubbing = it },
+                                    watchTogetherActive = wtState.isSessionActive,
+                                    onWatchTogetherClick = { showWatchTogetherSheet = true },
                                     videoOverlayExtras = {
                                         DoubleTapSeekOverlay(
                                             side = doubleTapSeekSide,
@@ -2811,7 +3563,10 @@ fun PlayerSessionHost(
                                             compact = true,
                                             bottomPadding = if (showControls) 56.dp else 12.dp,
                                             endPadding = 12.dp,
-                                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                                            onSkip = { seg ->
+                                                playbackBridge.skipSegment(seg)
+                                                wtController?.onLocalSeek(livePositionRef.get())
+                                            }
                                         )
                                         AutoSkipUndoOverlay(
                                             undoState = pendingUndoSkip,
@@ -2820,9 +3575,18 @@ fun PlayerSessionHost(
                                             endPadding = 12.dp,
                                             onUndo = { (_, originalPosMs) ->
                                                 playbackBridge.seekTo(originalPosMs)
+                                                wtController?.onLocalSeek(originalPosMs)
                                                 pendingUndoSkip = null
                                                 aspectRatioToastMessage = "Restored before skip"
                                             }
+                                        )
+                                        WatchTogetherVideoOverlay(
+                                            uiState = wtState,
+                                            controlsVisible = showControls,
+                                            controlsLocked = false,
+                                            compact = true,
+                                            onOpenSheet = { showWatchTogetherSheet = true },
+                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
                                         )
                                     },
                                     onBack = onDismiss,
@@ -2832,14 +3596,12 @@ fun PlayerSessionHost(
                                     onSettingsClick = { showSettingsSheet = true },
                                     onFullscreenClick = { enterFullscreen() },
                                     onToggleControls = { showControls = !showControls },
-                                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
-                                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
-                                    onPlayPauseToggle = {
-                                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
-                                    },
-                                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
-                                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
-                                    onSeekTo = { targetMs -> playbackBridge.seekTo(targetMs) },
+                                    onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
+                                    onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
+                                    onPlayPauseToggle = { handleUserPlayPauseToggle() },
+                                    onRewind10 = { handleUserDoubleTapSeek(-10) },
+                                    onForward10 = { handleUserDoubleTapSeek(+10) },
+                                    onSeekTo = { targetMs -> handleUserSeekTo(targetMs) },
                                     onRatingBadgeClick = { showEnhanceSheet = true },
                                     onQualityClick = { showStreamsSheet = true },
                                     onSubtitlesClick = { showSubtitlesSheet = true },
@@ -2983,7 +3745,7 @@ fun PlayerSessionHost(
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            FilledTonalButton(onClick = { resolveStream() }) {
+                                            FilledTonalButton(onClick = { retryPlaybackStream() }) {
                                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Retry")
@@ -3193,15 +3955,16 @@ fun PlayerSessionHost(
 
                                 val landscapeQualityChipLabel = remember(
                                     selectedServer,
-                                    activeVideoTrack
+                                    activeVideoTrack,
+                                    playingOfflineDownload
                                 ) {
                                     VideoQualitySelector.resolveQualityChipLabel(
                                         activeVideoShortLabel = activeVideoTrack?.shortLabel,
-                                        selectedServerName = selectedServer?.name
+                                        selectedServerName = if (playingOfflineDownload != null) "Offline" else selectedServer?.name
                                     )
                                 }
 
-                                val hasExternalSubsForSync = (useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) ||
+                                val hasExternalSubsForSync = (playingOfflineDownload == null && useOpenSubtitle && activeSubtitlePlugin != null && openSubtitleTracks.isNotEmpty()) ||
                                     filterPlayableSourceSubtitles(stream.subtitles).isNotEmpty()
                                 val landscapeUiState = KanimeLandscapeUiState(
                                     episodeHeading = formattedEpisodeHeading,
@@ -3241,6 +4004,13 @@ fun PlayerSessionHost(
                                     videoSurface = {
                                         sharedVideoSurface()
                                     },
+                                    watchTogetherActive = wtState.isSessionActive,
+                                    watchTogetherSubtitle = watchTogetherSubtitle,
+                                    onWatchTogetherClick = {
+                                        showPlaybackSettingsModal = false
+                                        showWatchTogetherSheet = true
+                                    },
+                                    onScrubbingChanged = { isUserScrubbing = it },
                                     videoOverlayExtras = {
                                         DoubleTapSeekOverlay(
                                             side = doubleTapSeekSide,
@@ -3252,7 +4022,10 @@ fun PlayerSessionHost(
                                             compact = false,
                                             bottomPadding = if (showControls) (if (isLandscape) 120.dp else 192.dp) else 28.dp,
                                             endPadding = 28.dp,
-                                            onSkip = { seg -> playbackBridge.skipSegment(seg) }
+                                            onSkip = { seg ->
+                                                playbackBridge.skipSegment(seg)
+                                                wtController?.onLocalSeek(livePositionRef.get())
+                                            }
                                         )
                                         AutoSkipUndoOverlay(
                                             undoState = if (isControlsLocked || showPlaybackSettingsModal) null else pendingUndoSkip,
@@ -3261,9 +4034,18 @@ fun PlayerSessionHost(
                                             endPadding = 28.dp,
                                             onUndo = { (_, originalPosMs) ->
                                                 playbackBridge.seekTo(originalPosMs)
+                                                wtController?.onLocalSeek(originalPosMs)
                                                 pendingUndoSkip = null
                                                 aspectRatioToastMessage = "Restored before skip"
                                             }
+                                        )
+                                        WatchTogetherVideoOverlay(
+                                            uiState = wtState,
+                                            controlsVisible = showControls,
+                                            controlsLocked = isControlsLocked || showPlaybackSettingsModal,
+                                            compact = false,
+                                            onOpenSheet = { showWatchTogetherSheet = true },
+                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
                                         )
                                     },
                                     onBack = { exitFullscreen() },
@@ -3274,8 +4056,8 @@ fun PlayerSessionHost(
                                             showControls = true
                                         }
                                     },
-                                    onDoubleTapLeft = { playbackBridge.doubleTapSeek(-10) },
-                                    onDoubleTapRight = { playbackBridge.doubleTapSeek(+10) },
+                                    onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
+                                    onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
                                     onVerticalDragStart = { isLeftSide ->
                                         if (isLeftSide) {
                                             gestureType = "brightness"
@@ -3302,14 +4084,12 @@ fun PlayerSessionHost(
                                             }
                                         }
                                     },
-                                    onPlayPauseToggle = {
-                                        if (isPlaying) playbackBridge.pause() else playbackBridge.playOrResume()
-                                    },
-                                    onRewind10 = { playbackBridge.doubleTapSeek(-10) },
-                                    onForward10 = { playbackBridge.doubleTapSeek(+10) },
+                                    onPlayPauseToggle = { handleUserPlayPauseToggle() },
+                                    onRewind10 = { handleUserDoubleTapSeek(-10) },
+                                    onForward10 = { handleUserDoubleTapSeek(+10) },
                                     onPreviousEpisode = { onPreviousEpisode?.invoke() },
                                     onNextEpisode = { onNextEpisode?.invoke() },
-                                    onSeekTo = { newPos -> playbackBridge.seekTo(newPos) },
+                                    onSeekTo = { newPos -> handleUserSeekTo(newPos) },
                                     onToggleLock = {
                                         showPlaybackSettingsModal = false
                                         isControlsLocked = !isControlsLocked
@@ -3390,6 +4170,8 @@ fun PlayerSessionHost(
                                             }
                                             opt.id == "auto" -> {
                                                 autoSelectStream = true
+                                                preferredManualServerName = null
+                                                transportFailedSourceIds = emptySet()
                                                 pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
                                                 selectedVideoTrackKey = null
                                                 embeddedVideoTracks = emptyList()
@@ -3400,28 +4182,14 @@ fun PlayerSessionHost(
                                                 }
                                                 videoTrackSelectionNonce += 1
                                                 selectedServer = null
+                                                serverRecoveryTracker.onServerSelected(null)
                                                 resolveStream()
                                                 aspectRatioToastMessage = "Video Quality: Auto"
                                             }
                                             opt.id.startsWith("srv:") -> {
                                                 val sourceId = opt.id.removePrefix("srv:")
-                                                val srv = availableServers.firstOrNull { it.sourceId == sourceId }
-                                                if (srv != null && selectedServer?.sourceId != srv.sourceId) {
-                                                    autoSelectStream = false
-                                                    pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
-                                                    selectedEmbeddedAudioKey = null
-                                                    embeddedAudioTracks = emptyList()
-                                                    selectedVideoTrackKey = null
-                                                    embeddedVideoTracks = emptyList()
-                                                    pendingVideoTrackSelection = null
-                                                    preferredManualVideoHeight = null
-                                                    if (videoQualityMode == VideoQualityMode.MANUAL) {
-                                                        videoQualityMode = VideoQualityMode.DEFAULT_1080P
-                                                    }
-                                                    videoTrackSelectionNonce += 1
-                                                    selectedServer = srv
-                                                    resolveStream(srv)
-                                                    aspectRatioToastMessage = "Switching server to ${srv.name}"
+                                                availableServers.firstOrNull { it.sourceId == sourceId }?.let { srv ->
+                                                    selectServerManually(srv)
                                                 }
                                             }
                                             else -> {
@@ -3442,6 +4210,8 @@ fun PlayerSessionHost(
                                     },
                                     onSelectSpeedOption = { spd ->
                                         playbackSpeed = spd
+                                        wtNudgedSpeed = null
+                                        wtController?.onLocalSpeedChanged(spd)
                                         aspectRatioToastMessage = "Playback Speed: ${spd}x"
                                     },
                                     onSelectAudioOption = { opt ->
@@ -3536,7 +4306,7 @@ fun PlayerSessionHost(
             // ══════════════════════════════════════════════════════════════
             // BOTTOM SHEETS BACKDROP
             // ══════════════════════════════════════════════════════════════
-            if (!effectiveInPip && (showStreamsSheet || showSourceSheet || showSpeedSheet || showSubtitlesSheet || showAudioSheet || showEnhanceSheet || showPictureSheet || showSettingsSheet || showCountdownSheet)) {
+            if (!effectiveInPip && (showStreamsSheet || showSourceSheet || showSpeedSheet || showSubtitlesSheet || showAudioSheet || showEnhanceSheet || showPictureSheet || showSettingsSheet || showCountdownSheet || showWatchTogetherSheet)) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -3552,6 +4322,7 @@ fun PlayerSessionHost(
                             showPictureSheet = false
                             showSettingsSheet = false
                             showCountdownSheet = false
+                            showWatchTogetherSheet = false
                         }
                 )
             }
@@ -3615,6 +4386,7 @@ fun PlayerSessionHost(
                         autoPlayNext = autoPlayNext,
                         autoSkipIntroOutro = autoSkipIntroOutro,
                         matchDisplayFrameRate = matchDisplayFrameRate,
+                        smoothMotion60Fps = smoothMotion60Fps,
                         onOpenEnhance = {
                             showSettingsSheet = false
                             showEnhanceSheet = true
@@ -3646,6 +4418,16 @@ fun PlayerSessionHost(
                         onToggleMatchFrameRate = { next ->
                             CatalogConfig.setMatchDisplayFrameRate(next)
                             aspectRatioToastMessage = if (next) "Refresh rate matching enabled" else "Refresh rate matching off"
+                        },
+                        onToggleSmoothMotion60Fps = { next ->
+                            CatalogConfig.setSmoothMotion60Fps(next)
+                            aspectRatioToastMessage = if (next) "Smooth 60fps Motion: ON" else "Smooth 60fps Motion: OFF"
+                        },
+                        watchTogetherSubtitle = watchTogetherSubtitle,
+                        isWatchTogetherActive = wtState.isSessionActive,
+                        onOpenWatchTogether = {
+                            showSettingsSheet = false
+                            showWatchTogetherSheet = true
                         }
                     )
                 }
@@ -3663,9 +4445,15 @@ fun PlayerSessionHost(
                     .zIndex(20f)
             ) {
                 PlayerModalSheetShell(
-                    title = "Streams",
+                    title = if (playingOfflineDownload != null) stringResource(R.string.player_offline_stream_title) else "Streams",
                     subtitle = buildString {
-                        append(selectedServer?.name ?: "Auto")
+                        append(
+                            if (playingOfflineDownload != null) {
+                                stringResource(R.string.player_offline_stream_subtitle)
+                            } else {
+                                selectedServer?.name ?: "Auto"
+                            }
+                        )
                         activeVideoTrack?.shortLabel?.let { append(" • $it") }
                     },
                     icon = Icons.Default.HighQuality,
@@ -3685,7 +4473,16 @@ fun PlayerSessionHost(
                     }
                     PlayerStreamsSheetContent(
                         autoSelectStream = autoSelectStream,
-                        onAutoSelectStreamChange = { autoSelectStream = it },
+                        onAutoSelectStreamChange = { enabled ->
+                            autoSelectStream = enabled
+                            if (enabled) {
+                                preferredManualServerName = null
+                                transportFailedSourceIds = emptySet()
+                                serverRecoveryTracker.onServerSelected(selectedServer?.sourceId)
+                            } else {
+                                preferredManualServerName = selectedServer?.name
+                            }
+                        },
                         availableServers = availableServers,
                         selectedServer = selectedServer,
                         selectedAudioType = selectedAudioType,
@@ -3711,21 +4508,10 @@ fun PlayerSessionHost(
                             }
                         },
                         onSelectServer = { srv ->
-                            pendingAudioResumePosMs = livePositionRef.get().coerceAtLeast(0L)
-                            selectedEmbeddedAudioKey = null
-                            embeddedAudioTracks = emptyList()
-                            selectedVideoTrackKey = null
-                            embeddedVideoTracks = emptyList()
-                            pendingVideoTrackSelection = null
-                            preferredManualVideoHeight = null
-                            if (videoQualityMode == VideoQualityMode.MANUAL) {
-                                videoQualityMode = VideoQualityMode.DEFAULT_1080P
-                            }
-                            videoTrackSelectionNonce += 1
-                            selectedServer = srv
                             showStreamsSheet = false
-                            resolveStream(srv)
-                        }
+                            selectServerManually(srv)
+                        },
+                        isOfflinePlayback = playingOfflineDownload != null
                     )
                 }
             }
@@ -3741,8 +4527,10 @@ fun PlayerSessionHost(
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
-                val canUseOpenSub = activeSubtitlePlugin != null
+                val canUseOpenSub = activeSubtitlePlugin != null && playingOfflineDownload == null
                 val openSubStatusText = when {
+                    playingOfflineDownload != null ->
+                        stringResource(R.string.player_kopensubtitle_offline)
                     subtitlePluginEntry == null || !subtitlePluginEntry.isInstalled ->
                         stringResource(R.string.player_kopensubtitle_not_installed)
                     !subtitlePluginEntry.isEnabled ->
@@ -3977,6 +4765,12 @@ fun PlayerSessionHost(
                             CatalogConfig.setNightModeAudio(enabled)
                             aspectRatioToastMessage = if (enabled) "Night Mode Audio: ON" else "Night Mode Audio: OFF"
                         },
+                        passthroughEnabled = audioPassthroughEnabled,
+                        passthroughDolbyTrackActive = activeAudioIsDolby,
+                        passthroughOutputSupported = deviceSupportsDolbyBitstream,
+                        onPassthroughToggle = { enabled ->
+                            CatalogConfig.setAudioPassthroughEnabled(enabled)
+                        },
                         audioDelayMs = audioDelayMs,
                         onAudioDelayChange = { audioDelayMs = it },
                         embeddedAudioTracks = sheetEmbeddedTracks,
@@ -4083,7 +4877,11 @@ fun PlayerSessionHost(
                     trailingAction = if (playbackSpeed != 1.0f) {
                         {
                             TextButton(
-                                onClick = { playbackSpeed = 1.0f },
+                                onClick = {
+                                    playbackSpeed = 1.0f
+                                    wtNudgedSpeed = null
+                                    wtController?.onLocalSpeedChanged(1.0f)
+                                },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -4102,6 +4900,8 @@ fun PlayerSessionHost(
                         playbackSpeed = playbackSpeed,
                         onSelectSpeed = { spd ->
                             playbackSpeed = spd
+                            wtNudgedSpeed = null
+                            wtController?.onLocalSpeedChanged(spd)
                             showSpeedSheet = false
                         }
                     )
@@ -4225,6 +5025,11 @@ fun PlayerSessionHost(
                         onMatchDisplayFrameRateToggle = { enabled ->
                             CatalogConfig.setMatchDisplayFrameRate(enabled)
                             aspectRatioToastMessage = if (enabled) "Display frame-rate match: ON" else "Display frame-rate match: OFF"
+                        },
+                        smoothMotion60Fps = smoothMotion60Fps,
+                        onSmoothMotion60FpsToggle = { enabled ->
+                            CatalogConfig.setSmoothMotion60Fps(enabled)
+                            aspectRatioToastMessage = if (enabled) "Smooth 60fps Motion: ON" else "Smooth 60fps Motion: OFF"
                         }
                     )
                 }
@@ -4267,6 +5072,84 @@ fun PlayerSessionHost(
                     }
                 }
             }
+            // ══════════════════════════════════════════════════════════════
+            // WATCH TOGETHER BOTTOM SHEET
+            // ══════════════════════════════════════════════════════════════
+            AnimatedVisibility(
+                visible = !effectiveInPip && showWatchTogetherSheet,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(20f)
+            ) {
+                PlayerModalSheetShell(
+                    title = stringResource(R.string.watch_together_title),
+                    subtitle = watchTogetherSubtitle,
+                    icon = Icons.Rounded.Group,
+                    isLandscape = isLandscape,
+                    onDismiss = { showWatchTogetherSheet = false }
+                ) { isWide ->
+                    WatchTogetherSheetContent(
+                        isWide = isWide,
+                        uiState = wtState,
+                        onCreateRoom = { nick, url ->
+                            wtController?.createRoom(
+                                nickname = nick,
+                                relayUrl = url,
+                                animeId = anime.id,
+                                episodeNumber = episode.episodeNumber,
+                                positionMs = livePositionRef.get().coerceAtLeast(0L),
+                                isPlaying = isPlaying,
+                                playbackSpeed = playbackSpeed,
+                            )
+                        },
+                        onJoinRoom = { code, nick, url ->
+                            wtController?.joinRoom(
+                                code = code,
+                                nickname = nick,
+                                relayUrl = url,
+                                currentAnimeId = anime.id,
+                                currentEpisodeNumber = episode.episodeNumber,
+                                currentPositionMs = livePositionRef.get().coerceAtLeast(0L),
+                                isPlaying = isPlaying,
+                                playbackSpeed = playbackSpeed,
+                            )
+                        },
+                        onLeaveRoom = {
+                            wtController?.leaveRoom()
+                        },
+                        onCopyCode = { code ->
+                            runCatching {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Watch Together Code", code))
+                            }
+                            aspectRatioToastMessage = context.getString(R.string.watch_together_copied, code)
+                        },
+                        onShareCode = { code ->
+                            val shareText = context.getString(R.string.watch_together_share_text, code)
+                            runCatching {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, shareText)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            }
+                        },
+                        onClearError = { wtController?.clearError() }
+                    )
+                }
+            }
+
+            if (!shouldRenderInline && !effectiveInPip && snackbarHostState != null) {
+                KanimeSnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .zIndex(30f)
+                )
+            }
         }
         }
 
@@ -4274,6 +5157,7 @@ fun PlayerSessionHost(
         BackHandler {
             when {
                 showCountdownSheet -> showCountdownSheet = false
+                showWatchTogetherSheet -> showWatchTogetherSheet = false
                 showPlaybackSettingsModal -> showPlaybackSettingsModal = false
                 showStreamsSheet -> showStreamsSheet = false
                 showSourceSheet -> showSourceSheet = false
@@ -4308,6 +5192,8 @@ private class ExoVideoEffectsHolder {
     private var target4kEnabled = false
     @Volatile
     private var colorGradingEnabled = false
+    @Volatile
+    private var smoothMotion60Fps = false
 
     fun update(
         pipelineConfigured: Boolean,
@@ -4318,6 +5204,7 @@ private class ExoVideoEffectsHolder {
         debandEnabled: Boolean,
         target4kEnabled: Boolean,
         colorGradingEnabled: Boolean,
+        smoothMotion60Fps: Boolean = false,
     ) {
         this.pipelineConfigured = pipelineConfigured
         this.upscaleEnabled = upscaleEnabled
@@ -4327,6 +5214,7 @@ private class ExoVideoEffectsHolder {
         this.debandEnabled = debandEnabled
         this.target4kEnabled = target4kEnabled
         this.colorGradingEnabled = colorGradingEnabled
+        this.smoothMotion60Fps = smoothMotion60Fps
     }
 
     fun matches(
@@ -4337,6 +5225,7 @@ private class ExoVideoEffectsHolder {
         debandEnabled: Boolean,
         target4kEnabled: Boolean,
         colorGradingEnabled: Boolean,
+        smoothMotion60Fps: Boolean = false,
     ): Boolean =
         this.upscaleEnabled == upscaleEnabled &&
             this.lineSharpenEnabled == lineSharpenEnabled &&
@@ -4344,7 +5233,160 @@ private class ExoVideoEffectsHolder {
             this.sharpenStrength == sharpenStrength &&
             this.debandEnabled == debandEnabled &&
             this.target4kEnabled == target4kEnabled &&
-            this.colorGradingEnabled == colorGradingEnabled
+            this.colorGradingEnabled == colorGradingEnabled &&
+            this.smoothMotion60Fps == smoothMotion60Fps
+}
+
+/**
+ * Full-viewport buffering overlay: a soft radial vignette keeps the spinner readable on bright
+ * scenes, a glassy centered spinner replaces the frozen frame feeling, and the pill below counts
+ * animated dots plus how much of the episode is already buffered ahead ("· 24s ready"). If a
+ * stall drags on, the pill quietly suggests trying another server instead of spinning forever.
+ */
+@Composable
+private fun BoxScope.PlayerBufferingOverlay(
+    visible: Boolean,
+    controlsVisible: Boolean,
+    bufferedAheadMs: () -> Long
+) {
+    val reducedMotion = LocalReducedMotion.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reducedMotion) {
+            fadeIn(snap())
+        } else {
+            fadeIn(tween(180)) + scaleIn(initialScale = 0.86f, animationSpec = tween(180))
+        },
+        exit = if (reducedMotion) {
+            fadeOut(snap())
+        } else {
+            fadeOut(tween(150)) + scaleOut(targetScale = 0.92f, animationSpec = tween(150))
+        },
+        modifier = Modifier.matchParentSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val radius = size.minDimension * 0.62f
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
+                            center = center,
+                            radius = radius
+                        ),
+                        radius = radius,
+                        center = center
+                    )
+                }
+        )
+
+        // Step aside from the centered play/pause chrome while controls are on screen.
+        val indicatorOffset by animateDpAsState(
+            targetValue = if (controlsVisible) (-72).dp else 0.dp,
+            animationSpec = if (reducedMotion) snap() else tween(220),
+            label = "bufferingIndicatorOffset"
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = indicatorOffset),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.45f),
+                contentColor = Color.White
+            ) {
+                Box(
+                    modifier = Modifier.size(64.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(34.dp),
+                        strokeWidth = 3.dp,
+                        color = Color.White
+                    )
+                }
+            }
+
+            BufferingLabel(bufferedAheadMs = bufferedAheadMs)
+        }
+    }
+}
+
+@Composable
+private fun BufferingLabel(bufferedAheadMs: () -> Long) {
+    val reducedMotion = LocalReducedMotion.current
+    val baseLabel = stringResource(R.string.player_buffering)
+        .removeSuffix("…")
+        .removeSuffix("...")
+
+    // How much of the episode sits ready beyond the playhead — reassuring while a seek refills.
+    var readyAheadSec by remember { mutableStateOf(0) }
+    var stalledForAWhile by remember { mutableStateOf(false) }
+    val latestBufferedAhead by rememberUpdatedState(bufferedAheadMs)
+    LaunchedEffect(Unit) {
+        while (true) {
+            val ahead = (latestBufferedAhead() / 1000L).toInt().coerceAtLeast(0)
+            readyAheadSec = if (ahead >= 3) ahead else 0
+            delay(500L)
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(10_000L)
+        stalledForAWhile = true
+    }
+
+    val dots = if (reducedMotion) {
+        3
+    } else {
+        val dotsProgress by rememberInfiniteTransition(label = "bufferingDots").animateFloat(
+            initialValue = 0f,
+            targetValue = 4f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bufferingDotsStep"
+        )
+        dotsProgress.toInt().coerceIn(0, 3)
+    }
+
+    Surface(
+        shape = PillShape,
+        color = Color.Black.copy(alpha = 0.62f),
+        contentColor = Color.White
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = baseLabel + ".".repeat(dots),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (stalledForAWhile) {
+                Text(
+                    text = "Slow connection — try another server",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (readyAheadSec > 0) {
+                Text(
+                    text = "· ${readyAheadSec}s ready",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -4575,7 +5617,8 @@ private data class EmbeddedAudioTrack(
     val shortLanguage: String,
     val detail: String,
     val isSelected: Boolean,
-    val trackGroup: TrackGroup
+    val trackGroup: TrackGroup,
+    val sampleMimeType: String? = null
 )
 
 private data class ServerAudioOption(
@@ -4697,7 +5740,8 @@ private fun extractEmbeddedAudioTracks(tracks: Tracks, fallbackAudioType: String
                     shortLanguage = shortLang,
                     detail = detail,
                     isSelected = group.isTrackSelected(trackIdx),
-                    trackGroup = mediaGroup
+                    trackGroup = mediaGroup,
+                    sampleMimeType = fmt.sampleMimeType
                 )
             )
         }

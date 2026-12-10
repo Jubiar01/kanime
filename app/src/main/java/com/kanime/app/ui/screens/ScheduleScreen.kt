@@ -76,6 +76,7 @@ import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import com.kanime.app.ui.viewmodel.ScheduleViewModel
@@ -436,6 +437,7 @@ private fun ScheduleItemCard(
             .fillMaxWidth()
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
+            .christmasCardFrame(shape)
     ) {
         Row(
             modifier = Modifier

@@ -14,8 +14,6 @@ import com.kanime.app.ui.player.SoundBoostLevel
 import com.kanime.app.ui.player.anime.AnimeColorProfile
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
-import com.kanime.app.ui.theme.DevicePerformanceTier
-import com.kanime.app.ui.theme.PerformanceTier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,12 +40,16 @@ object CatalogConfig {
     private const val KEY_ANIME_DEBAND = "anime4k_deband_enabled"
     private const val KEY_ANIME_TARGET_4K = "anime4k_target_4k_enabled"
     private const val KEY_ANIME_COLOR_PROFILE = "anime_color_profile"
+    private const val KEY_SMOOTH_MOTION_60FPS = "smooth_motion_60fps"
     private const val KEY_MATCH_FRAME_RATE = "match_display_frame_rate"
+    private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough_enabled"
+    private const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
     private const val KEY_NIGHT_MODE_AUDIO = "night_mode_audio"
     private const val KEY_AUTO_SKIP_SEGMENTS = "auto_skip_intro_outro"
     private const val KEY_REMEMBER_ANIME_PREFS = "remember_anime_prefs"
     private const val KEY_SHADERS_DEFAULT_OFF_MIGRATED = "anime_shaders_default_off_v1"
     private const val KEY_GPU_TIER_GATED_V2 = "kanime_gpu_tier_gated_v2"
+    private const val KEY_ENHANCEMENT_SAFE_DEFAULTS_V3 = "kanime_enhancement_safe_defaults_v3"
     private const val KEY_CAPTION_FONT = "caption_font"
     private const val KEY_CAPTION_SIZE = "caption_size"
     private const val KEY_CAPTION_COLOR = "caption_color"
@@ -128,11 +130,34 @@ object CatalogConfig {
     val animeColorProfile: AnimeColorProfile
         get() = _animeColorProfile.value
 
+    private val _smoothMotion60Fps = MutableStateFlow(false)
+    val smoothMotion60FpsFlow: StateFlow<Boolean> = _smoothMotion60Fps.asStateFlow()
+
+    val smoothMotion60Fps: Boolean
+        get() = _smoothMotion60Fps.value
+
     private val _matchDisplayFrameRate = MutableStateFlow(true)
     val matchDisplayFrameRateFlow: StateFlow<Boolean> = _matchDisplayFrameRate.asStateFlow()
 
     val matchDisplayFrameRate: Boolean
         get() = _matchDisplayFrameRate.value
+
+    // Dolby bitstream (passthrough) output: off decodes Dolby tracks on-device (keeps the PCM
+    // session effects working), on prefers the untouched AC-3/E-AC-3/Atmos bitstream for
+    // soundbars, TV boxes & AVRs. See DolbyPassthroughOutputProvider.
+    private val _audioPassthroughEnabled = MutableStateFlow(false)
+    val audioPassthroughFlow: StateFlow<Boolean> = _audioPassthroughEnabled.asStateFlow()
+
+    val audioPassthroughEnabled: Boolean
+        get() = _audioPassthroughEnabled.value
+
+    // Offline downloads only fetch over unmetered networks by default so episode downloads
+    // never silently burn through a mobile data plan.
+    private val _downloadWifiOnly = MutableStateFlow(true)
+    val downloadWifiOnlyFlow: StateFlow<Boolean> = _downloadWifiOnly.asStateFlow()
+
+    val downloadWifiOnly: Boolean
+        get() = _downloadWifiOnly.value
 
     private val _nightModeAudio = MutableStateFlow(false)
     val nightModeAudioFlow: StateFlow<Boolean> = _nightModeAudio.asStateFlow()
@@ -189,19 +214,34 @@ object CatalogConfig {
         } else if (BuildConfig.TMDB_API_KEY.isNotBlank()) {
             _tmdbApiKey.value = BuildConfig.TMDB_API_KEY.trim()
         }
+        // The Anime4K pipeline is a heavy multi-pass GL effect running on the video render thread.
+        // Defaulting it on made playback freeze on devices that cannot sustain it, so it stays an
+        // explicit opt-in from the player's Enhance sheet until it is proven smooth everywhere.
         if (!sp.getBoolean(KEY_GPU_TIER_GATED_V2, false)) {
-            val enableDefaultEnhancement = DevicePerformanceTier.tier(context) != PerformanceTier.LOW
             sp.edit()
-                .putBoolean(KEY_ANIME4K_UPSCALE, enableDefaultEnhancement)
-                .putBoolean(KEY_LINE_SHARPENING, enableDefaultEnhancement)
-                .putBoolean(KEY_ANIME_DEBAND, enableDefaultEnhancement)
-                .putString(
-                    KEY_ANIME4K_QUALITY,
-                    if (enableDefaultEnhancement) AnimeUpscaleQuality.KANIME_CNN.id else AnimeUpscaleQuality.FAST.id
-                )
+                .putBoolean(KEY_ANIME4K_UPSCALE, false)
+                .putBoolean(KEY_LINE_SHARPENING, false)
+                .putBoolean(KEY_ANIME_DEBAND, false)
+                .putString(KEY_ANIME4K_QUALITY, AnimeUpscaleQuality.FAST.id)
                 .putBoolean(KEY_SHADERS_DEFAULT_OFF_MIGRATED, true)
                 .putBoolean(KEY_GPU_TIER_GATED_V2, true)
                 .apply()
+        }
+        // v2 auto-enabled the heaviest preset (KAnime CNN) on every non-low-tier device. Roll that
+        // auto-enablement back exactly once, leaving users who picked their own preset untouched.
+        if (!sp.getBoolean(KEY_ENHANCEMENT_SAFE_DEFAULTS_V3, false)) {
+            val autoEnabledHeavyPipeline = sp.getBoolean(KEY_ANIME4K_UPSCALE, false) &&
+                sp.getBoolean(KEY_LINE_SHARPENING, false) &&
+                sp.getString(KEY_ANIME4K_QUALITY, null) == AnimeUpscaleQuality.KANIME_CNN.id
+            if (autoEnabledHeavyPipeline) {
+                sp.edit()
+                    .putBoolean(KEY_ANIME4K_UPSCALE, false)
+                    .putBoolean(KEY_LINE_SHARPENING, false)
+                    .putBoolean(KEY_ANIME_DEBAND, false)
+                    .putString(KEY_ANIME4K_QUALITY, AnimeUpscaleQuality.FAST.id)
+                    .apply()
+            }
+            sp.edit().putBoolean(KEY_ENHANCEMENT_SAFE_DEFAULTS_V3, true).apply()
         }
         _autoPlayNext.value = sp.getBoolean(KEY_AUTO_PLAY_NEXT, true)
         _spoilerFree.value = sp.getBoolean(KEY_SPOILER_FREE, false)
@@ -214,7 +254,10 @@ object CatalogConfig {
         _animeDebandEnabled.value = sp.getBoolean(KEY_ANIME_DEBAND, true)
         _animeTarget4kEnabled.value = sp.getBoolean(KEY_ANIME_TARGET_4K, false)
         _animeColorProfile.value = AnimeColorProfile.fromId(sp.getString(KEY_ANIME_COLOR_PROFILE, null))
+        _smoothMotion60Fps.value = sp.getBoolean(KEY_SMOOTH_MOTION_60FPS, false)
         _matchDisplayFrameRate.value = sp.getBoolean(KEY_MATCH_FRAME_RATE, true)
+        _audioPassthroughEnabled.value = sp.getBoolean(KEY_AUDIO_PASSTHROUGH, false)
+        _downloadWifiOnly.value = sp.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true)
         _nightModeAudio.value = sp.getBoolean(KEY_NIGHT_MODE_AUDIO, false)
         _autoSkipIntroOutro.value = sp.getBoolean(KEY_AUTO_SKIP_SEGMENTS, false)
         _rememberAnimePrefs.value = sp.getBoolean(KEY_REMEMBER_ANIME_PREFS, true)
@@ -345,9 +388,24 @@ object CatalogConfig {
         prefs?.edit()?.putString(KEY_ANIME_COLOR_PROFILE, profile.id)?.apply()
     }
 
+    fun setSmoothMotion60Fps(enabled: Boolean) {
+        _smoothMotion60Fps.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SMOOTH_MOTION_60FPS, enabled)?.apply()
+    }
+
     fun setMatchDisplayFrameRate(enabled: Boolean) {
         _matchDisplayFrameRate.value = enabled
         prefs?.edit()?.putBoolean(KEY_MATCH_FRAME_RATE, enabled)?.apply()
+    }
+
+    fun setAudioPassthroughEnabled(enabled: Boolean) {
+        _audioPassthroughEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AUDIO_PASSTHROUGH, enabled)?.apply()
+    }
+
+    fun setDownloadWifiOnly(enabled: Boolean) {
+        _downloadWifiOnly.value = enabled
+        prefs?.edit()?.putBoolean(KEY_DOWNLOAD_WIFI_ONLY, enabled)?.apply()
     }
 
     fun setNightModeAudio(enabled: Boolean) {

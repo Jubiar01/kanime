@@ -234,6 +234,15 @@ internal class AnimeShaderProgram(
 
     private var candidates: List<ShaderTierCandidate> = emptyList()
     private var activeTierIndex: Int = 0
+
+    // Remembers the tier the governor settled on so a stream resolution switch (which calls
+    // configure() again) never restarts at the heaviest tier and re-introduces stutter.
+    private var preferredTierIndex: Int = -1
+
+    // Once the cheapest tier cannot sustain the stream we blit frames through for the rest of the
+    // program's life. Smooth playback beats fancy pixels.
+    private var passthrough = false
+
     private var fixedOutputSize = MpvTextureSize(0, 0)
     private var plan = MpvShaderPlan(emptyList(), MpvTextureSize(0, 0))
     private val compiled = mutableMapOf<MpvUserShaderPass, CompiledPass>()
@@ -245,12 +254,15 @@ internal class AnimeShaderProgram(
     private var inputSize = MpvTextureSize(0, 0)
     private var disabled = false
 
-    // Live non-blocking GPU FPS governor (active whenever multiple fallback tiers exist, i.e. AUTO)
+    // Wall-clock FPS governor: detects a pipeline that renders slower than the stream so the GL
+    // thread never starves the video (frozen picture while audio keeps playing). An explicitly
+    // selected model gets a second slow window before stepping down so one-off jank does not
+    // discard the model the user deliberately picked; AUTO stays maximally responsive.
     private var pendingFence: Long = 0L
-    private var framesSinceTierChange: Int = 0
-    private val missRing = BooleanArray(GOVERNOR_WINDOW_FRAMES)
-    private var missRingCursor: Int = 0
-    private var missRingFilled: Int = 0
+    private val governor = AnimeShaderQualityGovernor(
+        targetFrameRateProvider = { liveRenderState?.targetFrameRate ?: 0f },
+        stepDownWindowsRequired = if (requestedQuality == AnimeUpscaleQuality.AUTO) 1 else 2,
+    )
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         clearPendingFence()
@@ -260,9 +272,9 @@ internal class AnimeShaderProgram(
         plan = MpvShaderPlan(emptyList(), inputSize)
         candidates = emptyList()
         activeTierIndex = 0
-        resetGovernor()
+        governor.reset()
 
-        if (!disabled && !useHdr && isGlSupported()) {
+        if (!passthrough && !disabled && !useHdr && isGlSupported()) {
             try {
                 val detectedGpuTier = DeviceGpuProfiler.detectCurrentGlTier(appContext)
                 val gpuTier = if (DevicePerformanceTier.isLowTier(appContext)) GpuTier.LOW else detectedGpuTier
@@ -279,7 +291,16 @@ internal class AnimeShaderProgram(
                     target4kEnabled = target4kEnabled,
                 )
                 if (candidates.isNotEmpty()) {
-                    activateTier(index = 0, lockOutputSize = true)
+                    // A governor-settled tier is only reused for AUTO quality. When the user
+                    // explicitly picked a model, every reconfiguration (e.g. a mid-episode
+                    // quality-track switch) restarts at their chosen tier instead of silently
+                    // staying on the tier the governor once stepped down to.
+                    val startIndex = if (requestedQuality == AnimeUpscaleQuality.AUTO) {
+                        preferredTierIndex.coerceIn(0, candidates.lastIndex)
+                    } else {
+                        0
+                    }
+                    activateTier(index = startIndex)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Anime shader setup failed, passing frames through", error)
@@ -308,7 +329,7 @@ internal class AnimeShaderProgram(
         return Size(fixedOutputSize.width, fixedOutputSize.height)
     }
 
-    private fun activateTier(index: Int, lockOutputSize: Boolean) {
+    private fun activateTier(index: Int) {
         val candidate = candidates[index]
         releaseTargets()
         val rawPlan = AnimeShaderEffect.planFor(
@@ -320,16 +341,10 @@ internal class AnimeShaderProgram(
             minUpscaleLongSide = candidate.maxTargetLongSide,
             minUpscaleShortSide = candidate.maxTargetShortSide,
         )
-        val effectiveOutput = if (lockOutputSize) {
-            fixedOutputSize = rawPlan.outputSize
-            rawPlan.outputSize
-        } else {
-            // Re-plan at the fallback tier's output size instead of rendering a
-            // 4K intermediate after quality has stepped down.
-            fixedOutputSize = rawPlan.outputSize
-            rawPlan.outputSize
-        }
-        val finalPlan = rawPlan.copy(outputSize = effectiveOutput)
+        // Re-plan at the active tier's output size instead of rendering a 4K intermediate
+        // after quality has stepped down.
+        fixedOutputSize = rawPlan.outputSize
+        val finalPlan = rawPlan
         finalPlan.passes.forEach { planned ->
             if (planned.pass !in compiled) {
                 compiled[planned.pass] = compile(ANIME_PASS_VERTEX_SHADER, animePassFragmentShader(planned), planned.binds)
@@ -351,8 +366,9 @@ internal class AnimeShaderProgram(
             }
         }
         activeTierIndex = index
+        preferredTierIndex = index
         plan = finalPlan
-        resetGovernor()
+        governor.reset()
         Log.d(
             TAG,
             "Anime4K active [${candidate.label}]: ${inputSize.width}x${inputSize.height} -> " +
@@ -372,7 +388,6 @@ internal class AnimeShaderProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
-            val canAdaptDown = !disabled && candidates.size > 1 && activeTierIndex < candidates.lastIndex
             var gpuMissedPreviousFrame = false
             if (pendingFence != 0L) {
                 val waitResult = GLES30.glClientWaitSync(pendingFence, 0, 0L)
@@ -381,26 +396,25 @@ internal class AnimeShaderProgram(
                 gpuMissedPreviousFrame = (waitResult == GLES30.GL_TIMEOUT_EXPIRED)
             }
 
-            if (canAdaptDown && framesSinceTierChange >= GOVERNOR_WARMUP_FRAMES) {
-                recordGovernorSample(gpuMissedPreviousFrame)
-                if (shouldStepDown()) {
-                    val nextIndex = activeTierIndex + 1
-                    val nextLabel = candidates[nextIndex].label
-                    Log.i(
-                        TAG,
-                        "GPU frame budget exceeded (${countRecentMisses()}/$GOVERNOR_WINDOW_FRAMES frames) — " +
-                            "stepping down seamlessly to $nextLabel",
+            if (!passthrough && !disabled && candidates.isNotEmpty()) {
+                when (
+                    governor.onFrame(
+                        presentationTimeUs = presentationTimeUs,
+                        gpuMissedDeadline = gpuMissedPreviousFrame,
+                        canStepDown = activeTierIndex < candidates.lastIndex,
                     )
-                    try {
-                        activateTier(index = nextIndex, lockOutputSize = false)
-                        publishActiveStatus()
-                    } catch (error: Exception) {
-                        Log.w(TAG, "Adaptive step-down failed, keeping current tier", error)
-                        resetGovernor()
-                    }
+                ) {
+                    ShaderQualityDecision.STEP_DOWN -> stepDownTier()
+                    ShaderQualityDecision.GIVE_UP -> enterPassthrough()
+                    ShaderQualityDecision.KEEP -> Unit
                 }
             }
-            framesSinceTierChange++
+
+            if (passthrough) {
+                drawPassthrough(inputTexId)
+                GlUtil.checkGlError()
+                return
+            }
 
             val outputFbo = IntArray(1)
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
@@ -457,7 +471,7 @@ internal class AnimeShaderProgram(
                 draw(checkNotNull(copyPass), listOf(main), useBicubic)
             }
 
-            if (!disabled && candidates.size > 1 && activeTierIndex < candidates.lastIndex) {
+            if (!disabled && candidates.isNotEmpty()) {
                 pendingFence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
             }
             GlUtil.checkGlError()
@@ -466,29 +480,80 @@ internal class AnimeShaderProgram(
         }
     }
 
-    private fun resetGovernor() {
-        framesSinceTierChange = 0
-        missRing.fill(false)
-        missRingCursor = 0
-        missRingFilled = 0
-    }
-
-    private fun recordGovernorSample(missed: Boolean) {
-        missRing[missRingCursor] = missed
-        missRingCursor = (missRingCursor + 1) % GOVERNOR_WINDOW_FRAMES
-        if (missRingFilled < GOVERNOR_WINDOW_FRAMES) missRingFilled++
-    }
-
-    private fun countRecentMisses(): Int {
-        var count = 0
-        for (i in 0 until missRingFilled) {
-            if (missRing[i]) count++
+    /**
+     * Steps down one quality tier, or gives up entirely when there is nothing cheaper left.
+     * Compilation happens on the GL thread, so failures keep the current (already working) tier.
+     */
+    private fun stepDownTier() {
+        val nextIndex = activeTierIndex + 1
+        if (nextIndex > candidates.lastIndex) {
+            enterPassthrough()
+            return
         }
-        return count
+        val nextLabel = candidates[nextIndex].label
+        Log.i(
+            TAG,
+            "Anime4K pipeline below stream frame rate " +
+                "(${governor.lastObservedFps.roundToInt()}/${governor.lastTargetFps.roundToInt()} fps) — " +
+                "stepping down to $nextLabel",
+        )
+        try {
+            activateTier(index = nextIndex)
+            publishActiveStatus()
+        } catch (error: Exception) {
+            Log.w(TAG, "Adaptive step-down failed, keeping current tier", error)
+            governor.reset()
+        }
     }
 
-    private fun shouldStepDown(): Boolean =
-        missRingFilled >= GOVERNOR_MIN_SAMPLES && countRecentMisses() >= GOVERNOR_MISS_THRESHOLD
+    /**
+     * Final safety valve: even the cheapest shader tier is too slow on this device/stream, so stop
+     * shading and copy frames straight to the output surface. Playback stays smooth (at source
+     * resolution) instead of freezing while audio continues.
+     */
+    private fun enterPassthrough() {
+        if (passthrough) return
+        Log.w(
+            TAG,
+            "Anime4K disabled for this stream: pipeline could not sustain " +
+                "${governor.lastTargetFps.roundToInt()} fps " +
+                "(drew ${governor.lastObservedFps.roundToInt()} fps). Passing frames through.",
+        )
+        passthrough = true
+        clearPendingFence()
+        releaseTargets()
+        plan = MpvShaderPlan(emptyList(), inputSize)
+        fixedOutputSize = inputSize
+        governor.reset()
+        publishActiveStatus()
+    }
+
+    /** Draws the decoded frame without any Anime4K passes; color grading still applies if set. */
+    private fun drawPassthrough(inputTexId: Int) {
+        val outputFbo = IntArray(1)
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        val output = fixedOutputSize
+        GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], output.width, output.height)
+
+        val profile = liveRenderState?.colorProfile ?: AnimeColorProfile.NATURAL
+        val splitRatio = liveRenderState?.splitCompareRatio ?: -1f
+        val needsComposite = profile != AnimeColorProfile.NATURAL || splitRatio in 0f..1f
+        val composite = colorCompositePass
+        if (needsComposite && composite != null) {
+            drawColorComposite(
+                pass = composite,
+                enhancedTexId = inputTexId,
+                originalTexId = inputTexId,
+                outputWidth = output.width,
+                profile = profile,
+                splitRatio = splitRatio,
+            )
+        } else {
+            val useBicubic = if (inputSize == output) 0f to 0f else 1f to 1f
+            draw(checkNotNull(copyPass), listOf(inputTexId to inputSize), useBicubic)
+        }
+    }
 
     private fun clearPendingFence() {
         if (pendingFence != 0L) {
@@ -682,10 +747,6 @@ internal class AnimeShaderProgram(
         const val TAG = "AnimeShaderEffect"
         const val OUTPUT_FRAME_CAPACITY = 3
         const val MAIN = "MAIN"
-        const val GOVERNOR_WARMUP_FRAMES = 8
-        const val GOVERNOR_WINDOW_FRAMES = 12
-        const val GOVERNOR_MIN_SAMPLES = 6
-        const val GOVERNOR_MISS_THRESHOLD = 5
 
         val QUAD = floatArrayOf(
             -1f, -1f,

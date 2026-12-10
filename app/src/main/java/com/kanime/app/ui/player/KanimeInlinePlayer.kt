@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Hd
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
@@ -134,6 +135,7 @@ fun InlinePlayerViewport(
     onSwitchSourceClick: () -> Unit,
     onServersClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onScrubbingChanged: (Boolean) -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {}
 ) {
     val reducedMotion = LocalReducedMotion.current
@@ -404,6 +406,7 @@ fun InlinePlayerViewport(
                                     bufferedProvider = { state.bufferedPositionMs },
                                     segments = state.seekSegments,
                                     onSeek = onSeekTo,
+                                    onScrubbingChanged = onScrubbingChanged,
                                     modifier = Modifier.weight(1f)
                                 )
                                 PlayerIconButton(
@@ -505,7 +508,9 @@ fun InlinePlayerControlsBar(
     onEnhanceClick: () -> Unit,
     onPreviousEpisodeClick: () -> Unit,
     onNextEpisodeClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    watchTogetherActive: Boolean = false,
+    onWatchTogetherClick: (() -> Unit)? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -582,6 +587,14 @@ fun InlinePlayerControlsBar(
                 active = state.isVideoEnhanced,
                 onClick = onEnhanceClick
             )
+            if (onWatchTogetherClick != null) {
+                InlineControlPill(
+                    icon = Icons.Rounded.Group,
+                    label = stringResource(R.string.watch_together_title),
+                    active = watchTogetherActive,
+                    onClick = onWatchTogetherClick
+                )
+            }
             if (state.hasPreviousEpisode) {
                 InlineControlPill(
                     icon = Icons.Rounded.SkipPrevious,

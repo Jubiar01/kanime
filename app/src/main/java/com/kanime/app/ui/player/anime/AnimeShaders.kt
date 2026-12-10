@@ -297,47 +297,32 @@ internal object AnimeShaders {
                     )
                 }
             }
+            // An explicitly picked model must actually run: it leads the ladder on every GPU that
+            // can attempt it at all. Only two memory-safety guards override the choice — 4K inputs
+            // (multi-pass RGBA16F CNN FBOs would OOM) and QHD+ inputs on LOW-tier GPUs — and the
+            // wall-clock FPS governor steps down if the model cannot sustain the stream anyway.
             AnimeUpscaleQuality.FAST -> if (qhdInput && gpuTier == GpuTier.LOW) {
                 listOf(EffectiveShaderTier.ULTRA_LIGHT)
             } else {
                 listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
             }
-            AnimeUpscaleQuality.KANIME_CNN -> when (gpuTier) {
-                GpuTier.HIGH -> if (qhdInput) {
-                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
-                } else {
-                    listOf(
-                        EffectiveShaderTier.KANIME_CNN,
-                        EffectiveShaderTier.HIGH,
-                        EffectiveShaderTier.FAST,
-                        EffectiveShaderTier.ULTRA_LIGHT,
-                    )
-                }
-                GpuTier.MEDIUM -> if (qhdInput) {
-                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
-                } else {
-                    listOf(
-                        EffectiveShaderTier.KANIME_CNN,
-                        EffectiveShaderTier.FAST,
-                        EffectiveShaderTier.ULTRA_LIGHT,
-                    )
-                }
-                GpuTier.LOW -> if (qhdInput) {
-                    listOf(EffectiveShaderTier.ULTRA_LIGHT)
-                } else {
-                    listOf(
-                        EffectiveShaderTier.FAST,
-                        EffectiveShaderTier.ULTRA_LIGHT,
-                    )
-                }
+            AnimeUpscaleQuality.KANIME_CNN -> if (qhdInput && gpuTier == GpuTier.LOW) {
+                listOf(EffectiveShaderTier.ULTRA_LIGHT)
+            } else {
+                listOf(
+                    EffectiveShaderTier.KANIME_CNN,
+                    EffectiveShaderTier.HIGH,
+                    EffectiveShaderTier.FAST,
+                    EffectiveShaderTier.ULTRA_LIGHT,
+                )
             }
-            AnimeUpscaleQuality.HIGH -> if (qhdInput) {
-                listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            AnimeUpscaleQuality.HIGH -> if (qhdInput && gpuTier == GpuTier.LOW) {
+                listOf(EffectiveShaderTier.ULTRA_LIGHT)
             } else {
                 listOf(EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
             }
-            AnimeUpscaleQuality.ULTRA -> if (qhdInput) {
-                listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            AnimeUpscaleQuality.ULTRA -> if (qhdInput && gpuTier == GpuTier.LOW) {
+                listOf(EffectiveShaderTier.ULTRA_LIGHT)
             } else {
                 listOf(EffectiveShaderTier.ULTRA, EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
             }
@@ -443,28 +428,38 @@ internal object AnimeShaders {
         debandEnabled: Boolean = true,
         target4kEnabled: Boolean = false,
         colorGradingEnabled: Boolean = false,
+        smoothMotion60FpsEnabled: Boolean = false,
         liveRenderState: AnimeLiveRenderState? = null,
         statusTracker: AnimeShaderStatusTracker? = null,
     ): List<Effect> {
-        if (!upscaleEnabled && !lineSharpenEnabled && !colorGradingEnabled) return emptyList()
+        if (!upscaleEnabled && !lineSharpenEnabled && !colorGradingEnabled && !smoothMotion60FpsEnabled) {
+            return emptyList()
+        }
         return runCatching {
             val (longSide, shortSide) = displaySize(context)
-            listOf<Effect>(
-                AnimeShaderEffect(
-                    appContext = context.applicationContext,
-                    upscaleEnabled = upscaleEnabled,
-                    lineSharpenEnabled = lineSharpenEnabled,
-                    requestedQuality = quality,
-                    sharpenStrength = sharpenStrength,
-                    debandEnabled = debandEnabled,
-                    target4kEnabled = target4kEnabled,
-                    colorGradingEnabled = colorGradingEnabled,
-                    liveRenderState = liveRenderState,
-                    displayLongSide = longSide,
-                    displayShortSide = shortSide,
-                    statusTracker = statusTracker,
-                ),
-            )
+            buildList {
+                if (upscaleEnabled || lineSharpenEnabled || colorGradingEnabled) {
+                    add(
+                        AnimeShaderEffect(
+                            appContext = context.applicationContext,
+                            upscaleEnabled = upscaleEnabled,
+                            lineSharpenEnabled = lineSharpenEnabled,
+                            requestedQuality = quality,
+                            sharpenStrength = sharpenStrength,
+                            debandEnabled = debandEnabled,
+                            target4kEnabled = target4kEnabled,
+                            colorGradingEnabled = colorGradingEnabled,
+                            liveRenderState = liveRenderState,
+                            displayLongSide = longSide,
+                            displayShortSide = shortSide,
+                            statusTracker = statusTracker,
+                        ),
+                    )
+                }
+                if (smoothMotion60FpsEnabled) {
+                    add(AnimeMotionInterpolationEffect(liveRenderState = liveRenderState))
+                }
+            }
         }.onFailure { error ->
             Log.w(TAG, "Unable to prepare anime shaders for ExoPlayer", error)
         }.getOrDefault(emptyList())

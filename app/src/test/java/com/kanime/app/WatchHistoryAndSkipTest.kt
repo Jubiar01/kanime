@@ -136,4 +136,64 @@ class WatchHistoryAndSkipTest {
         assertEquals(0L, WatchHistoryStore.getResumePositionMs("mal_52299", 2))
         WatchHistoryStore.clearHistory()
     }
+
+    @Test
+    fun undoSnapshotsRestoreRemovedHistoryAndWatchlistItems() {
+        WatchHistoryStore.clearHistory()
+        val anime = Anime(
+            id = "undo_anime_1",
+            title = "Frieren",
+            japaneseTitle = "葬送のフリーレン",
+            synopsis = "Fantasy",
+            score = 9.3,
+            episodes = 28,
+            duration = "24m",
+            status = "Completed",
+            season = "Fall",
+            year = 2023,
+            genres = listOf("Adventure"),
+            studio = "Madhouse",
+            coverUrl = "",
+            bannerUrl = "",
+            malId = 52991,
+        )
+        val ep1 = Episode("ep1", 1, "Journey's End", "24m", "")
+
+        // Watchlist toggle + restore
+        val addRes = WatchHistoryStore.toggleWatchlistWithResult(anime)
+        assertTrue(addRes.isNowSaved)
+        assertTrue(WatchHistoryStore.watchlistIdsFlow.value.contains(anime.id))
+
+        val removeRes = WatchHistoryStore.toggleWatchlistWithResult(anime)
+        assertFalse(removeRes.isNowSaved)
+        assertEquals(0, removeRes.previousIndex)
+        assertFalse(WatchHistoryStore.watchlistIdsFlow.value.contains(anime.id))
+
+        WatchHistoryStore.restoreWatchlistItem(removeRes.anime, removeRes.previousIndex)
+        assertTrue(WatchHistoryStore.watchlistIdsFlow.value.contains(anime.id))
+        WatchHistoryStore.removeFromWatchlist(anime.id)
+
+        // History remove + restore
+        WatchHistoryStore.recordProgress(anime, ep1, positionMs = 300_000L, durationMs = 1_440_000L)
+        assertEquals(1, WatchHistoryStore.historyFlow.value.size)
+        assertEquals(300_000L, WatchHistoryStore.getResumePositionMs(anime.id, 1))
+
+        val snapshot = WatchHistoryStore.removeHistoryItemWithSnapshot(anime.id)
+        assertNotNull(snapshot)
+        assertTrue(WatchHistoryStore.historyFlow.value.isEmpty())
+        assertEquals(0L, WatchHistoryStore.getResumePositionMs(anime.id, 1))
+
+        WatchHistoryStore.restoreHistory(snapshot!!)
+        assertEquals(1, WatchHistoryStore.historyFlow.value.size)
+        assertEquals(300_000L, WatchHistoryStore.getResumePositionMs(anime.id, 1))
+
+        // History clear + restore
+        val clearSnapshot = WatchHistoryStore.clearHistoryWithSnapshot()
+        assertNotNull(clearSnapshot)
+        assertTrue(WatchHistoryStore.historyFlow.value.isEmpty())
+
+        WatchHistoryStore.restoreHistory(clearSnapshot!!)
+        assertEquals(1, WatchHistoryStore.historyFlow.value.size)
+        WatchHistoryStore.clearHistory()
+    }
 }

@@ -1,0 +1,555 @@
+package com.kanime.app.data.watchtogether
+
+import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.kanime.app.data.api.CatalogConfig
+import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.ui.player.WatchTogetherSheetContent
+import com.kanime.app.ui.player.WatchTogetherVideoOverlay
+import com.kanime.app.ui.theme.KAnimeTheme
+import com.kanime.app.ui.viewmodel.AnimeViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+private class FakeWatchTogetherTransport : WatchTogetherTransport {
+    private val _connectionState = MutableStateFlow(WatchTogetherConnectionState.DISCONNECTED)
+    override val connectionState: StateFlow<WatchTogetherConnectionState> = _connectionState.asStateFlow()
+
+    private val _events = MutableSharedFlow<WatchTogetherTransportEvent>(extraBufferCapacity = 64)
+    override val events: SharedFlow<WatchTogetherTransportEvent> = _events.asSharedFlow()
+
+    val sentEnvelopes = mutableListOf<WatchTogetherEnvelope>()
+    var connectedUrl: String? = null
+    var disconnectCount = 0
+
+    override fun connect(url: String) {
+        connectedUrl = url
+        _connectionState.value = WatchTogetherConnectionState.CONNECTING
+    }
+
+    override fun send(envelope: WatchTogetherEnvelope): Boolean {
+        if (_connectionState.value != WatchTogetherConnectionState.CONNECTED) return false
+        sentEnvelopes += envelope
+        return true
+    }
+
+    override fun disconnect(reason: String) {
+        disconnectCount += 1
+        _connectionState.value = WatchTogetherConnectionState.DISCONNECTED
+    }
+
+    fun simulateOpen() {
+        _connectionState.value = WatchTogetherConnectionState.CONNECTED
+        _events.tryEmit(WatchTogetherTransportEvent.Opened)
+    }
+
+    fun simulateMessage(payload: WatchTogetherPayload, from: String = "server", ts: Long = 1000L) {
+        _events.tryEmit(
+            WatchTogetherTransportEvent.Message(
+                WatchTogetherEnvelope(
+                    version = 1,
+                    type = payload.type,
+                    from = from,
+                    ts = ts,
+                    payload = payload,
+                ),
+            ),
+        )
+    }
+
+    fun simulateDisconnect(willReconnect: Boolean, attempt: Int = 1, reason: String = "drop") {
+        _connectionState.value = if (willReconnect) {
+            WatchTogetherConnectionState.RECONNECTING
+        } else {
+            WatchTogetherConnectionState.DISCONNECTED
+        }
+        _events.tryEmit(WatchTogetherTransportEvent.Disconnected(willReconnect, attempt, reason))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "en")
+class WatchTogetherSessionTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Before
+    fun setup() {
+        WatchTogetherPrefsStore.resetForTests()
+    }
+
+    @Test
+    fun joinAsHostBroadcastsHostStateAndLeaveCleansUp() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val transport = FakeWatchTogetherTransport()
+            var nowElapsed = 1_000L
+            val session = WatchTogetherSession(
+                transport = transport,
+                scope = scope,
+                clock = WatchTogetherClock(elapsedRealtimeMs = { nowElapsed }),
+                elapsedRealtimeMs = { nowElapsed },
+                epochMs = { 1_700_000_000_000L },
+                startLoops = false,
+            )
+
+            assertEquals(WatchTogetherSessionState.Idle, session.sessionState.value)
+
+            session.createRoom(
+                nickname = "Host",
+                relayUrl = "wss://relay.example/ws",
+                animeId = "mal_52299",
+                episodeNumber = 2,
+                positionMs = 15_000L,
+                playing = true,
+                speed = 1.0f,
+                code = "KR2478",
+            )
+            assertEquals(WatchTogetherSessionState.Joining("KR2478", "Host"), session.sessionState.value)
+
+            transport.simulateOpen()
+            assertTrue(transport.sentEnvelopes.any { it.payload is WatchTogetherPayload.Join })
+
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "m_host",
+                    hostId = "m_host",
+                    members = listOf(WatchTogetherMember("m_host", "Host", joinedAtMs = 100L)),
+                ),
+            )
+
+            val active = session.sessionState.value as WatchTogetherSessionState.Active
+            assertTrue(active.room.isHost)
+            assertEquals("KR2478", active.room.code)
+
+            val hostStateSent = transport.sentEnvelopes.last().payload as WatchTogetherPayload.HostState
+            assertEquals("mal_52299", hostStateSent.animeId)
+            assertEquals(2, hostStateSent.episodeNumber)
+            assertEquals(15_000L, hostStateSent.positionMs)
+
+            session.leaveRoom()
+            assertTrue(session.sessionState.value is WatchTogetherSessionState.Closed)
+            assertTrue(transport.sentEnvelopes.last().payload is WatchTogetherPayload.Leave)
+            assertEquals(1, transport.disconnectCount)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun hostMigrationPromotesEarliestJoinedMemberAfter10SecondsAndBroadcastsHostState() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val transport = FakeWatchTogetherTransport()
+            var nowElapsed = 5_000L
+            val notices = mutableListOf<String>()
+            val session = WatchTogetherSession(
+                transport = transport,
+                scope = scope,
+                clock = WatchTogetherClock(elapsedRealtimeMs = { nowElapsed }),
+                elapsedRealtimeMs = { nowElapsed },
+                epochMs = { 1_700_000_000_000L },
+                startLoops = false,
+            )
+            scope.launch { session.notices.collect { notices += it } }
+
+            session.joinRoom(
+                code = "KR2478",
+                nickname = "Alice",
+                relayUrl = "wss://relay.example/ws",
+                currentAnimeId = "mal_52299",
+                currentEpisodeNumber = 3,
+                currentPositionMs = 40_000L,
+                currentPlaying = true,
+                currentSpeed = 1.0f,
+            )
+            transport.simulateOpen()
+            val members = listOf(
+                WatchTogetherMember("m_host", "OrigHost", joinedAtMs = 100L, connected = true),
+                WatchTogetherMember("m_alice", "Alice", joinedAtMs = 200L, connected = true),
+                WatchTogetherMember("m_bob", "Bob", joinedAtMs = 300L, connected = true),
+            )
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "m_alice",
+                    hostId = "m_host",
+                    members = members,
+                ),
+            )
+            transport.simulateMessage(
+                WatchTogetherPayload.HostState("mal_52299", 3, 40_000L, playing = true, speed = 1.0f),
+                from = "m_host",
+            )
+
+            assertFalse((session.sessionState.value as WatchTogetherSessionState.Active).room.isHost)
+
+            // Host socket dies (or stops sending heartbeats / room-state marks host offline).
+            nowElapsed += 500L
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomState(
+                    hostId = "m_host",
+                    members = listOf(
+                        WatchTogetherMember("m_host", "OrigHost", joinedAtMs = 100L, connected = false),
+                        WatchTogetherMember("m_alice", "Alice", joinedAtMs = 200L, connected = true),
+                        WatchTogetherMember("m_bob", "Bob", joinedAtMs = 300L, connected = true),
+                    ),
+                ),
+            )
+
+            // At 9.5s after host disconnect, migration must NOT have happened yet.
+            nowElapsed += 9_500L
+            session.tick(nowElapsed)
+            assertFalse((session.sessionState.value as WatchTogetherSessionState.Active).room.isHost)
+
+            // Cross >10s: earliest-joined connected follower (Alice) is promoted and broadcasts host-state.
+            val beforeCount = transport.sentEnvelopes.size
+            nowElapsed += 600L
+            session.tick(nowElapsed)
+
+            val migratedState = session.sessionState.value as WatchTogetherSessionState.Active
+            assertTrue(migratedState.room.isHost)
+            assertEquals("m_alice", migratedState.room.hostId)
+            assertTrue(notices.contains("You are now the host"))
+            val newlySent = transport.sentEnvelopes.drop(beforeCount).map { it.payload }
+            assertTrue(newlySent.any { it is WatchTogetherPayload.HostState })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun reconnectResumesSessionAndReAnchorsClock() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val transport = FakeWatchTogetherTransport()
+            var nowElapsed = 1_000L
+            val emittedCommands = mutableListOf<WatchTogetherCommand>()
+            val session = WatchTogetherSession(
+                transport = transport,
+                scope = scope,
+                clock = WatchTogetherClock(elapsedRealtimeMs = { nowElapsed }),
+                elapsedRealtimeMs = { nowElapsed },
+                epochMs = { 1_700_000_000_000L },
+                startLoops = false,
+            )
+            scope.launch { session.commands.collect { emittedCommands += it } }
+
+            session.joinRoom(
+                code = "KR2478",
+                nickname = "Follower",
+                relayUrl = "wss://relay.example/ws",
+                currentAnimeId = "mal_52299",
+                currentEpisodeNumber = 1,
+                currentPositionMs = 10_000L,
+                currentPlaying = true,
+                currentSpeed = 1.0f,
+            )
+            transport.simulateOpen()
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "m_follow",
+                    hostId = "m_host",
+                    members = listOf(
+                        WatchTogetherMember("m_host", "Host", joinedAtMs = 100L),
+                        WatchTogetherMember("m_follow", "Follower", joinedAtMs = 200L),
+                    ),
+                ),
+            )
+            transport.simulateMessage(
+                WatchTogetherPayload.HostState("mal_52299", 1, 10_000L, playing = true, speed = 1.0f),
+                from = "m_host",
+            )
+            assertEquals(10_000L, session.clock.expectedPositionMs(nowElapsed))
+
+            // Network drops -> Reconnecting state.
+            transport.simulateDisconnect(willReconnect = true, attempt = 1)
+            assertTrue(session.sessionState.value is WatchTogetherSessionState.Reconnecting)
+
+            // 15 seconds pass offline; socket comes back and rejoins.
+            nowElapsed += 15_000L
+            emittedCommands.clear()
+            transport.simulateOpen()
+            val rejoinPayload = transport.sentEnvelopes.last().payload as WatchTogetherPayload.Join
+            assertEquals("KR2478", rejoinPayload.code)
+            assertEquals("m_follow", rejoinPayload.memberId)
+
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "m_follow",
+                    hostId = "m_host",
+                    members = listOf(
+                        WatchTogetherMember("m_host", "Host", joinedAtMs = 100L),
+                        WatchTogetherMember("m_follow", "Follower", joinedAtMs = 200L),
+                    ),
+                ),
+            )
+            assertTrue(session.sessionState.value is WatchTogetherSessionState.Active)
+            // Anchor cleared until host-state arrives.
+            assertFalse(session.clock.hasValidAnchor)
+
+            // Host sends fresh state at 25_000ms -> clock re-anchors and emits SeekTo(25_000).
+            transport.simulateMessage(
+                WatchTogetherPayload.HostState("mal_52299", 1, 25_000L, playing = true, speed = 1.0f),
+                from = "m_host",
+            )
+            assertTrue(session.clock.hasValidAnchor)
+            assertEquals(25_000L, session.clock.expectedPositionMs(nowElapsed))
+            assertTrue(emittedCommands.any { it == WatchTogetherCommand.SeekTo(25_000L) })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun followerRejectsNonHostIntentsAndHostAppliesFollowerIntents() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val transport = FakeWatchTogetherTransport()
+            val commands = mutableListOf<WatchTogetherCommand>()
+            val session = WatchTogetherSession(
+                transport = transport,
+                scope = scope,
+                startLoops = false,
+            )
+            scope.launch { session.commands.collect { commands += it } }
+
+            session.joinRoom(
+                code = "KR2478",
+                nickname = "Follower",
+                relayUrl = "wss://relay.example/ws",
+                currentAnimeId = "mal_1",
+                currentEpisodeNumber = 1,
+            )
+            transport.simulateOpen()
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "m_follow",
+                    hostId = "m_host",
+                    members = listOf(
+                        WatchTogetherMember("m_host", "Host", 100L),
+                        WatchTogetherMember("m_follow", "Follower", 200L),
+                        WatchTogetherMember("m_other", "Other", 300L),
+                    ),
+                ),
+            )
+            transport.simulateMessage(
+                WatchTogetherPayload.HostState("mal_1", 1, 10_000L, playing = true, speed = 1.0f),
+                from = "m_host",
+            )
+            commands.clear()
+
+            // Non-host intent-pause must be ignored by follower.
+            transport.simulateMessage(WatchTogetherPayload.IntentPause, from = "m_other")
+            assertTrue(commands.isEmpty())
+
+            // Host intent-pause applies immediately.
+            transport.simulateMessage(WatchTogetherPayload.IntentPause, from = "m_host")
+            assertEquals(listOf(WatchTogetherCommand.Pause), commands)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun reconnectBackoffRespectsOneToThirtySecondBoundsAndPrefsPersist() {
+        for (attempt in 0..10) {
+            val minDelay = WatchTogetherClient.computeReconnectDelayMs(attempt, 0.0)
+            val maxDelay = WatchTogetherClient.computeReconnectDelayMs(attempt, 1.0)
+            assertTrue("Attempt $attempt min=$minDelay", minDelay in 1_000L..30_000L)
+            assertTrue("Attempt $attempt max=$maxDelay", maxDelay in 1_000L..30_000L)
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WatchTogetherPrefsStore.init(context)
+        WatchTogetherPrefsStore.update(
+            nickname = "KiriViewer",
+            relayUrl = "wss://party.example/ws",
+            joinCode = "KR2478",
+        )
+        val stored = WatchTogetherPrefsStore.get()
+        assertEquals("KiriViewer", stored.lastNickname)
+        assertEquals("wss://party.example/ws", stored.lastRelayUrl)
+        assertEquals("KR2478", stored.lastJoinCode)
+
+        val decoded = WatchTogetherPrefsStore.decodePrefs(WatchTogetherPrefsStore.encodePrefs(stored))
+        assertEquals(stored, decoded)
+    }
+
+    @Test
+    fun controllerTracksReactionsRoomFullAndLeaveCleanup() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val transport = FakeWatchTogetherTransport()
+        val controller = WatchTogetherController(
+            transport = transport,
+            mainDispatcher = dispatcher,
+            startSessionLoops = false,
+        )
+        try {
+            controller.createRoom(
+                nickname = "Host",
+                relayUrl = "wss://relay.example/ws",
+                animeId = "mal_52299",
+                episodeNumber = 1,
+                positionMs = 1_000L,
+                isPlaying = true,
+                playbackSpeed = 1.0f,
+            )
+            assertTrue(controller.state.value.phase is WatchTogetherPhase.Joining)
+
+            transport.simulateOpen()
+            val joinMsg = transport.sentEnvelopes.last().payload as WatchTogetherPayload.Join
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = joinMsg.code,
+                    memberId = "m1",
+                    hostId = "m1",
+                    members = listOf(WatchTogetherMember("m1", "Host", 100L)),
+                ),
+            )
+            assertTrue(controller.state.value.isSessionActive)
+            assertTrue(controller.state.value.isHost)
+
+            assertTrue(controller.sendReaction("🔥"))
+            assertEquals(1, controller.state.value.activeReactions.size)
+            assertFalse(controller.sendReaction("💀"))
+
+            controller.leaveRoom()
+            assertEquals(WatchTogetherPhase.Idle, controller.state.value.phase)
+            assertTrue(controller.state.value.activeReactions.isEmpty())
+
+            // Room full surfaces friendly error and returns to Idle.
+            assertTrue(controller.joinRoom("KR2478", "Guest", "wss://relay.example/ws"))
+            transport.simulateOpen()
+            transport.simulateMessage(WatchTogetherPayload.RoomFull("KR2478"))
+            assertEquals(WatchTogetherPhase.Idle, controller.state.value.phase)
+            assertNotNull(controller.state.value.errorMessage)
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun viewModelSwitchEpisodeFromWatchTogetherUpdatesPlayingEpisode() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CatalogConfig.init(context)
+        WatchHistoryStore.init(context)
+        WatchHistoryStore.clearHistory()
+        val vm = AnimeViewModel()
+
+        vm.applyWatchTogetherEpisodeSwitch(
+            animeId = "solo_leveling",
+            episodeNumber = 2,
+            startPositionMs = 55_000L,
+        )
+        val playing = vm.uiState.value.playingEpisode
+        assertNotNull(playing)
+        assertEquals("solo_leveling", playing!!.first.id)
+        assertEquals(2, playing.second.episodeNumber)
+        assertEquals(55_000L, vm.uiState.value.playingInitialPositionMs)
+
+        vm.closePlayer()
+        assertNull(vm.uiState.value.playingEpisode)
+    }
+
+    @Test
+    fun watchTogetherSheetAndOverlayRenderPresenceOverflowAndActions() {
+        val members = (1..6).map { idx ->
+            WatchTogetherMember(id = "m$idx", nickname = "Member $idx", joinedAtMs = idx * 100L)
+        }
+        val activeState = WatchTogetherUiState(
+            phase = WatchTogetherPhase.Active(
+                WatchTogetherRoomState(
+                    code = "KR2478",
+                    localMemberId = "m1",
+                    hostId = "m1",
+                    members = members,
+                    animeId = "mal_52299",
+                    episodeNumber = 4,
+                    hostPositionMs = 12_000L,
+                    isPlaying = true,
+                    playbackSpeed = 1.0f,
+                ),
+            ),
+            connectionState = WatchTogetherConnectionState.CONNECTED,
+            nickname = "Member 1",
+        )
+        var sharedCode: String? = null
+        var sentEmoji: String? = null
+
+        composeRule.setContent {
+            KAnimeTheme(darkTheme = true, updateSystemBars = false, animateTransition = false) {
+                Box(modifier = Modifier.size(420.dp)) {
+                    WatchTogetherSheetContent(
+                        isWide = false,
+                        uiState = activeState,
+                        onCreateRoom = { _, _ -> },
+                        onJoinRoom = { _, _, _ -> },
+                        onLeaveRoom = {},
+                        onCopyCode = {},
+                        onShareCode = { sharedCode = it },
+                        onClearError = {},
+                    )
+                    WatchTogetherVideoOverlay(
+                        uiState = activeState,
+                        controlsVisible = true,
+                        controlsLocked = false,
+                        compact = true,
+                        onOpenSheet = {},
+                        onSendReaction = { sentEmoji = it },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("K R 2 4 7 8").assertIsDisplayed()
+        composeRule.onNodeWithText("Members (6/8)").assertIsDisplayed()
+        composeRule.onNodeWithText("+2").assertIsDisplayed()
+        composeRule.onNodeWithText("Share").performClick()
+        assertEquals("KR2478", sharedCode)
+
+        composeRule.onNodeWithContentDescription("Send reaction").performClick()
+        composeRule.onNodeWithText("🔥").performClick()
+        assertEquals("🔥", sentEmoji)
+    }
+}

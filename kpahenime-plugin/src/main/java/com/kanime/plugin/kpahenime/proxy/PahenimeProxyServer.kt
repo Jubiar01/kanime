@@ -478,6 +478,7 @@ object PahenimeProxyServer {
             return
         }
         var resp: ProxyUpstreamResponse? = null
+        var headersSent = false
         try {
             val baseHeaders = buildUpstreamHeaders(referer = target.referer, accept = "*/*", rangeHeader = rangeHeader)
             if (!rangeHeader.isNullOrBlank() || headOnly) {
@@ -498,6 +499,7 @@ object PahenimeProxyServer {
                     append("Access-Control-Allow-Origin: *\r\n")
                     append("Connection: close\r\n\r\n")
                 }
+                headersSent = true
                 output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                 if (!headOnly && resp.body != null) {
                     val buf = ByteArray(64 * 1024)
@@ -562,6 +564,7 @@ object PahenimeProxyServer {
                     append("Access-Control-Allow-Origin: *\r\n")
                     append("Connection: close\r\n\r\n")
                 }
+                headersSent = true
                 output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                 output.flush()
                 return
@@ -588,6 +591,7 @@ object PahenimeProxyServer {
                 append("Access-Control-Allow-Origin: *\r\n")
                 append("Connection: close\r\n\r\n")
             }
+            headersSent = true
             output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
             if (headLen > probe.startOffset) {
                 output.write(headBuf, probe.startOffset, headLen - probe.startOffset)
@@ -601,7 +605,9 @@ object PahenimeProxyServer {
             output.flush()
         } catch (e: Exception) {
             Log.w(TAG, "serveSegment failed for ${target.url}: ${e.message}")
-            sendSimple(output, 502, "Bad Gateway")
+            if (!headersSent) {
+                sendSimple(output, 502, "Bad Gateway")
+            }
         } finally {
             resp?.close()
         }

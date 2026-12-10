@@ -6,15 +6,23 @@ import androidx.lifecycle.viewModelScope
 import com.kanime.app.data.api.CatalogCache
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.CatalogDiskCache
+import com.kanime.app.data.api.RemovedHistorySnapshot
 import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.api.WatchlistToggleResult
+import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
 import com.kanime.app.data.model.AnimeFranchiseSections
 import com.kanime.app.data.model.Episode
+import com.kanime.app.data.model.ExploreSort
+import com.kanime.app.data.model.HomeSection
 import com.kanime.app.data.model.MalCharacterDetails
 import com.kanime.app.data.model.MalPicture
 import com.kanime.app.data.repository.AnimeRepository
+import com.kanime.app.data.watchtogether.WatchTogetherController
+import com.kanime.app.data.watchtogether.WatchTogetherPhase
+import com.kanime.app.data.watchtogether.WatchTogetherUiState
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import kotlinx.coroutines.CancellationException
@@ -33,10 +41,16 @@ enum class NavTab {
     HOME, EXPLORE, SCHEDULE, WATCHLIST, SETTINGS
 }
 
+enum class LibraryTab {
+    SAVED, HISTORY, DOWNLOADS
+}
+
 @Immutable
 data class AnimeUiState(
     val currentTab: NavTab = NavTab.HOME,
+    val selectedLibraryTab: LibraryTab = LibraryTab.SAVED,
     val selectedAnime: Anime? = null,
+    val isOfflineDownloadsOnly: Boolean = false,
     val isLoadingDetails: Boolean = false,
     val isLoadingCatalogEpisodes: Boolean = false,
     val selectedAnimeExtras: AnimeExtras = AnimeExtras(),
@@ -53,6 +67,7 @@ data class AnimeUiState(
     val recentSearches: List<String> = emptyList(),
     val selectedGenre: String = "All",
     val selectedStatus: String = "All",
+    val selectedExploreSort: ExploreSort = ExploreSort.POPULAR,
     val watchlistIds: Set<String> = emptySet(),
     val savedWatchlist: List<Anime> = emptyList(),
     val watchHistory: List<WatchHistoryEntry> = emptyList(),
@@ -63,9 +78,12 @@ data class AnimeUiState(
     val canLoadMoreExplore: Boolean = true,
     val searchResults: List<Anime> = emptyList(),
     val exploreCatalog: List<Anime> = emptyList(),
-    val trendingAnime: List<Anime> = AnimeRepository.sampleAnimes.filter { it.isTrending },
-    val topAiringAnime: List<Anime> = AnimeRepository.sampleAnimes.filter { it.isTopAiring },
-    val seasonalAnime: List<Anime> = AnimeRepository.sampleAnimes.filter { it.isSeasonal },
+    val isLoadingHome: Boolean = false,
+    val isRefreshingHome: Boolean = false,
+    val homeFeedOffline: Boolean = false,
+    val trendingAnime: List<Anime> = emptyList(),
+    val topAiringAnime: List<Anime> = emptyList(),
+    val seasonalAnime: List<Anime> = emptyList(),
     val showPluginsScreen: Boolean = false
 )
 
@@ -74,9 +92,13 @@ class AnimeViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(AnimeUiState())
     val uiState: StateFlow<AnimeUiState> = _uiState.asStateFlow()
 
+    val watchTogether: WatchTogetherController = WatchTogetherController()
+    val watchTogetherState: StateFlow<WatchTogetherUiState> = watchTogether.state
+
     private val knownAnimeMap = LinkedHashMap<String, Anime>()
     private val _allAnime = MutableStateFlow<List<Anime>>(emptyList())
     val allAnimeFlow: StateFlow<List<Anime>> = _allAnime.asStateFlow()
+    private var homeLoadJob: Job? = null
     private var searchJob: Job? = null
     private var browseJob: Job? = null
     private var loadMoreBrowseJob: Job? = null
@@ -89,7 +111,7 @@ class AnimeViewModel : ViewModel() {
     val genres: List<String> = AnimeRepository.genres
 
     init {
-        // Seed local offline fallback anime
+        // Seed local offline fallback anime in lookup map
         AnimeRepository.sampleAnimes.forEach { knownAnimeMap[it.id] = it }
         _allAnime.value = knownAnimeMap.values.toList()
 
@@ -112,53 +134,114 @@ class AnimeViewModel : ViewModel() {
             }
         }
 
-        // Stale-while-revalidate: hydrate Home & Explore immediately from disk cache, then
-        // revalidate Trending, Top Airing & Seasonal in parallel from live sources.
-        viewModelScope.launch {
+        loadHomeFeeds(isUserRefresh = false)
+    }
+
+    fun refreshHome(onResult: ((succeeded: Boolean) -> Unit)? = null) {
+        loadHomeFeeds(isUserRefresh = true, onFinished = onResult)
+    }
+
+    private fun loadHomeFeeds(
+        isUserRefresh: Boolean,
+        onFinished: ((succeeded: Boolean) -> Unit)? = null
+    ) {
+        homeLoadJob?.cancel()
+        homeLoadJob = viewModelScope.launch {
+            _uiState.update { current ->
+                val hasContent = current.trendingAnime.isNotEmpty() ||
+                    current.topAiringAnime.isNotEmpty() ||
+                    current.seasonalAnime.isNotEmpty()
+                current.copy(
+                    isLoadingHome = !isUserRefresh && !hasContent,
+                    isRefreshingHome = isUserRefresh
+                )
+            }
             try {
-                val diskSnapshot = withContext(Dispatchers.IO) { CatalogDiskCache.readSnapshot() }
-                if (diskSnapshot != null) {
-                    val cachedExplore = (diskSnapshot.trending + diskSnapshot.seasonal + diskSnapshot.topAiring)
-                        .distinctBy { it.id }
-                    rememberAnimeAll(cachedExplore)
-                    _uiState.update { current ->
-                        current.copy(
-                            trendingAnime = diskSnapshot.trending.ifEmpty { current.trendingAnime },
-                            topAiringAnime = diskSnapshot.topAiring.ifEmpty { current.topAiringAnime },
-                            seasonalAnime = diskSnapshot.seasonal.ifEmpty { current.seasonalAnime },
-                            exploreCatalog = cachedExplore.ifEmpty { current.exploreCatalog }
-                        )
+                if (!isUserRefresh) {
+                    val diskSnapshot = withContext(Dispatchers.IO) { CatalogDiskCache.readSnapshot() }
+                    if (diskSnapshot != null) {
+                        val cachedExplore = (diskSnapshot.trending + diskSnapshot.seasonal + diskSnapshot.topAiring)
+                            .distinctBy { it.id }
+                        rememberAnimeAll(cachedExplore)
+                        _uiState.update { current ->
+                            current.copy(
+                                isLoadingHome = false,
+                                trendingAnime = diskSnapshot.trending.ifEmpty { current.trendingAnime },
+                                topAiringAnime = diskSnapshot.topAiring.ifEmpty { current.topAiringAnime },
+                                seasonalAnime = diskSnapshot.seasonal.ifEmpty { current.seasonalAnime },
+                                exploreCatalog = cachedExplore.ifEmpty { current.exploreCatalog }
+                            )
+                        }
                     }
                 }
 
-                val trendingDeferred = async { AnimeRepository.getTrending() }
-                val airingDeferred = async { AnimeRepository.getTopAiring() }
-                val seasonalDeferred = async { AnimeRepository.getSeasonal() }
+                val trendingDeferred = async { AnimeRepository.fetchTrendingFeed(forceRefresh = isUserRefresh) }
+                val airingDeferred = async { AnimeRepository.fetchTopAiringFeed(forceRefresh = isUserRefresh) }
+                val seasonalDeferred = async { AnimeRepository.fetchSeasonalFeed(forceRefresh = isUserRefresh) }
 
-                val liveTrending = trendingDeferred.await()
-                rememberAnimeAll(liveTrending)
-                _uiState.update { current -> current.copy(trendingAnime = liveTrending.ifEmpty { current.trendingAnime }) }
+                val trendingRes = trendingDeferred.await()
+                val airingRes = airingDeferred.await()
+                val seasonalRes = seasonalDeferred.await()
 
-                val liveAiring = airingDeferred.await()
-                rememberAnimeAll(liveAiring)
-                _uiState.update { current -> current.copy(topAiringAnime = liveAiring.ifEmpty { current.topAiringAnime }) }
+                val anyLive = trendingRes.isLive || airingRes.isLive || seasonalRes.isLive
+                if (anyLive) {
+                    rememberAnimeAll(trendingRes.items)
+                    rememberAnimeAll(airingRes.items)
+                    rememberAnimeAll(seasonalRes.items)
 
-                val liveSeasonal = seasonalDeferred.await()
-                rememberAnimeAll(liveSeasonal)
-                val combinedExplore = (liveTrending + liveSeasonal + liveAiring).distinctBy { it.id }
-                _uiState.update { current ->
-                    current.copy(
-                        seasonalAnime = liveSeasonal.ifEmpty { current.seasonalAnime },
-                        exploreCatalog = combinedExplore.ifEmpty { current.exploreCatalog }
+                    _uiState.update { current ->
+                        val nextTrending = trendingRes.items.ifEmpty { current.trendingAnime }
+                        val nextAiring = airingRes.items.ifEmpty { current.topAiringAnime }
+                        val nextSeasonal = seasonalRes.items.ifEmpty { current.seasonalAnime }
+                        val isDefaultExplore = current.selectedGenre == "All" &&
+                            current.selectedStatus == "All" &&
+                            current.selectedExploreSort == ExploreSort.POPULAR &&
+                            current.searchQuery.isBlank() &&
+                            explorePage == 1
+                        val combinedExplore = (nextTrending + nextSeasonal + nextAiring).distinctBy { it.id }
+                        current.copy(
+                            isLoadingHome = false,
+                            isRefreshingHome = false,
+                            homeFeedOffline = false,
+                            trendingAnime = nextTrending,
+                            topAiringAnime = nextAiring,
+                            seasonalAnime = nextSeasonal,
+                            exploreCatalog = if (isDefaultExplore && combinedExplore.isNotEmpty()) {
+                                combinedExplore
+                            } else {
+                                current.exploreCatalog
+                            }
+                        )
+                    }
+                    val snapshotNow = _uiState.value
+                    CatalogDiskCache.saveSnapshotAsync(
+                        snapshotNow.trendingAnime,
+                        snapshotNow.topAiringAnime,
+                        snapshotNow.seasonalAnime
                     )
-                }
-                if (liveTrending.isNotEmpty() || liveAiring.isNotEmpty() || liveSeasonal.isNotEmpty()) {
-                    CatalogDiskCache.saveSnapshotAsync(liveTrending, liveAiring, liveSeasonal)
+                    onFinished?.invoke(true)
+                } else {
+                    _uiState.update { current ->
+                        current.copy(
+                            isLoadingHome = false,
+                            isRefreshingHome = false,
+                            homeFeedOffline = true
+                        )
+                    }
+                    onFinished?.invoke(false)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 e.printStackTrace()
+                _uiState.update { current ->
+                    current.copy(
+                        isLoadingHome = false,
+                        isRefreshingHome = false,
+                        homeFeedOffline = true
+                    )
+                }
+                onFinished?.invoke(false)
             }
         }
     }
@@ -177,10 +260,12 @@ class AnimeViewModel : ViewModel() {
         get() = _allAnime.value
 
     fun selectTab(tab: NavTab) {
+        leaveWatchTogetherIfActive()
         _uiState.update {
             it.copy(
                 currentTab = tab,
                 selectedAnime = null,
+                isOfflineDownloadsOnly = false,
                 playingEpisode = null,
                 playingInitialPositionMs = 0L,
                 isPlayerFullscreen = false,
@@ -188,6 +273,87 @@ class AnimeViewModel : ViewModel() {
                 showCharacterSheet = false
             )
         }
+    }
+
+    fun selectLibraryTab(tab: LibraryTab) {
+        _uiState.update { it.copy(selectedLibraryTab = tab) }
+    }
+
+    fun openDownloads() {
+        _uiState.update {
+            it.copy(
+                currentTab = NavTab.WATCHLIST,
+                selectedLibraryTab = LibraryTab.DOWNLOADS,
+                selectedAnime = null,
+                isOfflineDownloadsOnly = false,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false,
+                showPluginsScreen = false,
+                showCharacterSheet = false
+            )
+        }
+    }
+
+    fun openWatchHistory() {
+        _uiState.update {
+            it.copy(
+                currentTab = NavTab.WATCHLIST,
+                selectedLibraryTab = LibraryTab.HISTORY,
+                selectedAnime = null,
+                isOfflineDownloadsOnly = false,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false,
+                showPluginsScreen = false,
+                showCharacterSheet = false
+            )
+        }
+    }
+
+    fun openSavedWatchlist() {
+        _uiState.update {
+            it.copy(
+                currentTab = NavTab.WATCHLIST,
+                selectedLibraryTab = LibraryTab.SAVED,
+                selectedAnime = null,
+                isOfflineDownloadsOnly = false,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false,
+                showPluginsScreen = false,
+                showCharacterSheet = false
+            )
+        }
+    }
+
+    fun openExploreSection(section: HomeSection) {
+        val current = _uiState.value
+        val (targetStatus, targetSort, seedList) = when (section) {
+            HomeSection.TRENDING -> Triple("All", ExploreSort.TRENDING, current.trendingAnime)
+            HomeSection.TOP_AIRING -> Triple("Airing", ExploreSort.POPULAR, current.topAiringAnime)
+            HomeSection.SEASONAL -> Triple("All", ExploreSort.SEASONAL, current.seasonalAnime)
+        }
+        _uiState.update {
+            it.copy(
+                currentTab = NavTab.EXPLORE,
+                selectedAnime = null,
+                isOfflineDownloadsOnly = false,
+                playingEpisode = null,
+                playingInitialPositionMs = 0L,
+                isPlayerFullscreen = false,
+                showPluginsScreen = false,
+                showCharacterSheet = false,
+                searchQuery = "",
+                isSearching = false,
+                searchResults = emptyList(),
+                selectedGenre = "All",
+                selectedStatus = targetStatus,
+                selectedExploreSort = targetSort,
+                exploreCatalog = seedList.ifEmpty { it.exploreCatalog }
+            )
+        }
+        refreshExploreCatalog()
     }
 
     fun openPlugins() {
@@ -212,6 +378,7 @@ class AnimeViewModel : ViewModel() {
             val keepPlayback = it.playingEpisode?.first?.id == initial.id
             it.copy(
                 selectedAnime = initial,
+                isOfflineDownloadsOnly = false,
                 isLoadingDetails = !initial.isDetailsLoaded,
                 isLoadingCatalogEpisodes = true,
                 selectedAnimeExtras = AnimeExtras(
@@ -515,6 +682,7 @@ class AnimeViewModel : ViewModel() {
     }
 
     fun closeAnime() {
+        leaveWatchTogetherIfActive()
         detailJob?.cancel()
         extrasJob?.cancel()
         characterJob?.cancel()
@@ -522,6 +690,7 @@ class AnimeViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 selectedAnime = null,
+                isOfflineDownloadsOnly = false,
                 showCharacterSheet = false,
                 playingEpisode = null,
                 playingInitialPositionMs = 0L,
@@ -531,7 +700,9 @@ class AnimeViewModel : ViewModel() {
     }
 
     fun playEpisode(anime: Anime, episode: Episode, startPositionMs: Long? = null) {
-        knownAnimeMap[anime.id] = anime
+        if (!_uiState.value.isOfflineDownloadsOnly || anime.id !in knownAnimeMap) {
+            knownAnimeMap[anime.id] = anime
+        }
         val resumeMs = (startPositionMs ?: WatchHistoryStore.getResumePositionMs(anime.id, episode.episodeNumber))
             .coerceAtLeast(0L)
         WatchHistoryStore.recordProgress(
@@ -557,7 +728,9 @@ class AnimeViewModel : ViewModel() {
     }
 
     fun updatePlayingAnimeEpisodes(animeWithEpisodes: Anime) {
-        knownAnimeMap[animeWithEpisodes.id] = animeWithEpisodes
+        if (!_uiState.value.isOfflineDownloadsOnly) {
+            knownAnimeMap[animeWithEpisodes.id] = animeWithEpisodes
+        }
         _uiState.update { current ->
             val active = current.playingEpisode ?: return@update current
             if (active.first.id != animeWithEpisodes.id || animeWithEpisodes.episodeList.isEmpty()) {
@@ -578,6 +751,132 @@ class AnimeViewModel : ViewModel() {
         playEpisode(baseAnime, matchedEpisode, startPositionMs = resumeMs)
     }
 
+    fun buildDownloadAnimeFallback(animeId: String, animeTitle: String, thumbnail: String): Anime =
+        knownAnimeMap[animeId] ?: Anime(
+            id = animeId,
+            title = animeTitle.ifBlank { animeId },
+            japaneseTitle = "",
+            synopsis = "",
+            score = 0.0,
+            episodes = 0,
+            duration = "",
+            status = "",
+            season = "",
+            year = 0,
+            genres = emptyList(),
+            studio = "",
+            coverUrl = thumbnail,
+            bannerUrl = thumbnail,
+            malId = animeId.removePrefix("mal_").toIntOrNull(),
+        )
+
+    fun playDownloadedEpisode(
+        animeId: String,
+        animeTitle: String,
+        thumbnail: String,
+        episodeNumber: Int,
+        episodeTitle: String,
+        episodeId: String?,
+    ) {
+        val baseAnime = buildDownloadAnimeFallback(animeId, animeTitle, thumbnail)
+        val fallbackThumb = thumbnail.ifBlank { baseAnime.bannerUrl.ifBlank { baseAnime.coverUrl } }
+        val completedEps = DownloadEngine.completedEpisodesForAnime(
+            downloadsMap = DownloadEngine.downloads.value,
+            animeId = animeId,
+            metadataEpisodes = baseAnime.episodeList,
+            fallbackThumbnail = fallbackThumb,
+        )
+        val matchedEpisode = completedEps.firstOrNull { it.episodeNumber == episodeNumber }
+            ?: baseAnime.episodeList.firstOrNull { it.episodeNumber == episodeNumber }
+            ?: Episode(
+                id = episodeId.orEmpty(),
+                episodeNumber = episodeNumber,
+                title = episodeTitle.ifBlank { "Episode $episodeNumber" },
+                duration = baseAnime.duration,
+                thumbnail = fallbackThumb,
+            )
+        val offlineAnime = baseAnime.copy(
+            episodeList = completedEps.ifEmpty { listOf(matchedEpisode) },
+        )
+
+        detailJob?.cancel()
+        extrasJob?.cancel()
+        characterJob?.cancel()
+        seasonsJob?.cancel()
+
+        val resumeMs = WatchHistoryStore.getResumePositionMs(animeId, episodeNumber).coerceAtLeast(0L)
+        WatchHistoryStore.recordProgress(
+            anime = offlineAnime,
+            episode = matchedEpisode,
+            positionMs = resumeMs,
+            durationMs = 0L,
+        )
+        _uiState.update { current ->
+            val preserveFullscreen = current.playingEpisode?.first?.id == animeId && current.isPlayerFullscreen
+            current.copy(
+                selectedAnime = offlineAnime,
+                isOfflineDownloadsOnly = true,
+                isLoadingDetails = false,
+                isLoadingCatalogEpisodes = false,
+                selectedAnimeExtras = AnimeExtras(
+                    streamingPlatforms = offlineAnime.streamingPlatforms,
+                    externalLinks = offlineAnime.externalLinks,
+                ),
+                isLoadingExtras = false,
+                selectedCharacter = null,
+                selectedCharacterPictures = emptyList(),
+                showCharacterSheet = false,
+                playingEpisode = offlineAnime to matchedEpisode,
+                playingInitialPositionMs = resumeMs,
+                isPlayerFullscreen = preserveFullscreen,
+            )
+        }
+    }
+
+    fun openAnimeFromDownload(animeId: String, animeTitle: String, thumbnail: String) {
+        val baseAnime = buildDownloadAnimeFallback(animeId, animeTitle, thumbnail)
+        val fallbackThumb = thumbnail.ifBlank { baseAnime.bannerUrl.ifBlank { baseAnime.coverUrl } }
+        val completedEps = DownloadEngine.completedEpisodesForAnime(
+            downloadsMap = DownloadEngine.downloads.value,
+            animeId = animeId,
+            metadataEpisodes = baseAnime.episodeList,
+            fallbackThumbnail = fallbackThumb,
+        )
+        val offlineAnime = baseAnime.copy(episodeList = completedEps)
+
+        detailJob?.cancel()
+        extrasJob?.cancel()
+        characterJob?.cancel()
+        seasonsJob?.cancel()
+
+        _uiState.update { current ->
+            val keepPlayback = current.playingEpisode?.first?.id == animeId
+            current.copy(
+                selectedAnime = offlineAnime,
+                isOfflineDownloadsOnly = true,
+                isLoadingDetails = false,
+                isLoadingCatalogEpisodes = false,
+                selectedAnimeExtras = AnimeExtras(
+                    streamingPlatforms = offlineAnime.streamingPlatforms,
+                    externalLinks = offlineAnime.externalLinks,
+                ),
+                isLoadingExtras = false,
+                selectedCharacter = null,
+                selectedCharacterPictures = emptyList(),
+                showCharacterSheet = false,
+                playingEpisode = if (keepPlayback) current.playingEpisode else null,
+                playingInitialPositionMs = if (keepPlayback) current.playingInitialPositionMs else 0L,
+                isPlayerFullscreen = if (keepPlayback) current.isPlayerFullscreen else false,
+            )
+        }
+    }
+
+    fun exitOfflineDownloadsMode() {
+        val selected = _uiState.value.selectedAnime ?: return
+        val fullAnime = knownAnimeMap[selected.id] ?: selected
+        openAnime(fullAnime)
+    }
+
     fun saveWatchProgress(anime: Anime, episode: Episode, positionMs: Long, durationMs: Long) {
         if (positionMs <= 0L && durationMs <= 0L) return
         val playing = _uiState.value.playingEpisode
@@ -595,11 +894,71 @@ class AnimeViewModel : ViewModel() {
         WatchHistoryStore.removeHistoryItem(animeId)
     }
 
+    fun removeHistoryItemWithUndo(animeId: String): RemovedHistorySnapshot? =
+        WatchHistoryStore.removeHistoryItemWithSnapshot(animeId)
+
     fun clearWatchHistory() {
         WatchHistoryStore.clearHistory()
     }
 
+    fun clearWatchHistoryWithUndo(): RemovedHistorySnapshot? =
+        WatchHistoryStore.clearHistoryWithSnapshot()
+
+    fun restoreWatchHistory(snapshot: RemovedHistorySnapshot) {
+        snapshot.entries.forEach { rememberAnime(it.anime) }
+        WatchHistoryStore.restoreHistory(snapshot)
+    }
+
+    fun applyWatchTogetherEpisodeSwitch(
+        animeId: String,
+        episodeNumber: Int,
+        startPositionMs: Long = 0L,
+    ) {
+        val current = _uiState.value
+        val existingAnime = current.playingEpisode?.first?.takeIf { it.id == animeId }
+            ?: current.selectedAnime?.takeIf { it.id == animeId }
+            ?: knownAnimeMap[animeId]
+        val malId = animeId.removePrefix("mal_").toIntOrNull()
+        val targetAnime = existingAnime ?: Anime(
+            id = animeId,
+            title = if (malId != null) "Watch Party" else animeId,
+            japaneseTitle = "",
+            synopsis = "",
+            score = 0.0,
+            episodes = episodeNumber,
+            duration = "24m",
+            status = "Airing",
+            season = "",
+            year = 0,
+            genres = emptyList(),
+            studio = "",
+            coverUrl = "",
+            bannerUrl = "",
+            malId = malId,
+        )
+        val targetEp = targetAnime.episodeList.firstOrNull { it.episodeNumber == episodeNumber }
+            ?: Episode(
+                id = "${targetAnime.id}_ep_$episodeNumber",
+                episodeNumber = episodeNumber,
+                title = "Episode $episodeNumber",
+                duration = targetAnime.duration.ifBlank { "24m" },
+                thumbnail = targetAnime.bannerUrl.ifBlank { targetAnime.coverUrl },
+            )
+        if (current.selectedAnime?.id != targetAnime.id) {
+            openAnime(targetAnime)
+        }
+        playEpisode(targetAnime, targetEp, startPositionMs = startPositionMs.coerceAtLeast(0L))
+    }
+
+    private fun leaveWatchTogetherIfActive() {
+        val wt = watchTogether.state.value
+        if (wt.isSessionActive || wt.phase is WatchTogetherPhase.Joining) {
+            watchTogether.leaveRoom()
+        }
+    }
+
     fun closePlayer() {
+        leaveWatchTogetherIfActive()
         _uiState.update {
             it.copy(
                 playingEpisode = null,
@@ -609,15 +968,30 @@ class AnimeViewModel : ViewModel() {
         }
     }
 
+    override fun onCleared() {
+        watchTogether.dispose()
+        super.onCleared()
+    }
+
     fun toggleWatchlist(animeId: String) {
+        toggleWatchlistWithUndo(animeId)
+    }
+
+    fun toggleWatchlistWithUndo(animeId: String): WatchlistToggleResult? {
         val anime = knownAnimeMap[animeId]
             ?: _uiState.value.selectedAnime?.takeIf { it.id == animeId }
             ?: _uiState.value.savedWatchlist.firstOrNull { it.id == animeId }
-        if (anime != null) {
-            WatchHistoryStore.toggleWatchlist(anime)
+        return if (anime != null) {
+            WatchHistoryStore.toggleWatchlistWithResult(anime)
         } else {
             WatchHistoryStore.removeFromWatchlist(animeId)
+            null
         }
+    }
+
+    fun restoreWatchlistItem(anime: Anime, index: Int = 0) {
+        rememberAnime(anime)
+        WatchHistoryStore.restoreWatchlistItem(anime, index)
     }
 
     fun updateSearch(query: String) {
@@ -689,9 +1063,31 @@ class AnimeViewModel : ViewModel() {
         refreshExploreCatalog()
     }
 
+    fun selectExploreSort(sort: ExploreSort) {
+        _uiState.update { it.copy(selectedExploreSort = sort) }
+        refreshExploreCatalog()
+    }
+
+    fun resetExploreFilters() {
+        searchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                isSearching = false,
+                searchResults = emptyList(),
+                selectedGenre = "All",
+                selectedStatus = "All",
+                selectedExploreSort = ExploreSort.POPULAR
+            )
+        }
+        refreshExploreCatalog()
+    }
+
     private fun refreshExploreCatalog() {
-        val genre = _uiState.value.selectedGenre
-        val status = _uiState.value.selectedStatus
+        val snapshot = _uiState.value
+        val genre = snapshot.selectedGenre
+        val status = snapshot.selectedStatus
+        val sort = snapshot.selectedExploreSort
         browseJob?.cancel()
         loadMoreBrowseJob?.cancel()
         explorePage = 1
@@ -704,7 +1100,7 @@ class AnimeViewModel : ViewModel() {
                 )
             }
             try {
-                val items = AnimeRepository.browseCatalog(genre = genre, status = status, page = 1)
+                val items = AnimeRepository.browseCatalog(genre = genre, status = status, sort = sort, page = 1)
                 rememberAnimeAll(items)
                 _uiState.update {
                     it.copy(
@@ -725,11 +1121,12 @@ class AnimeViewModel : ViewModel() {
         if (snapshot.isBrowsingCatalog || snapshot.isLoadingMoreExplore || !snapshot.canLoadMoreExplore) return
         val genre = snapshot.selectedGenre
         val status = snapshot.selectedStatus
+        val sort = snapshot.selectedExploreSort
         val nextPage = explorePage + 1
         loadMoreBrowseJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreExplore = true) }
             try {
-                val pageItems = AnimeRepository.browseCatalog(genre = genre, status = status, page = nextPage)
+                val pageItems = AnimeRepository.browseCatalog(genre = genre, status = status, sort = sort, page = nextPage)
                 rememberAnimeAll(pageItems)
                 explorePage = nextPage
                 _uiState.update { current ->

@@ -5,6 +5,7 @@ import com.kanime.app.data.model.AnimeExtras
 import com.kanime.app.data.model.AnimeFranchiseSections
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.data.model.Episode
+import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.model.MalCharacter
 import com.kanime.app.data.model.MalCharacterDetails
 import com.kanime.app.data.model.MalLink
@@ -52,24 +53,24 @@ object AnimeCatalogService {
 
     // ── Home & Explore Catalog Discovery (AniList primary -> Kitsu fallback) ─
 
-    suspend fun getTrending(limit: Int = 20): List<Anime> = withContext(Dispatchers.IO) {
-        val aniList = AniListApi.getTrending(perPage = limit)
+    suspend fun getTrending(limit: Int = 20, forceRefresh: Boolean = false): List<Anime> = withContext(Dispatchers.IO) {
+        val aniList = AniListApi.getTrending(perPage = limit, forceRefresh = forceRefresh)
         if (aniList.isNotEmpty()) {
             return@withContext aniList.map { it.toAnime(isTrending = true) }
         }
         KitsuAnimeApi.getTrending(limit)
     }
 
-    suspend fun getTopAiring(limit: Int = 20): List<Anime> = withContext(Dispatchers.IO) {
-        val aniList = AniListApi.getTopAiring(perPage = limit)
+    suspend fun getTopAiring(limit: Int = 20, forceRefresh: Boolean = false): List<Anime> = withContext(Dispatchers.IO) {
+        val aniList = AniListApi.getTopAiring(perPage = limit, forceRefresh = forceRefresh)
         if (aniList.isNotEmpty()) {
             return@withContext aniList.map { it.toAnime(isTopAiring = true) }
         }
         KitsuAnimeApi.getTopAiring(limit)
     }
 
-    suspend fun getSeasonal(limit: Int = 30): List<Anime> = withContext(Dispatchers.IO) {
-        val seasonRes = AniListApi.getSeasonNow(perPage = limit)
+    suspend fun getSeasonal(limit: Int = 30, forceRefresh: Boolean = false): List<Anime> = withContext(Dispatchers.IO) {
+        val seasonRes = AniListApi.getSeasonNow(perPage = limit, forceRefresh = forceRefresh)
         if (seasonRes.media.isNotEmpty()) {
             return@withContext seasonRes.media.map { it.toAnime(isSeasonal = true) }
         }
@@ -79,18 +80,19 @@ object AnimeCatalogService {
     suspend fun browseCatalog(
         genre: String = "All",
         status: String = "All",
+        sort: ExploreSort = ExploreSort.POPULAR,
         limit: Int = 30,
         page: Int = 1
     ): List<Anime> = withContext(Dispatchers.IO) {
-        val aniList = AniListApi.browseCatalog(genre = genre, status = status, page = page, perPage = limit)
+        val aniList = AniListApi.browseCatalog(genre = genre, status = status, sort = sort, page = page, perPage = limit)
         if (aniList.isNotEmpty()) {
             return@withContext aniList.map { it.toAnime() }
         }
         if (page > 1) return@withContext emptyList()
-        if (!genre.equals("All", ignoreCase = true)) {
-            KitsuAnimeApi.getByCategory(genre, limit)
-        } else {
-            KitsuAnimeApi.getTrending(limit)
+        when {
+            !genre.equals("All", ignoreCase = true) -> KitsuAnimeApi.getByCategory(genre, limit)
+            sort == ExploreSort.SEASONAL || status.equals("Airing", ignoreCase = true) -> KitsuAnimeApi.getTopAiring(limit)
+            else -> KitsuAnimeApi.getTrending(limit)
         }
     }
 
