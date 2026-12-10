@@ -23,3 +23,8 @@ scratch
 *.jks
 *.keystore
 app/info.txt
+
+# Sandboxed-build working dirs (Gradle user home redirect, Robolectric offline jars, test JVM home)
+.gradle-home/
+.android-home/
+.robolectric-offline/

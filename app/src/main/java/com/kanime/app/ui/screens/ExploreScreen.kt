@@ -36,6 +36,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
@@ -44,6 +46,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.model.Anime
+import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeCard
 import com.kanime.app.ui.components.AnimeCardSkeleton
@@ -96,6 +103,7 @@ import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -133,6 +141,7 @@ fun ExploreScreen(
         searchQuery = uiState.searchQuery,
         selectedGenre = uiState.selectedGenre,
         selectedStatus = uiState.selectedStatus,
+        selectedSort = uiState.selectedExploreSort,
         genres = viewModel.genres,
         displayList = displayList,
         isLoading = isLoading,
@@ -146,6 +155,8 @@ fun ExploreScreen(
         onClearRecentSearches = { viewModel.clearRecentSearches() },
         onSelectGenre = { viewModel.selectGenre(it) },
         onSelectStatus = { viewModel.selectStatus(it) },
+        onSelectSort = { viewModel.selectExploreSort(it) },
+        onResetFilters = { viewModel.resetExploreFilters() },
         onLoadMore = { viewModel.loadMoreExplore() },
         onOpenAnime = { viewModel.openAnime(it) },
         topContentPadding = topContentPadding,
@@ -165,6 +176,9 @@ internal fun ExploreScreenContent(
     onSelectGenre: (String) -> Unit,
     onSelectStatus: (String) -> Unit,
     onOpenAnime: (Anime) -> Unit,
+    selectedSort: ExploreSort = ExploreSort.POPULAR,
+    onSelectSort: (ExploreSort) -> Unit = {},
+    onResetFilters: (() -> Unit)? = null,
     recentSearches: List<String> = emptyList(),
     suggestionPool: List<Anime> = emptyList(),
     onSubmitSearch: (String) -> Unit = onQueryChange,
@@ -310,6 +324,22 @@ internal fun ExploreScreenContent(
                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        item(key = "sort_menu") {
+                            ExploreSortDropdownChip(
+                                selectedSort = selectedSort,
+                                onSelectSort = onSelectSort
+                            )
+                        }
+                        item(key = "sort_divider") {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .clip(PillShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
+                            )
+                        }
                         items(statuses, key = { "status_$it" }) { status ->
                             val label = when (status) {
                                 "All" -> stringResource(R.string.filter_all)
@@ -412,16 +442,24 @@ internal fun ExploreScreenContent(
                                 .padding(bottom = bottomContentPadding),
                             contentAlignment = Alignment.Center
                         ) {
-                            val hasFilters = isQueryActive || selectedGenre != "All" || selectedStatus != "All"
+                            val hasFilters = isQueryActive ||
+                                selectedGenre != "All" ||
+                                selectedStatus != "All" ||
+                                selectedSort != ExploreSort.POPULAR
                             EmptyStateView(
                                 icon = Icons.Outlined.SearchOff,
                                 title = stringResource(R.string.explore_empty_title),
                                 actionLabel = if (hasFilters) stringResource(R.string.explore_reset_filters) else null,
                                 onAction = if (hasFilters) {
                                     {
-                                        onQueryChange("")
-                                        onSelectGenre("All")
-                                        onSelectStatus("All")
+                                        if (onResetFilters != null) {
+                                            onResetFilters()
+                                        } else {
+                                            onQueryChange("")
+                                            onSelectGenre("All")
+                                            onSelectStatus("All")
+                                            onSelectSort(ExploreSort.POPULAR)
+                                        }
                                     }
                                 } else null
                             )
@@ -430,7 +468,13 @@ internal fun ExploreScreenContent(
 
                     else -> {
                         val pageSize = if (lowPowerDevice) 24 else 36
-                        var visibleCount by remember(isQueryActive, selectedGenre, selectedStatus, displayList.firstOrNull()?.id) {
+                        var visibleCount by remember(
+                            isQueryActive,
+                            selectedGenre,
+                            selectedStatus,
+                            selectedSort,
+                            displayList.firstOrNull()?.id
+                        ) {
                             mutableIntStateOf(pageSize)
                         }
                         val windowedList = if (displayList.size <= visibleCount) {
@@ -493,6 +537,90 @@ internal fun ExploreScreenContent(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun exploreSortLabel(sort: ExploreSort): String = when (sort) {
+    ExploreSort.POPULAR -> stringResource(R.string.explore_sort_popular)
+    ExploreSort.TRENDING -> stringResource(R.string.explore_sort_trending)
+    ExploreSort.SEASONAL -> stringResource(R.string.explore_sort_seasonal)
+    ExploreSort.TOP_RATED -> stringResource(R.string.explore_sort_top_rated)
+}
+
+@Composable
+private fun ExploreSortDropdownChip(
+    selectedSort: ExploreSort,
+    onSelectSort: (ExploreSort) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val isNonDefault = selectedSort != ExploreSort.POPULAR
+    Box {
+        FilterChip(
+            selected = isNonDefault,
+            onClick = { expanded = true },
+            label = {
+                Text(
+                    text = exploreSortLabel(selectedSort),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            shape = PillShape,
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTrailingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isNonDefault,
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+            ),
+            modifier = Modifier.heightIn(min = 38.dp)
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            ExploreSort.entries.forEach { option ->
+                val isCurrent = option == selectedSort
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = exploreSortLabel(option),
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (isCurrent) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        if (!isCurrent) onSelectSort(option)
+                    }
+                )
             }
         }
     }
@@ -742,6 +870,7 @@ private fun SearchSuggestionsPane(
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.medium)
                         .clickable(role = Role.Button) { onSubmitQuery(trimmed) }
+                        .christmasCardFrame(MaterialTheme.shapes.medium)
                 ) {
                     Row(
                         modifier = Modifier
@@ -836,7 +965,7 @@ private fun SearchSuggestionsPane(
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
                     ) {
                         Text(
                             text = stringResource(R.string.explore_no_instant_matches, trimmed),
@@ -968,6 +1097,7 @@ private fun AnimeSearchSuggestionCard(
         modifier = modifier
             .clip(MaterialTheme.shapes.medium)
             .clickable(role = Role.Button, onClick = onClick)
+            .christmasCardFrame(MaterialTheme.shapes.medium)
     ) {
         Row(
             modifier = Modifier

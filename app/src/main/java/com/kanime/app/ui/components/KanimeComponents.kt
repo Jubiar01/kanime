@@ -116,6 +116,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kanime.app.R
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -330,7 +331,8 @@ data class KanimeNavItem(
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
-    val badgeCount: Int = 0
+    val badgeCount: Int = 0,
+    val isBadgeError: Boolean = false
 )
 
 @Composable
@@ -426,8 +428,16 @@ fun KanimeNavigationBar(
                                 badge = {
                                     if (item.badgeCount > 0) {
                                         Badge(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                            containerColor = if (item.isBadgeError) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            contentColor = if (item.isBadgeError) {
+                                                MaterialTheme.colorScheme.onError
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
                                         ) {
                                             Text(
                                                 text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
@@ -494,8 +504,16 @@ fun KanimeNavigationRail(
                                 badge = {
                                     if (item.badgeCount > 0) {
                                         Badge(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                            containerColor = if (item.isBadgeError) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            contentColor = if (item.isBadgeError) {
+                                                MaterialTheme.colorScheme.onError
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
                                         ) {
                                             Text(
                                                 text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
@@ -740,7 +758,8 @@ fun AnimeCardSkeleton(
         ShimmerBox(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f),
+                .aspectRatio(2f / 3f)
+                .christmasCardFrame(MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             phaseState = shared
         )
@@ -771,7 +790,8 @@ fun HeroBannerSkeleton(modifier: Modifier = Modifier) {
     ShimmerBox(
         modifier = modifier
             .fillMaxWidth()
-            .height(300.dp),
+            .height(300.dp)
+            .christmasCardFrame(MaterialTheme.shapes.extraLarge),
         shape = MaterialTheme.shapes.extraLarge
     )
 }

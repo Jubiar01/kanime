@@ -38,10 +38,12 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.kanime.app.data.api.CatalogConfig
+import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.model.AnimeExtras
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.data.model.Episode
+import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.KanimeBottomSheetHeader
@@ -1058,5 +1060,90 @@ class KanimeAdaptiveUiTest {
 
         compose.onNodeWithContentDescription("Close").performClick()
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun homeScreenShowsContinueWatchingRowAndOfflineEmptyState() {
+        val sample = AnimeRepository.sampleAnimes.first()
+        val historyEntry = WatchHistoryEntry(
+            anime = sample,
+            episodeNumber = 3,
+            episodeTitle = "Episode 3",
+            episodeThumbnail = sample.bannerUrl,
+            positionMs = 360_000L,
+            durationMs = 1_440_000L,
+            watchedAtMs = System.currentTimeMillis()
+        )
+        var resumedEntry: WatchHistoryEntry? = null
+        var openedHistory = false
+        var retried = false
+        var openedDownloads = false
+        var isOfflineEmpty by mutableStateOf(false)
+
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false, animateTransition = false) {
+                CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
+                    HomeScreenContent(
+                        trending = if (isOfflineEmpty) emptyList() else listOf(sample),
+                        topAiring = emptyList(),
+                        seasonal = emptyList(),
+                        watchHistory = if (isOfflineEmpty) emptyList() else listOf(historyEntry),
+                        watchlistIds = emptySet(),
+                        isLoading = false,
+                        onOpenAnime = {},
+                        onToggleWatchlist = {},
+                        onSeeAllClick = {},
+                        onResumeHistory = { resumedEntry = it },
+                        onOpenWatchHistory = { openedHistory = true },
+                        onRetryClick = { retried = true },
+                        onOpenDownloads = { openedDownloads = true }
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Continue Watching").assertExists()
+        compose.onNodeWithText("Ep 3").assertExists()
+        compose.onNodeWithText("18m left").performClick()
+        assertTrue(resumedEntry?.episodeNumber == 3)
+        compose.onAllNodesWithText("All").onFirst().performClick()
+        assertTrue(openedHistory)
+
+        isOfflineEmpty = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Unable to load anime").assertExists()
+        compose.onNodeWithText("Retry").performClick()
+        compose.onNodeWithText("Downloads").performClick()
+        assertTrue(retried)
+        assertTrue(openedDownloads)
+    }
+
+    @Test
+    fun exploreScreenSortDropdownSelectsSortOption() {
+        var selectedSort by mutableStateOf(ExploreSort.POPULAR)
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false, animateTransition = false) {
+                CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
+                    ExploreScreenContent(
+                        searchQuery = "",
+                        selectedGenre = "All",
+                        selectedStatus = "All",
+                        selectedSort = selectedSort,
+                        onSelectSort = { selectedSort = it },
+                        genres = AnimeRepository.genres,
+                        displayList = AnimeRepository.sampleAnimes,
+                        isLoading = false,
+                        onQueryChange = {},
+                        onSelectGenre = {},
+                        onSelectStatus = {},
+                        onOpenAnime = {}
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Popular").performClick()
+        compose.onNodeWithText("Trending").performClick()
+        assertTrue(selectedSort == ExploreSort.TRENDING)
     }
 }

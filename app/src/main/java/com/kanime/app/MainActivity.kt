@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -20,19 +21,29 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -46,21 +57,29 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
@@ -68,13 +87,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -83,14 +105,22 @@ import com.kanime.app.data.api.AnimePlaybackPrefsStore
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.CatalogDiskCache
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.crash.CrashHandler
+import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.computeDownloadBadgeState
+import com.kanime.app.data.model.HomeSection
 import com.kanime.app.data.notify.EpisodeAlertPreferences
 import com.kanime.app.data.notify.EpisodeAlerts
 import com.kanime.app.data.plugin.PluginBridge
 import com.kanime.app.data.plugin.PluginManager
+import com.kanime.app.data.watchtogether.WatchTogetherPrefsStore
 import com.kanime.app.ui.components.KanimeNavItem
 import com.kanime.app.ui.components.KanimeNavigationBar
 import com.kanime.app.ui.components.KanimeNavigationRail
+import com.kanime.app.ui.components.KanimeSnackbarController
+import com.kanime.app.ui.components.KanimeSnackbarHost
 import com.kanime.app.ui.components.KanimeTopAppBar
+import com.kanime.app.ui.components.LocalKanimeSnackbar
 import com.kanime.app.ui.components.ProvideEpisodeSpoilers
 import com.kanime.app.ui.player.InlinePlayerSlots
 import com.kanime.app.ui.screens.DetailScreen
@@ -112,6 +142,7 @@ import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.OnboardingPreferences
+import com.kanime.app.ui.theme.SnowfallOverlay
 import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
 import com.kanime.app.ui.viewmodel.AnimeUiState
@@ -123,6 +154,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -162,10 +194,15 @@ class MainActivity : ComponentActivity() {
         CatalogConfig.init(applicationContext)
         CatalogDiskCache.init(applicationContext)
         EpisodeAlertPreferences.init(applicationContext)
+        // Persist + surface crashes from inside the app (popup on next launch + Settings →
+        // Diagnostics), no adb needed.
+        CrashHandler.install(applicationContext)
+        DownloadEngine.warmUp(applicationContext)
         // Hydrate large JSON history/prefs caches off the main thread so cold start reaches first frame faster.
         lifecycleScope.launch(Dispatchers.IO) {
             WatchHistoryStore.init(applicationContext)
             AnimePlaybackPrefsStore.init(applicationContext)
+            WatchTogetherPrefsStore.init(applicationContext)
         }
         if (EpisodeAlertPreferences.isEnabled()) EpisodeAlerts.schedule(applicationContext)
         handleNotificationIntent(intent)
@@ -199,6 +236,28 @@ class MainActivity : ComponentActivity() {
             val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
             val onboardingCompleted by OnboardingPreferences.isCompletedFlow.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
+
+            // Crash popup: surface a crash from a previous run so the user can read, copy or
+            // share the report without adb.
+            var crashReportFile by remember { mutableStateOf<java.io.File?>(null) }
+            var crashReportText by remember { mutableStateOf("") }
+            LaunchedEffect(Unit) {
+                val report = withContext(Dispatchers.IO) {
+                    CrashHandler.latestUnseenReport(applicationContext)
+                } ?: return@LaunchedEffect
+                crashReportText = withContext(Dispatchers.IO) { CrashHandler.fullReportText(report) }
+                crashReportFile = report
+            }
+            crashReportFile?.let { report ->
+                CrashReportDialog(
+                    report = report,
+                    reportText = crashReportText,
+                    onDismiss = {
+                        crashReportFile = null
+                        CrashHandler.markSeen(applicationContext)
+                    }
+                )
+            }
 
             val resolvedDarkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -384,7 +443,18 @@ fun KAnimeApp(
 ) {
     val context = LocalContext.current
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
+    val watchTogetherState by viewModel.watchTogetherState.collectAsStateWithLifecycle()
     val playing = uiState.playingEpisode
+    val snackbarCoroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarController = remember(snackbarHostState, snackbarCoroutineScope) {
+        KanimeSnackbarController(snackbarHostState, snackbarCoroutineScope)
+    }
+
+    LaunchedEffect(watchTogetherState.latestNotice?.id) {
+        val notice = watchTogetherState.latestNotice ?: return@LaunchedEffect
+        snackbarController.showMessage(notice.message)
+    }
 
     LaunchedEffect(Unit) {
         if (isNetworkAvailable(context)) {
@@ -392,53 +462,91 @@ fun KAnimeApp(
         }
     }
 
-    val appShellContent = remember(viewModel, scheduleViewModel) {
+    val appShellContent = remember(viewModel, scheduleViewModel, snackbarHostState, snackbarController) {
         movableContentOf { currentState: AnimeUiState, dark: Boolean, inlineSlots: InlinePlayerSlots? ->
             AppContentShell(
                 viewModel = viewModel,
                 scheduleViewModel = scheduleViewModel,
                 uiState = currentState,
                 isDarkTheme = dark,
-                inlinePlayerSlots = inlineSlots
+                inlinePlayerSlots = inlineSlots,
+                snackbarHostState = snackbarHostState,
+                snackbarController = snackbarController
             )
         }
     }
 
-    if (playing != null) {
-        val anime = playing.first
-        val currentEp = playing.second
-        val sortedEps = remember(anime.episodeList) { anime.episodeList.sortedBy { it.episodeNumber } }
-        val nextEp = sortedEps.firstOrNull { it.episodeNumber > currentEp.episodeNumber }
-        val prevEp = sortedEps.lastOrNull { it.episodeNumber < currentEp.episodeNumber }
-
-        PlayerSessionHost(
-            anime = anime,
-            episode = currentEp,
-            initialPositionMs = uiState.playingInitialPositionMs,
-            isFullscreen = uiState.isPlayerFullscreen,
-            appDarkTheme = isDarkTheme,
-            dynamicColor = dynamicColor,
-            autoPlayNext = autoPlayNext,
-            isInPipMode = isInPipMode,
-            canRenderInlineInDetail = uiState.selectedAnime?.id == anime.id,
-            onSetFullscreen = { viewModel.setPlayerFullscreen(it) },
-            onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
-            onSaveProgress = { posMs, durMs -> viewModel.saveWatchProgress(anime, currentEp, posMs, durMs) },
-            onDismiss = { viewModel.closePlayer() },
-            onNextEpisode = if (nextEp != null) {
-                { viewModel.playEpisode(anime, nextEp) }
-            } else null,
-            onPreviousEpisode = if (prevEp != null) {
-                { viewModel.playEpisode(anime, prevEp) }
-            } else null,
-            onSelectEpisode = { ep ->
-                viewModel.playEpisode(anime, ep)
+    CompositionLocalProvider(LocalKanimeSnackbar provides snackbarController) {
+        if (playing != null) {
+            val anime = playing.first
+            val currentEp = playing.second
+            val playerDownloads by DownloadEngine.downloads.collectAsStateWithLifecycle()
+            val sortedEps = remember(anime.id, anime.episodeList, uiState.isOfflineDownloadsOnly, playerDownloads) {
+                if (uiState.isOfflineDownloadsOnly) {
+                    DownloadEngine.completedEpisodesForAnime(
+                        downloadsMap = playerDownloads,
+                        animeId = anime.id,
+                        metadataEpisodes = anime.episodeList,
+                        fallbackThumbnail = anime.bannerUrl.ifBlank { anime.coverUrl },
+                    ).ifEmpty { anime.episodeList.sortedBy { it.episodeNumber } }
+                } else {
+                    anime.episodeList.sortedBy { it.episodeNumber }
+                }
             }
-        ) { inlineSlots ->
-            appShellContent(uiState, isDarkTheme, inlineSlots)
+            val nextEp = sortedEps.firstOrNull { it.episodeNumber > currentEp.episodeNumber }
+            val prevEp = sortedEps.lastOrNull { it.episodeNumber < currentEp.episodeNumber }
+
+            fun handlePlayerEpisodeSelection(targetEp: com.kanime.app.data.model.Episode) {
+                if (viewModel.watchTogetherState.value.isSessionActive) {
+                    viewModel.watchTogether.onLocalEpisodeSelected(anime.id, targetEp.episodeNumber)
+                    if (viewModel.watchTogetherState.value.isHost) {
+                        viewModel.playEpisode(anime, targetEp, startPositionMs = 0L)
+                    }
+                } else {
+                    viewModel.playEpisode(anime, targetEp)
+                }
+            }
+
+            PlayerSessionHost(
+                anime = anime,
+                episode = currentEp,
+                initialPositionMs = uiState.playingInitialPositionMs,
+                isFullscreen = uiState.isPlayerFullscreen,
+                appDarkTheme = isDarkTheme,
+                dynamicColor = dynamicColor,
+                autoPlayNext = autoPlayNext,
+                isInPipMode = isInPipMode,
+                canRenderInlineInDetail = uiState.selectedAnime?.id == anime.id,
+                onSetFullscreen = { viewModel.setPlayerFullscreen(it) },
+                onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
+                onSaveProgress = { posMs, durMs -> viewModel.saveWatchProgress(anime, currentEp, posMs, durMs) },
+                onDismiss = { viewModel.closePlayer() },
+                onNextEpisode = if (nextEp != null) {
+                    { handlePlayerEpisodeSelection(nextEp) }
+                } else null,
+                onPreviousEpisode = if (prevEp != null) {
+                    { handlePlayerEpisodeSelection(prevEp) }
+                } else null,
+                onSelectEpisode = { ep -> handlePlayerEpisodeSelection(ep) },
+                watchTogetherController = viewModel.watchTogether,
+                onWatchTogetherSwitchEpisode = { targetAnimeId, targetEpNumber, targetPosMs ->
+                    viewModel.applyWatchTogetherEpisodeSwitch(targetAnimeId, targetEpNumber, targetPosMs)
+                },
+                snackbarHostState = snackbarHostState
+            ) { inlineSlots ->
+                appShellContent(uiState, isDarkTheme, inlineSlots)
+            }
+        } else {
+            // Snowfall lives above the app shell but below nothing else; it is skipped entirely while
+            // a playback session is active so flakes never drift across the video surface.
+            Box(modifier = Modifier.fillMaxSize()) {
+                appShellContent(uiState, isDarkTheme, null)
+                SnowfallOverlay(
+                    modifier = Modifier.matchParentSize(),
+                    isDarkTheme = isDarkTheme
+                )
+            }
         }
-    } else {
-        appShellContent(uiState, isDarkTheme, null)
     }
 
     MainUpdatePopupHost(visible = !isInPipMode && !uiState.showPluginsScreen && !uiState.isPlayerFullscreen)
@@ -450,11 +558,31 @@ private fun AppContentShell(
     scheduleViewModel: ScheduleViewModel,
     uiState: AnimeUiState,
     isDarkTheme: Boolean,
-    inlinePlayerSlots: InlinePlayerSlots?
+    inlinePlayerSlots: InlinePlayerSlots?,
+    snackbarHostState: SnackbarHostState,
+    snackbarController: KanimeSnackbarController
 ) {
     val context = LocalContext.current
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val windowSize = LocalWindowSizeClass.current
+
+    val downloadsMap by DownloadEngine.downloads.collectAsStateWithLifecycle()
+    val pendingDownloadIds by DownloadEngine.pendingEpisodeIds.collectAsStateWithLifecycle()
+    val downloadBadgeState = remember(downloadsMap, pendingDownloadIds) {
+        computeDownloadBadgeState(DownloadEngine.libraryEntries(downloadsMap, pendingDownloadIds))
+    }
+
+    val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val lastFetchedCatalog by PluginManager.lastFetchedCatalogFlow.collectAsStateWithLifecycle()
+    val configVersion by PluginManager.pluginConfigVersionFlow.collectAsStateWithLifecycle()
+    val settingsBadgeCount = remember(plugins, lastFetchedCatalog, configVersion) {
+        val pluginUpdates = plugins.count { it.hasUpdate }
+        val catalogUpdate = if (
+            lastFetchedCatalog?.catalogUpdateAvailable == true &&
+            (lastFetchedCatalog?.newVersion ?: 0) > configVersion
+        ) 1 else 0
+        pluginUpdates + catalogUpdate
+    }
 
     BackHandler(enabled = uiState.showPluginsScreen && uiState.selectedAnime == null) {
         viewModel.closePlugins()
@@ -463,72 +591,79 @@ private fun AppContentShell(
         viewModel.closeAnime()
     }
 
-    val onSeeAllExplore = remember(viewModel) { { _: String -> viewModel.selectTab(NavTab.EXPLORE) } }
+    val onSeeAllExplore = remember(viewModel) { { section: HomeSection -> viewModel.openExploreSection(section) } }
 
-    KAnimeShell(
-        currentTab = uiState.currentTab,
-        showChrome = uiState.selectedAnime == null && !uiState.showPluginsScreen,
-        isDarkTheme = isDarkTheme,
-        reducedMotion = reducedMotion,
-        onSelectTab = remember(viewModel) { { tab -> viewModel.selectTab(tab) } },
-        onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
-    ) { shellPadding ->
-        val selected = uiState.selectedAnime
-        if (selected != null) {
-            DetailScreen(
-                anime = selected,
-                viewModel = viewModel,
-                uiState = uiState,
-                onBackClick = { viewModel.closeAnime() },
-                inlinePlayerSlots = inlinePlayerSlots
-            )
-        } else if (uiState.showPluginsScreen) {
-            PluginsScreen(onBackClick = { viewModel.closePlugins() })
-        } else {
-            val showInlineHeader = windowSize.useNavigationRail
-            WarmTabHost(
-                currentTab = uiState.currentTab,
-                reducedMotion = reducedMotion
-            ) { tab, isTabActive ->
-                val topPad = shellPadding.topFor(tab)
-                val bottomPad = shellPadding.bottom
-                when (tab) {
-                    NavTab.HOME -> HomeScreen(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        topContentPadding = topPad,
-                        bottomContentPadding = bottomPad,
-                        onSeeAllClick = onSeeAllExplore,
-                        isTabActive = isTabActive
-                    )
-                    NavTab.EXPLORE -> ExploreScreen(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        topContentPadding = topPad,
-                        bottomContentPadding = bottomPad
-                    )
-                    NavTab.SCHEDULE -> ScheduleScreen(
-                        animeViewModel = viewModel,
-                        scheduleViewModel = scheduleViewModel,
-                        topContentPadding = topPad,
-                        bottomContentPadding = bottomPad,
-                        showHeaderTitle = showInlineHeader,
-                        isTabActive = isTabActive
-                    )
-                    NavTab.WATCHLIST -> WatchlistScreen(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        topContentPadding = topPad,
-                        bottomContentPadding = bottomPad,
-                        showHeaderTitle = showInlineHeader
-                    )
-                    NavTab.SETTINGS -> SettingsScreen(
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        topContentPadding = topPad,
-                        bottomContentPadding = bottomPad,
-                        showHeaderTitle = showInlineHeader
-                    )
+    CompositionLocalProvider(LocalKanimeSnackbar provides snackbarController) {
+        KAnimeShell(
+            currentTab = uiState.currentTab,
+            showChrome = uiState.selectedAnime == null && !uiState.showPluginsScreen,
+            isDarkTheme = isDarkTheme,
+            reducedMotion = reducedMotion,
+            libraryBadgeCount = downloadBadgeState.badgeCount,
+            libraryBadgeIsError = downloadBadgeState.isError,
+            settingsBadgeCount = settingsBadgeCount,
+            snackbarHostState = snackbarHostState,
+            showSnackbarOnNoChrome = uiState.selectedAnime != null && !uiState.isPlayerFullscreen,
+            onSelectTab = remember(viewModel) { { tab -> viewModel.selectTab(tab) } },
+            onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
+        ) { shellPadding ->
+            val selected = uiState.selectedAnime
+            if (selected != null) {
+                DetailScreen(
+                    anime = selected,
+                    viewModel = viewModel,
+                    uiState = uiState,
+                    onBackClick = { viewModel.closeAnime() },
+                    inlinePlayerSlots = inlinePlayerSlots
+                )
+            } else if (uiState.showPluginsScreen) {
+                PluginsScreen(onBackClick = { viewModel.closePlugins() })
+            } else {
+                val showInlineHeader = windowSize.useNavigationRail
+                WarmTabHost(
+                    currentTab = uiState.currentTab,
+                    reducedMotion = reducedMotion
+                ) { tab, isTabActive ->
+                    val topPad = shellPadding.topFor(tab)
+                    val bottomPad = shellPadding.bottom
+                    when (tab) {
+                        NavTab.HOME -> HomeScreen(
+                            viewModel = viewModel,
+                            uiState = uiState,
+                            topContentPadding = topPad,
+                            bottomContentPadding = bottomPad,
+                            onSeeAllClick = onSeeAllExplore,
+                            isTabActive = isTabActive
+                        )
+                        NavTab.EXPLORE -> ExploreScreen(
+                            viewModel = viewModel,
+                            uiState = uiState,
+                            topContentPadding = topPad,
+                            bottomContentPadding = bottomPad
+                        )
+                        NavTab.SCHEDULE -> ScheduleScreen(
+                            animeViewModel = viewModel,
+                            scheduleViewModel = scheduleViewModel,
+                            topContentPadding = topPad,
+                            bottomContentPadding = bottomPad,
+                            showHeaderTitle = showInlineHeader,
+                            isTabActive = isTabActive
+                        )
+                        NavTab.WATCHLIST -> WatchlistScreen(
+                            viewModel = viewModel,
+                            uiState = uiState,
+                            topContentPadding = topPad,
+                            bottomContentPadding = bottomPad,
+                            showHeaderTitle = showInlineHeader
+                        )
+                        NavTab.SETTINGS -> SettingsScreen(
+                            viewModel = viewModel,
+                            uiState = uiState,
+                            topContentPadding = topPad,
+                            bottomContentPadding = bottomPad,
+                            showHeaderTitle = showInlineHeader
+                        )
+                    }
                 }
             }
         }
@@ -541,6 +676,11 @@ private fun KAnimeShell(
     showChrome: Boolean,
     isDarkTheme: Boolean,
     reducedMotion: Boolean = false,
+    libraryBadgeCount: Int = 0,
+    libraryBadgeIsError: Boolean = false,
+    settingsBadgeCount: Int = 0,
+    snackbarHostState: SnackbarHostState? = null,
+    showSnackbarOnNoChrome: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
     onToggleTheme: () -> Unit,
     content: @Composable (shellPadding: ShellContentPadding) -> Unit
@@ -552,13 +692,35 @@ private fun KAnimeShell(
     val libraryLabel = stringResource(R.string.nav_watchlist)
     val settingsLabel = stringResource(R.string.nav_settings)
 
-    val navItems = remember(homeLabel, exploreLabel, scheduleLabel, libraryLabel, settingsLabel) {
+    val navItems = remember(
+        homeLabel,
+        exploreLabel,
+        scheduleLabel,
+        libraryLabel,
+        settingsLabel,
+        libraryBadgeCount,
+        libraryBadgeIsError,
+        settingsBadgeCount
+    ) {
         listOf(
             KanimeNavItem(NavTab.HOME.name, homeLabel, Icons.Filled.Home, Icons.Outlined.Home),
             KanimeNavItem(NavTab.EXPLORE.name, exploreLabel, Icons.Filled.Explore, Icons.Outlined.Explore),
             KanimeNavItem(NavTab.SCHEDULE.name, scheduleLabel, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
-            KanimeNavItem(NavTab.WATCHLIST.name, libraryLabel, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
-            KanimeNavItem(NavTab.SETTINGS.name, settingsLabel, Icons.Filled.Settings, Icons.Outlined.Settings)
+            KanimeNavItem(
+                id = NavTab.WATCHLIST.name,
+                label = libraryLabel,
+                selectedIcon = Icons.Filled.Bookmark,
+                unselectedIcon = Icons.Outlined.BookmarkBorder,
+                badgeCount = libraryBadgeCount,
+                isBadgeError = libraryBadgeIsError
+            ),
+            KanimeNavItem(
+                id = NavTab.SETTINGS.name,
+                label = settingsLabel,
+                selectedIcon = Icons.Filled.Settings,
+                unselectedIcon = Icons.Outlined.Settings,
+                badgeCount = settingsBadgeCount
+            )
         )
     }
 
@@ -569,7 +731,17 @@ private fun KAnimeShell(
         modifier = Modifier.fillMaxSize()
     ) {
         if (!showChrome) {
-            content(ShellContentPadding(0.dp, 0.dp, 0.dp))
+            Box(modifier = Modifier.fillMaxSize()) {
+                content(ShellContentPadding(0.dp, 0.dp, 0.dp))
+                if (showSnackbarOnNoChrome && snackbarHostState != null) {
+                    KanimeSnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                    )
+                }
+            }
         } else if (useRail) {
             Row(
                 modifier = Modifier
@@ -608,6 +780,14 @@ private fun KAnimeShell(
                         .statusBarsPadding()
                 ) {
                     content(ShellContentPadding(KanimeSpacing.sm, KanimeSpacing.sm, KanimeSpacing.lg))
+                    if (snackbarHostState != null) {
+                        KanimeSnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                        )
+                    }
                 }
             }
         } else {
@@ -619,6 +799,11 @@ private fun KAnimeShell(
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = {
+                    if (snackbarHostState != null) {
+                        KanimeSnackbarHost(hostState = snackbarHostState)
+                    }
+                },
                 bottomBar = {
                     KanimeNavigationBar(
                         items = navItems,
@@ -734,4 +919,73 @@ private fun KAnimeShellPreview() {
             }
         }
     }
+}
+
+/**
+ * Popup shown at launch after an uncaught crash: the full report is readable in-place and can
+ * be copied or shared without adb. Dismissing acknowledges it until the next crash.
+ */
+@Composable
+private fun CrashReportDialog(
+    report: java.io.File,
+    reportText: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = "KAnime crashed last time", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "You can copy or share the report below to help debug the problem.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .padding(10.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = reportText,
+                            style = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp
+                            )
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (CrashHandler.copyToClipboard(context, report)) {
+                    Toast.makeText(context, "Crash report copied to clipboard", Toast.LENGTH_SHORT).show()
+                }
+                onDismiss()
+            }) { Text("Copy report") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            CrashHandler.shareIntent(context, report)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                    onDismiss()
+                }) { Text("Share") }
+                TextButton(onClick = onDismiss) { Text("Dismiss") }
+            }
+        }
+    )
 }

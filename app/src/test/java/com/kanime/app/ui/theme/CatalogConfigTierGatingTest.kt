@@ -44,7 +44,7 @@ class CatalogConfigTierGatingTest {
     }
 
     @Test
-    fun lowTierDeviceDisablesDefaultShadersAndUsesFastPreset() {
+    fun freshInstallsDefaultToSafePlaybackWithoutGpuShaders() {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         Shadows.shadowOf(am).setIsLowRamDevice(true)
 
@@ -58,7 +58,7 @@ class CatalogConfigTierGatingTest {
     }
 
     @Test
-    fun midHighTierDeviceEnablesTrainedKAnimeCnnByDefault() {
+    fun midHighTierDevicesAlsoDefaultToSafePlayback() {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val shadowAm = Shadows.shadowOf(am)
         shadowAm.setIsLowRamDevice(false)
@@ -71,10 +71,83 @@ class CatalogConfigTierGatingTest {
 
         CatalogConfig.init(context)
 
+        // The heavy Anime4K pipeline froze playback on mid-range GPUs, so it is opt-in only.
         assertFalse(DevicePerformanceTier.isLowTier(context))
+        assertFalse(CatalogConfig.animeUpscaleEnabled)
+        assertFalse(CatalogConfig.animeLineSharpening)
+        assertFalse(CatalogConfig.animeDebandEnabled)
+    }
+
+    @Test
+    fun v3MigrationRollsBackTheAutoEnabledHeavyPipeline() {
+        val prefs = context.getSharedPreferences("kanime_catalog_prefs", Context.MODE_PRIVATE)
+        // Exactly what the v2 (gpu-tier gated) migration wrote on mid/high tier devices.
+        prefs.edit()
+            .putBoolean("kanime_gpu_tier_gated_v2", true)
+            .putBoolean("anime4k_upscale_enabled", true)
+            .putBoolean("anime_line_sharpening", true)
+            .putBoolean("anime4k_deband_enabled", true)
+            .putString("anime4k_upscale_quality", AnimeUpscaleQuality.KANIME_CNN.id)
+            .commit()
+
+        CatalogConfig.init(context)
+
+        assertFalse(CatalogConfig.animeUpscaleEnabled)
+        assertFalse(CatalogConfig.animeLineSharpening)
+        assertFalse(CatalogConfig.animeDebandEnabled)
+        assertEquals(AnimeUpscaleQuality.FAST, CatalogConfig.animeUpscaleQuality)
+        assertTrue(prefs.getBoolean("kanime_enhancement_safe_defaults_v3", false))
+    }
+
+    @Test
+    fun v3MigrationKeepsUserChosenEnhancementSettings() {
+        val prefs = context.getSharedPreferences("kanime_catalog_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean("kanime_gpu_tier_gated_v2", true)
+            .putBoolean("anime4k_upscale_enabled", true)
+            .putBoolean("anime_line_sharpening", true)
+            .putBoolean("anime4k_deband_enabled", true)
+            .putString("anime4k_upscale_quality", AnimeUpscaleQuality.ULTRA.id)
+            .commit()
+
+        CatalogConfig.init(context)
+
         assertTrue(CatalogConfig.animeUpscaleEnabled)
         assertTrue(CatalogConfig.animeLineSharpening)
         assertTrue(CatalogConfig.animeDebandEnabled)
+        assertEquals(AnimeUpscaleQuality.ULTRA, CatalogConfig.animeUpscaleQuality)
+    }
+
+    @Test
+    fun v3MigrationRunsOnlyOnce() {
+        val prefs = context.getSharedPreferences("kanime_catalog_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean("kanime_gpu_tier_gated_v2", true)
+            .putBoolean("anime4k_upscale_enabled", true)
+            .putBoolean("anime_line_sharpening", true)
+            .putString("anime4k_upscale_quality", AnimeUpscaleQuality.KANIME_CNN.id)
+            .putBoolean("kanime_enhancement_safe_defaults_v3", true) // already migrated
+            .commit()
+
+        CatalogConfig.init(context)
+
+        // Already migrated: user re-enabled the preset themselves, respect it.
+        assertTrue(CatalogConfig.animeUpscaleEnabled)
+        assertTrue(CatalogConfig.animeLineSharpening)
         assertEquals(AnimeUpscaleQuality.KANIME_CNN, CatalogConfig.animeUpscaleQuality)
+        assertFalse(CatalogConfig.smoothMotion60Fps)
+    }
+
+    @Test
+    fun smoothMotion60FpsDefaultsOffAndPersistsUserToggle() {
+        CatalogConfig.init(context)
+        assertFalse(CatalogConfig.smoothMotion60Fps)
+
+        CatalogConfig.setSmoothMotion60Fps(true)
+        assertTrue(CatalogConfig.smoothMotion60Fps)
+
+        CatalogConfig.resetForTests()
+        CatalogConfig.init(context)
+        assertTrue(CatalogConfig.smoothMotion60Fps)
     }
 }

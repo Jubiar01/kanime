@@ -11,10 +11,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 val LightKanimeColorScheme = lightColorScheme(
     primary = LightPrimary,
@@ -94,6 +96,84 @@ val DarkKanimeColorScheme = darkColorScheme(
     scrim = DarkScrim
 )
 
+val ChristmasLightColorScheme = lightColorScheme(
+    primary = ChristmasLightPrimary,
+    onPrimary = ChristmasLightOnPrimary,
+    primaryContainer = ChristmasLightPrimaryContainer,
+    onPrimaryContainer = ChristmasLightOnPrimaryContainer,
+    secondary = ChristmasLightSecondary,
+    onSecondary = ChristmasLightOnSecondary,
+    secondaryContainer = ChristmasLightSecondaryContainer,
+    onSecondaryContainer = ChristmasLightOnSecondaryContainer,
+    tertiary = ChristmasLightTertiary,
+    onTertiary = ChristmasLightOnTertiary,
+    tertiaryContainer = ChristmasLightTertiaryContainer,
+    onTertiaryContainer = ChristmasLightOnTertiaryContainer,
+    error = ChristmasLightError,
+    onError = ChristmasLightOnError,
+    errorContainer = ChristmasLightErrorContainer,
+    onErrorContainer = ChristmasLightOnErrorContainer,
+    background = ChristmasLightBackground,
+    onBackground = ChristmasLightOnBackground,
+    surface = ChristmasLightSurface,
+    onSurface = ChristmasLightOnSurface,
+    surfaceVariant = ChristmasLightSurfaceVariant,
+    onSurfaceVariant = ChristmasLightOnSurfaceVariant,
+    outline = ChristmasLightOutline,
+    outlineVariant = ChristmasLightOutlineVariant,
+    surfaceDim = ChristmasLightSurfaceDim,
+    surfaceBright = ChristmasLightSurfaceBright,
+    surfaceContainerLowest = ChristmasLightSurfaceContainerLowest,
+    surfaceContainerLow = ChristmasLightSurfaceContainerLow,
+    surfaceContainer = ChristmasLightSurfaceContainer,
+    surfaceContainerHigh = ChristmasLightSurfaceContainerHigh,
+    surfaceContainerHighest = ChristmasLightSurfaceContainerHighest,
+    inverseSurface = ChristmasLightInverseSurface,
+    inverseOnSurface = ChristmasLightInverseOnSurface,
+    inversePrimary = ChristmasLightInversePrimary,
+    surfaceTint = ChristmasLightSurfaceTint,
+    scrim = ChristmasLightScrim
+)
+
+val ChristmasDarkColorScheme = darkColorScheme(
+    primary = ChristmasDarkPrimary,
+    onPrimary = ChristmasDarkOnPrimary,
+    primaryContainer = ChristmasDarkPrimaryContainer,
+    onPrimaryContainer = ChristmasDarkOnPrimaryContainer,
+    secondary = ChristmasDarkSecondary,
+    onSecondary = ChristmasDarkOnSecondary,
+    secondaryContainer = ChristmasDarkSecondaryContainer,
+    onSecondaryContainer = ChristmasDarkOnSecondaryContainer,
+    tertiary = ChristmasDarkTertiary,
+    onTertiary = ChristmasDarkOnTertiary,
+    tertiaryContainer = ChristmasDarkTertiaryContainer,
+    onTertiaryContainer = ChristmasDarkOnTertiaryContainer,
+    error = ChristmasDarkError,
+    onError = ChristmasDarkOnError,
+    errorContainer = ChristmasDarkErrorContainer,
+    onErrorContainer = ChristmasDarkOnErrorContainer,
+    background = ChristmasDarkBackground,
+    onBackground = ChristmasDarkOnBackground,
+    surface = ChristmasDarkSurface,
+    onSurface = ChristmasDarkOnSurface,
+    surfaceVariant = ChristmasDarkSurfaceVariant,
+    onSurfaceVariant = ChristmasDarkOnSurfaceVariant,
+    outline = ChristmasDarkOutline,
+    outlineVariant = ChristmasDarkOutlineVariant,
+    surfaceDim = ChristmasDarkSurfaceDim,
+    surfaceBright = ChristmasDarkSurfaceBright,
+    surfaceContainerLowest = ChristmasDarkSurfaceContainerLowest,
+    surfaceContainerLow = ChristmasDarkSurfaceContainerLow,
+    surfaceContainer = ChristmasDarkSurfaceContainer,
+    surfaceContainerHigh = ChristmasDarkSurfaceContainerHigh,
+    surfaceContainerHighest = ChristmasDarkSurfaceContainerHighest,
+    inverseSurface = ChristmasDarkInverseSurface,
+    inverseOnSurface = ChristmasDarkInverseOnSurface,
+    inversePrimary = ChristmasDarkInversePrimary,
+    surfaceTint = ChristmasDarkSurfaceTint,
+    scrim = ChristmasDarkScrim
+)
+
 @Composable
 fun KAnimeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -102,7 +182,12 @@ fun KAnimeTheme(
     @Suppress("UNUSED_PARAMETER") animateTransition: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    // Christmas overrides everything (including dynamic color) so the festive palette and
+    // snowfall reach every screen, including the player's forced-dark viewport.
+    val christmasActive by ThemePreferences.christmasThemeFlow.collectAsStateWithLifecycle()
     val colorScheme = when {
+        christmasActive ->
+            if (darkTheme) ChristmasDarkColorScheme else ChristmasLightColorScheme
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -132,7 +217,8 @@ fun KAnimeTheme(
     CompositionLocalProvider(
         LocalWindowSizeClass provides windowSize,
         LocalReducedMotion provides reducedMotion,
-        LocalLowPowerDevice provides lowPowerDevice
+        LocalLowPowerDevice provides lowPowerDevice,
+        LocalChristmasTheme provides christmasActive
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

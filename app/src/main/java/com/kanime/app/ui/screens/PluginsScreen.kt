@@ -121,6 +121,7 @@ import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import kotlinx.coroutines.launch
 
 @Composable
@@ -677,7 +678,7 @@ internal fun WhatsNewSheetBody(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
             ) {
                 Column(
                     modifier = Modifier.padding(KanimeSpacing.lg),
@@ -719,7 +720,7 @@ internal fun WhatsNewSheetBody(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
                 ) {
                     Column(
                         modifier = Modifier.padding(KanimeSpacing.lg),
@@ -1068,7 +1069,7 @@ private fun PluginsOverview(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Column(
             modifier = Modifier.padding(KanimeSpacing.lg),
@@ -1249,7 +1250,7 @@ private fun PluginCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Column(modifier = if (reducedMotion) Modifier else Modifier.animateContentSize()) {
             // ── Header (tap to expand) ─────────────────────────────

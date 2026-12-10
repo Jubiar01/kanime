@@ -264,6 +264,10 @@ fun KanimeLandscapePlayerScreen(
     onToggleEnhancementSwitch: (Boolean) -> Unit,
     onRotateScreenClick: () -> Unit = {},
     onNextAiringClick: () -> Unit = {},
+    watchTogetherActive: Boolean = false,
+    watchTogetherSubtitle: String = "Watch in sync",
+    onWatchTogetherClick: (() -> Unit)? = null,
+    onScrubbingChanged: (Boolean) -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -388,6 +392,8 @@ fun KanimeLandscapePlayerScreen(
                         onPictureSheetClick = onPictureSheetClick,
                         onCycleAspectRatioClick = onCycleAspectRatioClick,
                         onNextAiringClick = onNextAiringClick,
+                        watchTogetherActive = watchTogetherActive,
+                        onWatchTogetherClick = onWatchTogetherClick,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
@@ -443,7 +449,10 @@ fun KanimeLandscapePlayerScreen(
                             onSelectSubtitleOption = onSelectSubtitleOption,
                             onSelectSpeedOption = onSelectSpeedOption,
                             onSelectAudioOption = onSelectAudioOption,
-                            onToggleEnhancementSwitch = onToggleEnhancementSwitch
+                            onToggleEnhancementSwitch = onToggleEnhancementSwitch,
+                            watchTogetherActive = watchTogetherActive,
+                            watchTogetherSubtitle = watchTogetherSubtitle,
+                            onOpenWatchTogether = onWatchTogetherClick
                         )
                     }
 
@@ -466,7 +475,8 @@ fun KanimeLandscapePlayerScreen(
                             bufferedPositionMs = state.bufferedPositionMs,
                             segments = state.seekSegments,
                             compact = metrics.isCompact,
-                            onSeekTo = onSeekTo
+                            onSeekTo = onSeekTo,
+                            onScrubbingChanged = onScrubbingChanged
                         )
 
                         LandscapeBottomActionRow(
@@ -508,6 +518,8 @@ private fun LandscapeTopBar(
     onPictureSheetClick: () -> Unit,
     onCycleAspectRatioClick: () -> Unit,
     onNextAiringClick: () -> Unit,
+    watchTogetherActive: Boolean = false,
+    onWatchTogetherClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     @Composable
@@ -563,6 +575,17 @@ private fun LandscapeTopBar(
                 size = metrics.iconCircleSize,
                 iconSize = metrics.iconSize
             )
+
+            if (onWatchTogetherClick != null) {
+                LandscapeCircleButton(
+                    icon = Icons.Rounded.Group,
+                    contentDescription = stringResource(R.string.watch_together_title),
+                    onClick = onWatchTogetherClick,
+                    size = metrics.iconCircleSize,
+                    iconSize = metrics.iconSize,
+                    highlighted = watchTogetherActive
+                )
+            }
         }
     }
 
@@ -796,7 +819,10 @@ private fun PlaybackSettingsModal(
     onSelectSubtitleOption: (LandscapePillOption) -> Unit,
     onSelectSpeedOption: (Float) -> Unit,
     onSelectAudioOption: (LandscapePillOption) -> Unit,
-    onToggleEnhancementSwitch: (Boolean) -> Unit
+    onToggleEnhancementSwitch: (Boolean) -> Unit,
+    watchTogetherActive: Boolean = false,
+    watchTogetherSubtitle: String = "Watch in sync",
+    onOpenWatchTogether: (() -> Unit)? = null
 ) {
     val modalShape = RoundedCornerShape(24.dp)
     val contentPadding = if (metrics.isCompact) 14.dp else 20.dp
@@ -995,6 +1021,57 @@ private fun PlaybackSettingsModal(
                         )
                     )
                 }
+
+                if (onOpenWatchTogether != null) {
+                    HorizontalDivider(color = LandscapeHudTokens.SubtleDivider, thickness = 0.8.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenWatchTogether)
+                            .padding(vertical = if (metrics.isCompact) 9.dp else 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                tint = if (watchTogetherActive) LandscapeHudTokens.Accent else LandscapeHudTokens.TextPrimary,
+                                modifier = Modifier.size(if (metrics.isCompact) 20.dp else 22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.watch_together_title),
+                                    color = LandscapeHudTokens.TextPrimary,
+                                    fontFamily = GeistFontFamily,
+                                    fontSize = if (metrics.isCompact) 13.sp else 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = watchTogetherSubtitle,
+                                    color = if (watchTogetherActive) LandscapeHudTokens.Accent else LandscapeHudTokens.TextMuted,
+                                    fontFamily = GeistFontFamily,
+                                    fontSize = if (metrics.isCompact) 11.sp else 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = LandscapeHudTokens.TextMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1142,12 +1219,17 @@ private fun LandscapeSeekBar(
     bufferedPositionMs: Long,
     segments: List<LongRange>,
     compact: Boolean,
-    onSeekTo: (Long) -> Unit
+    onSeekTo: (Long) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnScrubbingChanged(false) }
+    }
 
     val liveFraction = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val bufferedFraction = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
@@ -1188,6 +1270,7 @@ private fun LandscapeSeekBar(
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             isDragging = true
+                            latestOnScrubbingChanged(true)
                             dragFraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
                         },
                         onHorizontalDrag = { change, _ ->
@@ -1196,10 +1279,12 @@ private fun LandscapeSeekBar(
                         },
                         onDragEnd = {
                             isDragging = false
+                            latestOnScrubbingChanged(false)
                             onSeekTo((dragFraction * safeDuration).toLong())
                         },
                         onDragCancel = {
                             isDragging = false
+                            latestOnScrubbingChanged(false)
                         }
                     )
                 },

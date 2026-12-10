@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
+import com.kanime.app.ui.theme.ChristmasCardStyle
+import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.theme.KAnimeTheme
@@ -219,6 +222,7 @@ fun HeroBanner(
     val colorScheme = MaterialTheme.colorScheme
     val windowSize = LocalWindowSizeClass.current
     val cardShape = MaterialTheme.shapes.extraLarge
+    val christmas = LocalChristmasTheme.current
 
     val bannerHeight = when {
         windowSize.screenHeightDp < 480 -> 240.dp
@@ -274,6 +278,7 @@ fun HeroBanner(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .christmasCardFrame(cardShape, ChristmasCardStyle.Hero)
                 .background(bottomScrim)
         )
 
@@ -281,7 +286,8 @@ fun HeroBanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(KanimeSpacing.lg),
+                .padding(KanimeSpacing.lg)
+                .padding(start = if (christmas && rank != null) 42.dp else 0.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -346,7 +352,9 @@ fun HeroBanner(
             )
 
             Row(
-                modifier = Modifier.widthIn(max = 360.dp),
+                modifier = Modifier
+                    .padding(end = if (christmas && !windowSize.isCompactWidth) 32.dp else 0.dp)
+                    .widthIn(max = 360.dp),
                 horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {

@@ -235,13 +235,24 @@ class MpvUserShaderTest {
             if (writeSlot >= 0) activeSlotByName[planned.target] = writeSlot
         }
 
-        // Verify KAnime CNN preset routes Mid/High GPUs to KANIME_CNN and Low GPUs safely to FAST
+        // An explicitly picked model always leads the ladder on GPUs that can attempt it; the
+        // wall-clock FPS governor steps down if the device cannot sustain it.
         assertEquals(
-            listOf(EffectiveShaderTier.KANIME_CNN, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            listOf(
+                EffectiveShaderTier.KANIME_CNN,
+                EffectiveShaderTier.HIGH,
+                EffectiveShaderTier.FAST,
+                EffectiveShaderTier.ULTRA_LIGHT,
+            ),
             AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.MEDIUM, highResInput = true)
         )
         assertEquals(
-            listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            listOf(
+                EffectiveShaderTier.KANIME_CNN,
+                EffectiveShaderTier.HIGH,
+                EffectiveShaderTier.FAST,
+                EffectiveShaderTier.ULTRA_LIGHT,
+            ),
             AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.LOW, highResInput = true)
         )
         assertTrue(
@@ -299,9 +310,15 @@ class MpvUserShaderTest {
             }
         }
 
-        // 1440p (2560x1440) QHD inputs step down to FAST -> ULTRA_LIGHT (or ULTRA_LIGHT on LOW GPU)
+        // 1440p (2560x1440) QHD inputs keep the explicit model first on capable GPUs and stay
+        // memory-safe (single light tier) on LOW GPUs.
         assertEquals(
-            listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            listOf(
+                EffectiveShaderTier.KANIME_CNN,
+                EffectiveShaderTier.HIGH,
+                EffectiveShaderTier.FAST,
+                EffectiveShaderTier.ULTRA_LIGHT,
+            ),
             AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.HIGH, highResInput = true, inputLongSide = 2560),
         )
         assertEquals(
@@ -311,7 +328,12 @@ class MpvUserShaderTest {
 
         // 1080p (1920x1080) preserves full KANIME_CNN quality
         assertEquals(
-            listOf(EffectiveShaderTier.KANIME_CNN, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT),
+            listOf(
+                EffectiveShaderTier.KANIME_CNN,
+                EffectiveShaderTier.HIGH,
+                EffectiveShaderTier.FAST,
+                EffectiveShaderTier.ULTRA_LIGHT,
+            ),
             AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_CNN, GpuTier.MEDIUM, highResInput = true, inputLongSide = 1920),
         )
 

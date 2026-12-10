@@ -195,3 +195,16 @@ data class AnimeExtras(
     val moreLoaded: Boolean = false,
     val seasonsLoaded: Boolean = false
 )
+
+enum class ExploreSort {
+    POPULAR,
+    TRENDING,
+    SEASONAL,
+    TOP_RATED
+}
+
+enum class HomeSection {
+    TRENDING,
+    TOP_AIRING,
+    SEASONAL
+}

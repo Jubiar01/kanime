@@ -48,10 +48,12 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.ExtensionOff
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.SurroundSound
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PictureInPicture
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -131,6 +134,7 @@ import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.screens.formatShortSubtitleLabel
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import java.util.Locale
 import kotlin.math.abs
 
@@ -304,7 +308,8 @@ internal fun PlayerCountdownModalCard(
             .widthIn(max = 620.dp)
             .fillMaxWidth()
             .safeDrawingPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .christmasCardFrame(RoundedCornerShape(28.dp)),
         color = colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.28f)),
@@ -352,6 +357,7 @@ internal fun PlayerSettingsHubSheetContent(
     autoPlayNext: Boolean,
     autoSkipIntroOutro: Boolean,
     matchDisplayFrameRate: Boolean,
+    smoothMotion60Fps: Boolean = false,
     onOpenEnhance: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenSource: () -> Unit,
@@ -359,11 +365,16 @@ internal fun PlayerSettingsHubSheetContent(
     onEnterPip: () -> Unit,
     onToggleAutoPlayNext: (Boolean) -> Unit,
     onToggleAutoSkipIntroOutro: (Boolean) -> Unit,
-    onToggleMatchFrameRate: (Boolean) -> Unit
+    onToggleMatchFrameRate: (Boolean) -> Unit,
+    onToggleSmoothMotion60Fps: (Boolean) -> Unit = {},
+    watchTogetherSubtitle: String = "Watch in sync with friends",
+    isWatchTogetherActive: Boolean = false,
+    onOpenWatchTogether: () -> Unit = {}
 ) {
     val audioTitle = stringResource(R.string.player_audio)
     val audioSubtitle = stringResource(R.string.player_audio_options, activeAudioShortLabel)
     val navItems = listOf(
+        Triple(Icons.Rounded.Group, stringResource(R.string.watch_together_title), watchTogetherSubtitle) to Pair(isWatchTogetherActive, onOpenWatchTogether),
         Triple(Icons.Default.AutoAwesome, "Anime4K Shaders", if (isVideoEnhanced) qualityBadgeText else "Off") to Pair(isVideoEnhanced, onOpenEnhance),
         Triple(Icons.Default.Headphones, audioTitle, audioSubtitle) to Pair(false, onOpenAudio),
         Triple(Icons.Default.Extension, "Source Plugin", activePluginLabel) to Pair(false, onOpenSource),
@@ -426,13 +437,33 @@ internal fun PlayerSettingsHubSheetContent(
                     )
                 }
             }
-            PlayerSheetSwitchRow(
-                icon = Icons.Default.Speed,
-                title = "Match Display Refresh Rate",
-                subtitle = if (matchDisplayFrameRate) "Syncs 24fps on Android 11+" else "Use system refresh rate",
-                checked = matchDisplayFrameRate,
-                onCheckedChange = onToggleMatchFrameRate
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PlayerSheetSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Match Display Refresh Rate",
+                        subtitle = when {
+                            !matchDisplayFrameRate -> "Use system refresh rate"
+                            smoothMotion60Fps -> "Syncs 60fps output"
+                            else -> "Syncs 24fps on Android 11+"
+                        },
+                        checked = matchDisplayFrameRate,
+                        onCheckedChange = onToggleMatchFrameRate
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    PlayerSheetSwitchRow(
+                        icon = Icons.Default.PlayCircle,
+                        title = "Smooth 60fps Motion",
+                        subtitle = if (smoothMotion60Fps) "GPU optical flow ON" else "Native 24fps cadence",
+                        checked = smoothMotion60Fps,
+                        onCheckedChange = onToggleSmoothMotion60Fps
+                    )
+                }
+            }
         } else {
             navItems.forEach { (meta, action) ->
                 PlayerSheetNavRow(
@@ -460,9 +491,20 @@ internal fun PlayerSettingsHubSheetContent(
                 onCheckedChange = onToggleAutoSkipIntroOutro
             )
             PlayerSheetSwitchRow(
+                icon = Icons.Default.PlayCircle,
+                title = "Smooth 60fps Motion",
+                subtitle = if (smoothMotion60Fps) "GPU optical flow ON" else "Native 24fps cadence",
+                checked = smoothMotion60Fps,
+                onCheckedChange = onToggleSmoothMotion60Fps
+            )
+            PlayerSheetSwitchRow(
                 icon = Icons.Default.Speed,
                 title = "Match Display Refresh Rate",
-                subtitle = if (matchDisplayFrameRate) "Syncs 24fps on Android 11+" else "Use system refresh rate",
+                subtitle = when {
+                    !matchDisplayFrameRate -> "Use system refresh rate"
+                    smoothMotion60Fps -> "Syncs 60fps output"
+                    else -> "Syncs 24fps on Android 11+"
+                },
                 checked = matchDisplayFrameRate,
                 onCheckedChange = onToggleMatchFrameRate
             )
@@ -482,22 +524,25 @@ internal fun PlayerStreamsSheetContent(
     isAutoMaxQuality: Boolean = false,
     onSelectAutoMaxQuality: (() -> Unit)? = null,
     onSelectVideoQuality: ((String) -> Unit)? = null,
-    onSelectServer: (PluginServer) -> Unit
+    onSelectServer: (PluginServer) -> Unit,
+    isOfflinePlayback: Boolean = false
 ) {
-    val grouped = remember(availableServers) {
-        if (availableServers.isNotEmpty()) {
-            availableServers.groupBy { it.name }
-        } else {
-            mapOf(
-                "HD-1" to listOf(
-                    PluginServer("HD-1", "hd1-sub", "sub"),
-                    PluginServer("HD-1", "hd1-dub", "dub")
-                ),
-                "Vidstream-2" to listOf(
-                    PluginServer("Vidstream-2", "vid2-sub", "sub"),
-                    PluginServer("Vidstream-2", "vid2-dub", "dub")
+    val grouped = remember(availableServers, isOfflinePlayback) {
+        when {
+            isOfflinePlayback -> emptyMap()
+            availableServers.isNotEmpty() -> availableServers.groupBy { it.name }
+            else -> {
+                mapOf(
+                    "HD-1" to listOf(
+                        PluginServer("HD-1", "hd1-sub", "sub"),
+                        PluginServer("HD-1", "hd1-dub", "dub")
+                    ),
+                    "Vidstream-2" to listOf(
+                        PluginServer("Vidstream-2", "vid2-sub", "sub"),
+                        PluginServer("Vidstream-2", "vid2-dub", "dub")
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -505,13 +550,15 @@ internal fun PlayerStreamsSheetContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        PlayerSheetSwitchRow(
-            icon = Icons.Rounded.HighQuality,
-            title = "Auto select stream",
-            subtitle = if (autoSelectStream) "Pick best available server automatically" else "Manual server selection",
-            checked = autoSelectStream,
-            onCheckedChange = onAutoSelectStreamChange
-        )
+        if (!isOfflinePlayback) {
+            PlayerSheetSwitchRow(
+                icon = Icons.Rounded.HighQuality,
+                title = "Auto select stream",
+                subtitle = if (autoSelectStream) "Pick best available server automatically" else "Locked to selected server (no auto-switch)",
+                checked = autoSelectStream,
+                onCheckedChange = onAutoSelectStreamChange
+            )
+        }
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -520,6 +567,22 @@ internal fun PlayerStreamsSheetContent(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
+            if (isOfflinePlayback) {
+                item(key = "offline_playback_status") {
+                    SheetOptionSelectCard(
+                        icon = Icons.Default.DownloadDone,
+                        title = stringResource(R.string.player_offline_storage_title),
+                        subtitle = if (!activeVideoShortLabel.isNullOrBlank()) {
+                            stringResource(R.string.player_offline_storage_desc_quality, activeVideoShortLabel)
+                        } else {
+                            stringResource(R.string.player_offline_storage_desc)
+                        },
+                        trailingBadge = activeVideoShortLabel ?: stringResource(R.string.player_offline_stream_subtitle),
+                        selected = true,
+                        onClick = {}
+                    )
+                }
+            }
             if (videoQualityOptions.size >= 2 && onSelectVideoQuality != null) {
                 item(key = "header_video_quality") {
                     Row(
@@ -727,7 +790,7 @@ internal fun PlayerSubtitlesSheetContent(
                         color = colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             modifier = Modifier
@@ -784,7 +847,7 @@ internal fun PlayerSubtitlesSheetContent(
                             color = colorScheme.surfaceContainer,
                             shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -949,7 +1012,7 @@ internal fun PlayerSubtitlesSheetContent(
                         Surface(
                             color = colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(12.dp))
                         ) {
                             Text(
                                 text = stringResource(R.string.player_hardsub_notice),
@@ -1111,7 +1174,7 @@ internal fun PlayerSubtitlesSheetContent(
                         color = colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -1183,7 +1246,7 @@ internal fun PlayerSubtitlesSheetContent(
                         color = colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -1228,7 +1291,7 @@ internal fun PlayerSubtitlesSheetContent(
                         color = colorScheme.surfaceContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.22f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -1340,7 +1403,7 @@ internal fun PlayerSubtitlesSheetContent(
                         Surface(
                             color = colorScheme.surfaceContainer,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(12.dp))
                         ) {
                             Text(
                                 text = "${captionStyle.font.label} · ${captionStyle.textSize.label} · ${captionStyle.position.label}",
@@ -1397,6 +1460,10 @@ internal fun PlayerAudioSheetContent(
     nightModeSupported: Boolean,
     nightModeUnavailable: Boolean,
     onNightModeToggle: (Boolean) -> Unit,
+    passthroughEnabled: Boolean,
+    passthroughDolbyTrackActive: Boolean,
+    passthroughOutputSupported: Boolean,
+    onPassthroughToggle: (Boolean) -> Unit,
     audioDelayMs: Int,
     onAudioDelayChange: (Int) -> Unit,
     embeddedAudioTracks: List<SheetEmbeddedAudioTrack>,
@@ -1418,6 +1485,14 @@ internal fun PlayerAudioSheetContent(
                 supported = nightModeSupported,
                 unavailable = nightModeUnavailable,
                 onToggle = onNightModeToggle
+            )
+        }
+        item(key = "dolby_passthrough") {
+            DolbyPassthroughRow(
+                enabled = passthroughEnabled,
+                dolbyTrackActive = passthroughDolbyTrackActive,
+                outputSupported = passthroughOutputSupported,
+                onToggle = onPassthroughToggle
             )
         }
         item(key = "audio_delay_sync") {
@@ -1462,6 +1537,63 @@ internal fun PlayerAudioSheetContent(
                 subtitle = subtitleParts,
                 selected = option.isSelected,
                 onClick = { onSelectServerAudio(option.typeKey) }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DolbyPassthroughRow(
+    enabled: Boolean,
+    dolbyTrackActive: Boolean,
+    outputSupported: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (enabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SurroundSound,
+                    contentDescription = null,
+                    tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = stringResource(R.string.player_audio_passthrough),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when {
+                            enabled && dolbyTrackActive -> stringResource(R.string.player_audio_passthrough_active)
+                            enabled && !outputSupported -> stringResource(R.string.player_audio_passthrough_armed)
+                            enabled -> stringResource(R.string.player_audio_passthrough_desc)
+                            else -> stringResource(R.string.player_audio_passthrough_decode_desc)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle
             )
         }
     }
@@ -1648,7 +1780,7 @@ internal fun PlayerSourceSheetContent(
                             color = if (isSelected) colorScheme.primary.copy(alpha = 0.45f)
                             else colorScheme.outlineVariant.copy(alpha = 0.22f)
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1758,7 +1890,7 @@ internal fun PlayerSpeedSheetContent(
                 width = if (isSelected) 1.2.dp else 0.8.dp,
                 color = if (isSelected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.24f)
             ),
-            modifier = modifier
+            modifier = modifier.christmasCardFrame(RoundedCornerShape(14.dp))
         ) {
             Column(
                 modifier = Modifier.padding(vertical = 11.dp, horizontal = 6.dp),
@@ -1793,7 +1925,7 @@ internal fun PlayerSpeedSheetContent(
             color = colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
         ) {
             Row(
                 modifier = Modifier
@@ -1932,7 +2064,7 @@ internal fun PlayerPictureSheetContent(
             color = colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2018,7 +2150,9 @@ internal fun PlayerEnhanceSheetContent(
     onSplitCompareRatioChange: (Float) -> Unit,
     onInspectFullscreen: () -> Unit,
     matchDisplayFrameRate: Boolean,
-    onMatchDisplayFrameRateToggle: (Boolean) -> Unit
+    onMatchDisplayFrameRateToggle: (Boolean) -> Unit,
+    smoothMotion60Fps: Boolean = false,
+    onSmoothMotion60FpsToggle: (Boolean) -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -2033,7 +2167,7 @@ internal fun PlayerEnhanceSheetContent(
                 color = colorScheme.primaryContainer,
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(0.8.dp, colorScheme.primary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(14.dp))
             ) {
                 Text(
                     text = "Active: ${status.detailLabel()}",
@@ -2050,7 +2184,7 @@ internal fun PlayerEnhanceSheetContent(
             color = colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -2105,7 +2239,7 @@ internal fun PlayerEnhanceSheetContent(
             color = colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -2193,7 +2327,7 @@ internal fun PlayerEnhanceSheetContent(
             color = colorScheme.surfaceContainer,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -2277,16 +2411,42 @@ internal fun PlayerEnhanceSheetContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
+                            text = "Smooth 60fps Motion (GPU Flow)",
+                            color = colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Interpolates 24fps anime to 60fps with scene-cut protection",
+                            color = colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = smoothMotion60Fps,
+                        onCheckedChange = onSmoothMotion60FpsToggle
+                    )
+                }
+
+                HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
                             text = "Match Display Refresh Rate",
                             color = colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                "Sync 24fps anime motion to reduce panning stutter"
-                            } else {
-                                "Requires Android 11+ (API 30)"
+                            text = when {
+                                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> "Requires Android 11+ (API 30)"
+                                smoothMotion60Fps -> "Syncs 60fps interpolated output to display"
+                                else -> "Sync 24fps anime motion to reduce panning stutter"
                             },
                             color = colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
@@ -2336,7 +2496,7 @@ private fun SheetOptionSelectCard(
             color = if (selected) colorScheme.primary.copy(alpha = 0.45f)
             else colorScheme.outlineVariant.copy(alpha = 0.22f)
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2418,7 +2578,7 @@ private fun PlayerSheetSwitchRow(
         shape = RoundedCornerShape(16.dp),
         color = colorScheme.surfaceContainer,
         border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.24f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier
@@ -2492,7 +2652,7 @@ private fun PlayerSheetNavRow(
             color = if (highlighted) colorScheme.primary.copy(alpha = 0.45f)
             else colorScheme.outlineVariant.copy(alpha = 0.24f)
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
     ) {
         Row(
             modifier = Modifier

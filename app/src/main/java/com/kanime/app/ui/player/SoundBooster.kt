@@ -38,6 +38,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.kanime.app.R
+import com.kanime.app.ui.theme.christmasCardFrame
 
 internal enum class SoundBoostLevel(val decibels: Int) {
     OFF(0), LOW(3), MEDIUM(6), HIGH(9)
@@ -222,7 +223,7 @@ internal fun NightModeAudioRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (enabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(12.dp))
     ) {
         Row(
             modifier = Modifier
@@ -278,7 +279,7 @@ internal fun AudioDelayControls(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(12.dp))
     ) {
         Row(
             modifier = Modifier

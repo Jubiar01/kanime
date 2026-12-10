@@ -5,6 +5,7 @@ import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeFranchiseSections
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.data.model.Episode
+import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.model.MalCharacter
 import com.kanime.app.data.model.MalCharacterDetails
 import com.kanime.app.data.model.MalLink
@@ -242,29 +243,61 @@ object AnimeRepository {
         return searchOnlineWithSource(query).results
     }
 
-    suspend fun getTrending(): List<Anime> {
-        val online = AnimeCatalogService.getTrending(20)
+    data class HomeFeedResult(
+        val items: List<Anime>,
+        val isLive: Boolean
+    )
+
+    suspend fun fetchTrendingFeed(forceRefresh: Boolean = false): HomeFeedResult {
+        val online = AnimeCatalogService.getTrending(20, forceRefresh = forceRefresh)
+        return HomeFeedResult(items = online, isLive = online.isNotEmpty())
+    }
+
+    suspend fun fetchTopAiringFeed(forceRefresh: Boolean = false): HomeFeedResult {
+        val online = AnimeCatalogService.getTopAiring(20, forceRefresh = forceRefresh)
+        return HomeFeedResult(items = online, isLive = online.isNotEmpty())
+    }
+
+    suspend fun fetchSeasonalFeed(forceRefresh: Boolean = false): HomeFeedResult {
+        val online = AnimeCatalogService.getSeasonal(30, forceRefresh = forceRefresh)
+        return HomeFeedResult(items = online, isLive = online.isNotEmpty())
+    }
+
+    suspend fun getTrending(forceRefresh: Boolean = false): List<Anime> {
+        val online = AnimeCatalogService.getTrending(20, forceRefresh = forceRefresh)
         return if (online.isNotEmpty()) online else sampleAnimes.filter { it.isTrending }
     }
 
-    suspend fun getTopAiring(): List<Anime> {
-        val online = AnimeCatalogService.getTopAiring(20)
+    suspend fun getTopAiring(forceRefresh: Boolean = false): List<Anime> {
+        val online = AnimeCatalogService.getTopAiring(20, forceRefresh = forceRefresh)
         return if (online.isNotEmpty()) online else sampleAnimes.filter { it.isTopAiring }
     }
 
-    suspend fun getSeasonal(): List<Anime> {
-        val online = AnimeCatalogService.getSeasonal(30)
+    suspend fun getSeasonal(forceRefresh: Boolean = false): List<Anime> {
+        val online = AnimeCatalogService.getSeasonal(30, forceRefresh = forceRefresh)
         return if (online.isNotEmpty()) online else sampleAnimes.filter { it.isSeasonal }
     }
 
-    suspend fun browseCatalog(genre: String, status: String, page: Int = 1): List<Anime> {
-        val online = AnimeCatalogService.browseCatalog(genre = genre, status = status, limit = 30, page = page)
+    suspend fun browseCatalog(
+        genre: String,
+        status: String,
+        sort: ExploreSort = ExploreSort.POPULAR,
+        page: Int = 1
+    ): List<Anime> {
+        val online = AnimeCatalogService.browseCatalog(genre = genre, status = status, sort = sort, limit = 30, page = page)
         if (online.isNotEmpty()) return online
         if (page > 1) return emptyList()
         return sampleAnimes.filter { anime ->
             val matchesGenre = genre == "All" || anime.genres.any { it.equals(genre, ignoreCase = true) }
             val matchesStatus = status == "All" || anime.status.equals(status, ignoreCase = true)
-            matchesGenre && matchesStatus
+            val matchesSeason = sort != ExploreSort.SEASONAL || anime.isSeasonal
+            matchesGenre && matchesStatus && matchesSeason
+        }.let { list ->
+            when (sort) {
+                ExploreSort.TRENDING -> list.sortedByDescending { it.isTrending }
+                ExploreSort.TOP_RATED -> list.sortedByDescending { it.score }
+                else -> list
+            }
         }
     }
 

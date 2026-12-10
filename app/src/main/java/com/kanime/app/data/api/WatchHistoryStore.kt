@@ -56,6 +56,22 @@ data class EpisodeProgress(
         get() = (durationMs - positionMs).coerceAtLeast(0L)
 }
 
+/** Snapshot of removed watch-history data for Snackbar Undo restoration. */
+@Immutable
+data class RemovedHistorySnapshot(
+    val entries: List<WatchHistoryEntry>,
+    val positions: Map<String, Pair<Long, Long>>,
+    val watchedKeys: Set<String>,
+)
+
+/** Result of toggling an anime in the saved watchlist, carrying index metadata for Undo. */
+data class WatchlistToggleResult(
+    val anime: Anime,
+    val isNowSaved: Boolean,
+    val previousIndex: Int = -1,
+    val updatedIds: Set<String>,
+)
+
 /**
  * Persists user-saved Watchlist items (no default auto-favorites) and Watch History with exact
  * playback resume timestamps across app restarts.
@@ -167,13 +183,19 @@ object WatchHistoryStore {
     }
 
     @Synchronized
-    fun toggleWatchlist(anime: Anime): Set<String> {
+    fun toggleWatchlist(anime: Anime): Set<String> = toggleWatchlistWithResult(anime).updatedIds
+
+    @Synchronized
+    fun toggleWatchlistWithResult(anime: Anime): WatchlistToggleResult {
         val current = _watchlist.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == anime.id }
+        val isNowSaved: Boolean
         if (existingIdx >= 0) {
             current.removeAt(existingIdx)
+            isNowSaved = false
         } else {
             current.add(0, anime)
+            isNowSaved = true
         }
         val snapshot = current.toList()
         _watchlist.value = snapshot
@@ -185,7 +207,34 @@ object WatchHistoryStore {
                 targetPrefs.edit().putString(KEY_WATCHLIST, encodeWatchlist(snapshot)).apply()
             }
         }
-        return ids
+        return WatchlistToggleResult(
+            anime = anime,
+            isNowSaved = isNowSaved,
+            previousIndex = existingIdx,
+            updatedIds = ids
+        )
+    }
+
+    /** Restores a previously removed anime at [index] (or prepends if out of range) if not already saved. */
+    @Synchronized
+    fun restoreWatchlistItem(anime: Anime, index: Int = 0): Set<String> {
+        val current = _watchlist.value.toMutableList()
+        if (current.none { it.id == anime.id }) {
+            val targetIdx = if (index in 0..current.size) index else 0
+            current.add(targetIdx, anime)
+            val snapshot = current.toList()
+            _watchlist.value = snapshot
+            val ids = snapshot.map { it.id }.toSet()
+            _watchlistIds.value = ids
+            val targetPrefs = prefs
+            if (targetPrefs != null) {
+                persistExecutor.execute {
+                    targetPrefs.edit().putString(KEY_WATCHLIST, encodeWatchlist(snapshot)).apply()
+                }
+            }
+            return ids
+        }
+        return _watchlistIds.value
     }
 
     @Synchronized
@@ -293,40 +342,115 @@ object WatchHistoryStore {
 
     @Synchronized
     fun removeHistoryItem(animeId: String) {
-        val updated = _history.value.filterNot { it.anime.id == animeId }
-        _history.value = updated
+        removeHistoryItemWithSnapshot(animeId)
+    }
+
+    /** Removes one anime's watch history and returns a snapshot so the UI can offer Undo. */
+    @Synchronized
+    fun removeHistoryItemWithSnapshot(animeId: String): RemovedHistorySnapshot? {
+        val removedEntries = _history.value.filter { it.anime.id == animeId }
+        val prefix = "$animeId:"
+        val removedPositions = LinkedHashMap<String, Pair<Long, Long>>()
         val positionsSnapshot = synchronized(episodePositions) {
-            val prefix = "$animeId:"
-            episodePositions.keys.filter { it.startsWith(prefix) }.forEach { episodePositions.remove(it) }
+            val matchingKeys = episodePositions.keys.filter { it.startsWith(prefix) }
+            matchingKeys.forEach { key ->
+                episodePositions.remove(key)?.let { removedPositions[key] = it }
+            }
             LinkedHashMap(episodePositions)
         }
-        val watched = _watchedEpisodeKeys.value.filterNot { it.substringBeforeLast(':') == animeId }.toSet()
+        val removedWatched = _watchedEpisodeKeys.value.filter { it.substringBeforeLast(':') == animeId }.toSet()
+        if (removedEntries.isEmpty() && removedPositions.isEmpty() && removedWatched.isEmpty()) {
+            return null
+        }
+
+        val updated = _history.value.filterNot { it.anime.id == animeId }
+        _history.value = updated
+        val watched = _watchedEpisodeKeys.value - removedWatched
         _watchedEpisodeKeys.value = watched
         publishProgress()
-        val targetPrefs = prefs ?: return
-        persistExecutor.execute {
-            targetPrefs.edit()
-                .putStringSet(KEY_WATCHED_EPISODES, watched)
-                .putString(KEY_HISTORY, encodeHistory(updated))
-                .putString(KEY_EPISODE_POSITIONS, encodeEpisodePositions(positionsSnapshot))
-                .apply()
+        val targetPrefs = prefs
+        if (targetPrefs != null) {
+            persistExecutor.execute {
+                targetPrefs.edit()
+                    .putStringSet(KEY_WATCHED_EPISODES, watched)
+                    .putString(KEY_HISTORY, encodeHistory(updated))
+                    .putString(KEY_EPISODE_POSITIONS, encodeEpisodePositions(positionsSnapshot))
+                    .apply()
+            }
         }
+        return RemovedHistorySnapshot(
+            entries = removedEntries,
+            positions = removedPositions,
+            watchedKeys = removedWatched,
+        )
     }
 
     @Synchronized
     fun clearHistory() {
+        clearHistoryWithSnapshot()
+    }
+
+    /** Clears all watch history and returns a snapshot so the UI can offer Undo. */
+    @Synchronized
+    fun clearHistoryWithSnapshot(): RemovedHistorySnapshot? {
+        val currentEntries = _history.value
+        val currentWatched = _watchedEpisodeKeys.value
+        val currentPositions = synchronized(episodePositions) {
+            LinkedHashMap(episodePositions).also { episodePositions.clear() }
+        }
+        if (currentEntries.isEmpty() && currentWatched.isEmpty() && currentPositions.isEmpty()) {
+            return null
+        }
         _watchedEpisodeKeys.value = emptySet()
         _history.value = emptyList()
-        synchronized(episodePositions) {
-            episodePositions.clear()
-        }
         publishProgress()
+        val targetPrefs = prefs
+        if (targetPrefs != null) {
+            persistExecutor.execute {
+                targetPrefs.edit()
+                    .remove(KEY_WATCHED_EPISODES)
+                    .remove(KEY_HISTORY)
+                    .remove(KEY_EPISODE_POSITIONS)
+                    .apply()
+            }
+        }
+        return RemovedHistorySnapshot(
+            entries = currentEntries,
+            positions = currentPositions,
+            watchedKeys = currentWatched,
+        )
+    }
+
+    /** Restores a previously removed or cleared watch-history snapshot. */
+    @Synchronized
+    fun restoreHistory(snapshot: RemovedHistorySnapshot) {
+        if (snapshot.entries.isEmpty() && snapshot.positions.isEmpty() && snapshot.watchedKeys.isEmpty()) {
+            return
+        }
+        val mergedHistory = (snapshot.entries + _history.value)
+            .distinctBy { it.anime.id }
+            .sortedByDescending { it.watchedAtMs }
+            .take(MAX_HISTORY_ITEMS)
+        _history.value = mergedHistory
+
+        val positionsSnapshot = synchronized(episodePositions) {
+            snapshot.positions.forEach { (k, v) -> episodePositions.putIfAbsent(k, v) }
+            while (episodePositions.size > MAX_EPISODE_POSITIONS) {
+                val oldestKey = episodePositions.keys.firstOrNull() ?: break
+                episodePositions.remove(oldestKey)
+            }
+            LinkedHashMap(episodePositions)
+        }
+        val watched = _watchedEpisodeKeys.value + snapshot.watchedKeys
+        _watchedEpisodeKeys.value = watched
+        publishProgress()
+
         val targetPrefs = prefs ?: return
         persistExecutor.execute {
             targetPrefs.edit()
-                .remove(KEY_WATCHED_EPISODES)
-                .remove(KEY_HISTORY)
-                .remove(KEY_EPISODE_POSITIONS)
+                .putStringSet(KEY_WATCHED_EPISODES, watched)
+                .putString(KEY_HISTORY, encodeHistory(mergedHistory))
+                .putString(KEY_EPISODE_POSITIONS, encodeEpisodePositions(positionsSnapshot))
                 .apply()
         }
     }

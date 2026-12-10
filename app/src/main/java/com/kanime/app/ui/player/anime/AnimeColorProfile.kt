@@ -85,4 +85,20 @@ internal class AnimeLiveRenderState(
     /** `-1f` disables split preview; `0f..1f` sets divider X position (Left = Original, Right = Enhanced). */
     @Volatile
     var splitCompareRatio: Float = splitCompareRatio
+
+    /**
+     * Frame rate of the stream currently playing, published by the player as soon as the video
+     * format is known. The Anime4K quality governor uses it to detect a pipeline that renders
+     * slower than the episode and would otherwise freeze the picture while audio keeps playing.
+     */
+    @Volatile
+    var targetFrameRate: Float = 0f
+
+    /** Active ExoPlayer playback speed so 60fps interpolation matches real-time pace. */
+    @Volatile
+    var playbackSpeed: Float = 1.0f
+
+    /** True if the GPU could not sustain 60fps motion synthesis and bypassed gracefully. */
+    @Volatile
+    var smoothMotionDegraded: Boolean = false
 }

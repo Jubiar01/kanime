@@ -51,9 +51,11 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.model.AnimeSeasonEntry
+import com.kanime.app.ui.theme.ChristmasCardStyle
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 
 /**
@@ -228,6 +230,7 @@ private fun FranchisePosterCard(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(shape)
+                .christmasCardFrame(shape, ChristmasCardStyle.Poster)
                 .background(colorScheme.surfaceContainerHigh)
         ) {
             AsyncImage(

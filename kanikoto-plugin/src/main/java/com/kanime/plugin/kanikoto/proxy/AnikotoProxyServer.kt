@@ -60,7 +60,7 @@ object AnikotoProxyServer {
     private const val MAX_SUBTITLE_ENTRIES = 500
     private const val MAX_SEGMENT_ENTRIES = 50_000
     private const val MAX_PREFIX_SCAN_BYTES = 4096
-    private const val MAX_PRIMARY_ATTEMPTS = 3
+    private const val MAX_PRIMARY_ATTEMPTS = 4
     private const val DEAD_FALLBACK_TTL_MS = 5 * 60_000L
     private const val TS_SYNC_BYTE = 0x47.toByte()
     private const val TS_PACKET_SIZE = 188
@@ -93,7 +93,7 @@ object AnikotoProxyServer {
     internal var fetcher: AnikotoProxyFetcher? = null
 
     @Volatile
-    internal var retryBackoffMs: Long = 150L
+    internal var retryBackoffMs: Long = 250L
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -674,6 +674,7 @@ object AnikotoProxyServer {
             return
         }
         var resp: AnikotoUpstreamResponse? = null
+        var headersSent = false
         try {
             val baseHeaders = buildUpstreamHeaders(referer = target.referer, accept = "*/*", rangeHeader = rangeHeader)
             if (!rangeHeader.isNullOrBlank() || headOnly) {
@@ -700,6 +701,7 @@ object AnikotoProxyServer {
                         append("Access-Control-Allow-Origin: *\r\n")
                         append("Connection: close\r\n\r\n")
                     }
+                    headersSent = true
                     output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                     if (!headOnly && upstreamStream != null) {
                         val buf = ByteArray(64 * 1024)
@@ -723,6 +725,7 @@ object AnikotoProxyServer {
                     append("Access-Control-Allow-Origin: *\r\n")
                     append("Connection: close\r\n\r\n")
                 }
+                headersSent = true
                 output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                 output.flush()
                 return
@@ -776,6 +779,7 @@ object AnikotoProxyServer {
                     append("Access-Control-Allow-Origin: *\r\n")
                     append("Connection: close\r\n\r\n")
                 }
+                headersSent = true
                 output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                 output.flush()
                 return
@@ -802,6 +806,7 @@ object AnikotoProxyServer {
                 append("Access-Control-Allow-Origin: *\r\n")
                 append("Connection: close\r\n\r\n")
             }
+            headersSent = true
             output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
             if (headLen > probe.startOffset) {
                 output.write(headBuf, probe.startOffset, headLen - probe.startOffset)
@@ -815,7 +820,9 @@ object AnikotoProxyServer {
             output.flush()
         } catch (e: Exception) {
             Log.w(TAG, "serveSegment failed for ${target.url}: ${e.message}")
-            sendSimple(output, 502, "Bad Gateway")
+            if (!headersSent) {
+                sendSimple(output, 502, "Bad Gateway")
+            }
         } finally {
             resp?.close()
         }

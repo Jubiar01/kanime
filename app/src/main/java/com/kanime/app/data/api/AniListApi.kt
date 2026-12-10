@@ -1,5 +1,6 @@
 package com.kanime.app.data.api
 
+import com.kanime.app.data.model.ExploreSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -242,11 +243,13 @@ object AniListApi {
 
     // ── Season Now ───────────────────────────────────────────────────────────
 
-    suspend fun getSeasonNow(perPage: Int = 30): AniListSeasonResult {
+    suspend fun getSeasonNow(perPage: Int = 30, forceRefresh: Boolean = false): AniListSeasonResult {
         val (season, seasonYear) = currentSeason()
         val cacheKey = "anilist:season:$season:$seasonYear:$perPage"
-        CatalogCache.get<List<AniListMedia>>(cacheKey)?.let {
-            return AniListSeasonResult(season, seasonYear, it)
+        if (!forceRefresh) {
+            CatalogCache.get<List<AniListMedia>>(cacheKey)?.let {
+                return AniListSeasonResult(season, seasonYear, it)
+            }
         }
 
         val query = """
@@ -273,9 +276,11 @@ object AniListApi {
 
     // ── Trending & Top Airing & Browse Catalog ───────────────────────────────
 
-    suspend fun getTrending(page: Int = 1, perPage: Int = 20): List<AniListMedia> {
+    suspend fun getTrending(page: Int = 1, perPage: Int = 20, forceRefresh: Boolean = false): List<AniListMedia> {
         val cacheKey = "anilist:trending:$page:$perPage"
-        CatalogCache.get<List<AniListMedia>>(cacheKey)?.let { return it }
+        if (!forceRefresh) {
+            CatalogCache.get<List<AniListMedia>>(cacheKey)?.let { return it }
+        }
 
         val query = """
             query (${'$'}page: Int, ${'$'}perPage: Int) {
@@ -298,9 +303,11 @@ object AniListApi {
         return media
     }
 
-    suspend fun getTopAiring(page: Int = 1, perPage: Int = 20): List<AniListMedia> {
+    suspend fun getTopAiring(page: Int = 1, perPage: Int = 20, forceRefresh: Boolean = false): List<AniListMedia> {
         val cacheKey = "anilist:airing:$page:$perPage"
-        CatalogCache.get<List<AniListMedia>>(cacheKey)?.let { return it }
+        if (!forceRefresh) {
+            CatalogCache.get<List<AniListMedia>>(cacheKey)?.let { return it }
+        }
 
         val query = """
             query (${'$'}page: Int, ${'$'}perPage: Int) {
@@ -326,6 +333,7 @@ object AniListApi {
     suspend fun browseCatalog(
         genre: String? = null,
         status: String? = null,
+        sort: ExploreSort = ExploreSort.POPULAR,
         page: Int = 1,
         perPage: Int = 30
     ): List<AniListMedia> {
@@ -336,15 +344,29 @@ object AniListApi {
             "upcoming" -> "NOT_YET_RELEASED"
             else -> null
         }
+        val aniSort = when (sort) {
+            ExploreSort.TRENDING -> "TRENDING_DESC"
+            ExploreSort.TOP_RATED -> "SCORE_DESC"
+            ExploreSort.POPULAR, ExploreSort.SEASONAL -> "POPULARITY_DESC"
+        }
 
-        val cacheKey = "anilist:browse:${normGenre ?: "all"}:${aniStatus ?: "all"}:$page:$perPage"
+        val cacheKey = "anilist:browse:${normGenre ?: "all"}:${aniStatus ?: "all"}:${sort.name}:$page:$perPage"
         CatalogCache.get<List<AniListMedia>>(cacheKey)?.let { return it }
 
         val varDecls = mutableListOf("${'$'}page: Int", "${'$'}perPage: Int")
-        val args = mutableListOf("type: ANIME", "sort: POPULARITY_DESC", "isAdult: false")
+        val args = mutableListOf("type: ANIME", "sort: $aniSort", "isAdult: false")
         val vars = JSONObject().apply {
             put("page", page)
             put("perPage", perPage)
+        }
+        if (sort == ExploreSort.SEASONAL) {
+            val (season, seasonYear) = currentSeason()
+            varDecls.add("${'$'}season: MediaSeason")
+            varDecls.add("${'$'}seasonYear: Int")
+            args.add("season: ${'$'}season")
+            args.add("seasonYear: ${'$'}seasonYear")
+            vars.put("season", season)
+            vars.put("seasonYear", seasonYear)
         }
         if (normGenre != null) {
             varDecls.add("${'$'}genre: String")

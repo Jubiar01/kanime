@@ -55,6 +55,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kanime.app.ui.theme.ChristmasSeekBuffered
+import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
+import com.kanime.app.ui.theme.ChristmasSeekGradientStart
+import com.kanime.app.ui.theme.ChristmasSeekThumbCore
+import com.kanime.app.ui.theme.ChristmasSeekThumbRing
+import com.kanime.app.ui.theme.LocalChristmasTheme
 import java.util.Locale
 import kotlin.math.abs
 
@@ -168,7 +174,8 @@ fun PlayerSeekBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     segments: List<LongRange> = emptyList(),
-    bufferedProvider: () -> Long = { 0L }
+    bufferedProvider: () -> Long = { 0L },
+    onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     val duration = durationProvider().coerceAtLeast(0L)
     val position = positionProvider().coerceAtLeast(0L)
@@ -178,6 +185,11 @@ fun PlayerSeekBar(
     var showRemaining by remember { mutableStateOf(false) }
     val active = scrub != null
     val haptic = LocalHapticFeedback.current
+
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { latestOnScrubbingChanged(false) }
+    }
 
     val fraction = scrub ?: if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
     val bufferedFraction = if (duration > 0L) (buffered.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
@@ -204,6 +216,9 @@ fun PlayerSeekBar(
     val segmentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
     val timeStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
     val onSurface = MaterialTheme.colorScheme.onSurface
+    // Christmas: the played track melts from holly red into candle gold and the thumb becomes a
+    // snowball with a pine ring; buffered layers and segment marks stay soft and readable.
+    val christmas = LocalChristmasTheme.current
 
     val rightText = when {
         active -> (if (deltaMs >= 0L) "+" else "\u2212") + formatPlayerTime(abs(deltaMs))
@@ -263,6 +278,7 @@ fun PlayerSeekBar(
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            latestOnScrubbingChanged(true)
                             scrub = fractionAt(offset.x)
                         },
                         onHorizontalDrag = { change, _ ->
@@ -276,8 +292,12 @@ fun PlayerSeekBar(
                             }
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scrub = null
+                            latestOnScrubbingChanged(false)
                         },
-                        onDragCancel = { scrub = null }
+                        onDragCancel = {
+                            scrub = null
+                            latestOnScrubbingChanged(false)
+                        }
                     )
                 }
         ) {
@@ -296,7 +316,7 @@ fun PlayerSeekBar(
                 )
                 if (bufferedFraction > 0f) {
                     drawRoundRect(
-                        color = bufferedColor,
+                        color = if (christmas) ChristmasSeekBuffered else bufferedColor,
                         topLeft = Offset(inset, top),
                         size = Size(usable * bufferedFraction, h),
                         cornerRadius = radius
@@ -317,12 +337,27 @@ fun PlayerSeekBar(
                     }
                 }
                 if (fraction > 0f) {
-                    drawRoundRect(
-                        color = primary,
-                        topLeft = Offset(inset, top),
-                        size = Size(usable * fraction, h),
-                        cornerRadius = radius
-                    )
+                    if (christmas) {
+                        // Gradient is anchored to the full track so progress reveals it
+                        // proportionally instead of squeezing both colors into the played part.
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(ChristmasSeekGradientStart, ChristmasSeekGradientEnd),
+                                startX = inset,
+                                endX = inset + usable
+                            ),
+                            topLeft = Offset(inset, top),
+                            size = Size(usable * fraction, h),
+                            cornerRadius = radius
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = primary,
+                            topLeft = Offset(inset, top),
+                            size = Size(usable * fraction, h),
+                            cornerRadius = radius
+                        )
+                    }
                 }
                 val thumbCenter = Offset(inset + usable * fraction, size.height / 2f)
                 if (active) {
@@ -332,11 +367,24 @@ fun PlayerSeekBar(
                         center = thumbCenter
                     )
                 }
-                drawCircle(
-                    color = primary,
-                    radius = thumbSize.toPx() / 2f,
-                    center = thumbCenter
-                )
+                if (christmas) {
+                    drawCircle(
+                        color = ChristmasSeekThumbRing,
+                        radius = thumbSize.toPx() / 2f,
+                        center = thumbCenter
+                    )
+                    drawCircle(
+                        color = ChristmasSeekThumbCore,
+                        radius = (thumbSize.toPx() - 2.dp.toPx()) / 2f,
+                        center = thumbCenter
+                    )
+                } else {
+                    drawCircle(
+                        color = primary,
+                        radius = thumbSize.toPx() / 2f,
+                        center = thumbCenter
+                    )
+                }
             }
         }
 

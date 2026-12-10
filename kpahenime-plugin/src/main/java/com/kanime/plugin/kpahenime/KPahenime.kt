@@ -121,15 +121,39 @@ object KPahenime {
         }
     }
 
+    private const val EMPTY_SEARCH_CACHE_TTL_MS = 60_000L
+    private const val CATALOG_INDEX_TTL_MS = 15 * 60_000L
+    private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+    private const val MAX_FIND_API_QUERIES = 4
+
     private class CacheEntry<T>(val at: Long, val value: T)
 
     private val searchCache = ConcurrentHashMap<String, CacheEntry<Pair<List<PahenimeSearchResult>, Int>>>()
+    private val emptySearchCache = ConcurrentHashMap<String, CacheEntry<Pair<List<PahenimeSearchResult>, Int>>>()
     private val seriesCache = ConcurrentHashMap<String, CacheEntry<PahenimeSeriesRecord>>()
     private val metadataCache = ConcurrentHashMap<String, CacheEntry<PahenimeStreamMetadata>>()
+    private val catalogIndexCache = ConcurrentHashMap<String, CacheEntry<List<PahenimeSearchResult>>>()
+    private val findCooldownUntilByOrigin = ConcurrentHashMap<String, Long>()
+    private val catalogFetchLock = Any()
 
-    private fun <T> cacheGet(map: ConcurrentHashMap<*, CacheEntry<T>>, key: Any): T? {
+    internal fun clearCachesForTests() {
+        searchCache.clear()
+        emptySearchCache.clear()
+        seriesCache.clear()
+        metadataCache.clear()
+        catalogIndexCache.clear()
+        findCooldownUntilByOrigin.clear()
+    }
+
+    private fun normalizedBaseUrl(): String = baseUrl.trimEnd('/')
+
+    private fun <T> cacheGet(
+        map: ConcurrentHashMap<*, CacheEntry<T>>,
+        key: Any,
+        ttlMs: Long = CACHE_TTL_MS
+    ): T? {
         val entry = map[key] ?: return null
-        if (System.currentTimeMillis() - entry.at > CACHE_TTL_MS) {
+        if (System.currentTimeMillis() - entry.at > ttlMs) {
             map.remove(key)
             return null
         }
@@ -142,7 +166,7 @@ object KPahenime {
             val port = if (u.port > 0) ":${u.port}" else ""
             "${u.scheme}://${u.host}$port"
         } catch (_: Exception) {
-            baseUrl.trimEnd('/')
+            normalizedBaseUrl()
         }
     }
 
@@ -150,7 +174,7 @@ object KPahenime {
 
     private fun httpGet(
         url: String,
-        referer: String = "$baseUrl/",
+        referer: String = "${normalizedBaseUrl()}/",
         accept: String = "application/json"
     ): HttpResult {
         val rb = Request.Builder()
@@ -160,6 +184,12 @@ object KPahenime {
             .header("Accept", accept)
             .header("Accept-Language", "en-US,en;q=0.9")
             .header("Referer", referer)
+        if (originOf(url) == originOf(normalizedBaseUrl())) {
+            val isHtml = accept.contains("text/html", ignoreCase = true)
+            rb.header("Sec-Fetch-Site", "same-origin")
+                .header("Sec-Fetch-Mode", if (isHtml) "navigate" else "cors")
+                .header("Sec-Fetch-Dest", if (isHtml) "document" else "empty")
+        }
         httpClient.newCall(rb.build()).execute().use { resp ->
             return HttpResult(resp.code, resp.body.string())
         }
@@ -174,12 +204,15 @@ object KPahenime {
             .url(url)
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
             .header("User-Agent", UA)
-            .header("Accept", "application/json")
+            .header("Accept", "application/json, */*")
             .header("Accept-Language", "en-US,en;q=0.9")
             .header("Referer", referer)
             .header("Origin", originOf(url))
             .header("Content-Type", "application/json")
             .header("X-Requested-With", "XMLHttpRequest")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Dest", "empty")
         httpClient.newCall(rb.build()).execute().use { resp ->
             return HttpResult(resp.code, resp.body.string())
         }
@@ -190,9 +223,27 @@ object KPahenime {
     fun testConnection(): Pair<Boolean, String> {
         val start = System.currentTimeMillis()
         return try {
-            val res = httpGet("$baseUrl/api/search?q=frieren&page=1")
+            val base = normalizedBaseUrl()
+            val origin = originOf(base)
+            val cooldownUntil = findCooldownUntilByOrigin[origin] ?: 0L
+            var res = if (cooldownUntil > System.currentTimeMillis()) {
+                httpGet("$base/api/anime?page=1")
+            } else {
+                val payload = JSONObject()
+                    .put("q", "frieren")
+                    .put("page", 1)
+                    .toString()
+                val findRes = httpPostJson("$base/api/catalog/find", payload, "$base/")
+                if (findRes.code == 429) {
+                    findCooldownUntilByOrigin[origin] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                    httpGet("$base/api/anime?page=1")
+                } else {
+                    findRes
+                }
+            }
             val ms = System.currentTimeMillis() - start
-            if (res.code in 200..299 && res.body.contains("\"data\"")) {
+            val trimmed = res.body.trimStart()
+            if (res.code in 200..299 && (res.body.contains("\"data\"") || trimmed.startsWith("["))) {
                 Pair(true, "Online (HTTP ${res.code}) • ${ms}ms")
             } else {
                 Pair(false, "HTTP ${res.code} • ${ms}ms")
@@ -239,9 +290,9 @@ object KPahenime {
                 val native = item.optString("native_title").trim().takeIf { it.isNotBlank() }
                 val displayTitle = english ?: name.ifBlank { romaji ?: native ?: continue }
 
-                val epCount = listOf("episode_count", "episodes_count", "episodeCount")
+                val epCount = listOf("total_episodes", "totalEpisodes", "episode_count", "episodes_count", "episodeCount")
                     .maxOfOrNull { item.optInt(it, 0) } ?: 0
-                val year = listOf("year", "release_year")
+                val year = listOf("year", "release_year", "season_year", "seasonYear")
                     .firstNotNullOfOrNull { k -> item.optInt(k, 0).takeIf { it > 1900 } }
 
                 out.add(
@@ -275,25 +326,264 @@ object KPahenime {
     private fun searchPage(query: String, page: Int = 1): SearchPageResult {
         val clean = query.trim()
         if (clean.isEmpty()) return SearchPageResult(200, emptyList(), 1)
-        val cacheKey = "${clean.lowercase(Locale.ROOT)}|$page"
+        val base = normalizedBaseUrl()
+        val cacheKey = "$base|${clean.lowercase(Locale.ROOT)}|$page"
         cacheGet(searchCache, cacheKey)?.let { return SearchPageResult(200, it.first, it.second) }
+        cacheGet(emptySearchCache, cacheKey, EMPTY_SEARCH_CACHE_TTL_MS)?.let {
+            return SearchPageResult(200, it.first, it.second)
+        }
+
+        val origin = originOf(base)
+        val cooldownUntil = findCooldownUntilByOrigin[origin] ?: 0L
+        if (cooldownUntil > System.currentTimeMillis()) {
+            return SearchPageResult(429, emptyList(), 1)
+        }
 
         return try {
-            val enc = URLEncoder.encode(clean, "UTF-8")
-            val res = httpGet("$baseUrl/api/search?q=$enc&page=$page")
+            val payload = JSONObject()
+                .put("q", clean)
+                .put("page", page)
+                .toString()
+            val res = httpPostJson(
+                url = "$base/api/catalog/find",
+                jsonBody = payload,
+                referer = "$base/"
+            )
+            if (res.code == 429) {
+                findCooldownUntilByOrigin[origin] = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                Log.w(TAG, "search rate-limited HTTP 429 for '$clean' page=$page")
+                return SearchPageResult(429, emptyList(), 1)
+            }
             if (res.code !in 200..299) {
                 Log.w(TAG, "search HTTP ${res.code} for '$clean' page=$page")
                 return SearchPageResult(res.code, emptyList(), 1)
             }
-            val parsed = parseSearchResults(res.body)
+            val normalizedJson = if (res.body.trimStart().startsWith("[")) {
+                JSONObject()
+                    .put("data", JSONArray(res.body))
+                    .put("pagination", JSONObject().put("total_pages", 1))
+                    .toString()
+            } else {
+                res.body
+            }
+            val parsed = parseSearchResults(normalizedJson)
             if (parsed.first.isNotEmpty()) {
                 searchCache[cacheKey] = CacheEntry(System.currentTimeMillis(), parsed)
+            } else {
+                emptySearchCache[cacheKey] = CacheEntry(System.currentTimeMillis(), parsed)
             }
             SearchPageResult(res.code, parsed.first, parsed.second)
         } catch (e: Exception) {
             Log.w(TAG, "search error for '$clean' page=$page: ${e.message}")
             SearchPageResult(0, emptyList(), 1)
         }
+    }
+
+    private val decEntityRegex = Regex("&#(\\d+);")
+    private val hexEntityRegex = Regex("&#x([0-9a-fA-F]+);")
+    private val htmlTagRegex = Regex("<[^>]+>")
+    private val whitespaceRegex = Regex("\\s+")
+
+    private fun unescapeHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        var result = text
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+        if (result.contains("&#")) {
+            result = decEntityRegex.replace(result) { m ->
+                val cp = m.groupValues[1].toIntOrNull()
+                if (cp != null && cp > 0) String(Character.toChars(cp)) else m.value
+            }
+            if (result.contains("&#x", ignoreCase = true)) {
+                result = hexEntityRegex.replace(result) { m ->
+                    val cp = m.groupValues[1].toIntOrNull(16)
+                    if (cp != null && cp > 0) String(Character.toChars(cp)) else m.value
+                }
+            }
+        }
+        return result.replace("&amp;", "&")
+    }
+
+    private fun extractHtmlAttrFast(source: String, attrName: String): String? {
+        if (source.isEmpty()) return null
+        val doublePrefix = "$attrName=\""
+        val singlePrefix = "$attrName='"
+        var quoteChar = '"'
+        var start = source.indexOf(doublePrefix, ignoreCase = true)
+        var prefixLen = doublePrefix.length
+        if (start < 0) {
+            start = source.indexOf(singlePrefix, ignoreCase = true)
+            quoteChar = '\''
+            prefixLen = singlePrefix.length
+        }
+        if (start < 0) return null
+        val valStart = start + prefixLen
+        val valEnd = source.indexOf(quoteChar, valStart)
+        if (valEnd <= valStart) return null
+        return unescapeHtmlEntities(source.substring(valStart, valEnd)).trim().takeIf { it.isNotEmpty() }
+    }
+
+    internal fun parseCatalogIndexHtml(html: String): List<PahenimeSearchResult> {
+        if (html.isBlank()) return emptyList()
+        val byId = LinkedHashMap<String, PahenimeSearchResult>(2048)
+        val marker = "/anime?id="
+        var pos = 0
+        val len = html.length
+        while (true) {
+            val idx = html.indexOf(marker, pos, ignoreCase = true)
+            if (idx < 0) break
+            val idStart = idx + marker.length
+            var idEnd = idStart
+            while (idEnd < len) {
+                val c = html[idEnd]
+                if (c == '"' || c == '\'' || c == '&' || c == '#' || c == ' ' || c == '>') break
+                idEnd++
+            }
+            val rawId = html.substring(idStart, idEnd).trim()
+            val closeAnchor = html.indexOf("</a>", idEnd, ignoreCase = true)
+            val blockEnd = if (closeAnchor >= 0) closeAnchor else minOf(len, idEnd + 512)
+            pos = if (closeAnchor >= 0) closeAnchor + 4 else idEnd + 1
+            if (rawId.isEmpty()) continue
+            val id = if ('%' in rawId) {
+                runCatching { java.net.URLDecoder.decode(rawId, "UTF-8") }.getOrDefault(rawId).trim()
+            } else {
+                rawId
+            }
+            if (id.isEmpty() || byId.containsKey(id)) continue
+
+            val tagStart = html.lastIndexOf("<a", idx, ignoreCase = true)
+            if (tagStart < 0 || idx - tagStart > 256) continue
+            val openEnd = html.indexOf('>', idEnd)
+            val attrs = if (openEnd in tagStart..blockEnd) html.substring(tagStart, openEnd) else ""
+            val inner = if (openEnd >= 0 && openEnd + 1 <= blockEnd) html.substring(openEnd + 1, blockEnd) else ""
+
+            val jpName = extractHtmlAttrFast(inner, "data-jp-name")
+            val enName = extractHtmlAttrFast(inner, "data-en-name")
+                ?: extractHtmlAttrFast(attrs, "title")
+                ?: inner.takeIf { it.isNotBlank() }?.let { body ->
+                    unescapeHtmlEntities(htmlTagRegex.replace(body, " "))
+                        .replace(whitespaceRegex, " ")
+                        .trim()
+                        .takeIf { it.isNotEmpty() }
+                }
+            val primary = enName ?: jpName ?: continue
+            byId[id] = PahenimeSearchResult(
+                id = id,
+                title = jpName ?: primary,
+                englishTitle = enName,
+                romajiTitle = jpName
+            )
+        }
+        return byId.values.toList()
+    }
+
+    private fun fetchCatalogIndex(): List<PahenimeSearchResult> {
+        val base = normalizedBaseUrl()
+        cacheGet(catalogIndexCache, base, CATALOG_INDEX_TTL_MS)?.let { return it }
+        synchronized(catalogFetchLock) {
+            cacheGet(catalogIndexCache, base, CATALOG_INDEX_TTL_MS)?.let { return it }
+            return try {
+                val res = httpGet(
+                    url = "$base/list",
+                    referer = "$base/",
+                    accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                )
+                if (res.code !in 200..299) {
+                    Log.w(TAG, "catalog index HTTP ${res.code}")
+                    return emptyList()
+                }
+                val parsed = parseCatalogIndexHtml(res.body)
+                if (parsed.isNotEmpty()) {
+                    catalogIndexCache[base] = CacheEntry(System.currentTimeMillis(), parsed)
+                }
+                parsed
+            } catch (e: Exception) {
+                Log.w(TAG, "catalog index error: ${e.message}")
+                emptyList()
+            }
+        }
+    }
+
+    private val catalogStopTokens = setOf(
+        "the", "and", "for", "with", "from", "into", "that", "this", "season", "part", "cour"
+    )
+
+    private fun prefilterCatalogCandidates(
+        queryTitle: String,
+        catalog: List<PahenimeSearchResult>
+    ): List<PahenimeSearchResult> {
+        if (catalog.size <= 64) return catalog
+        val rawWords = ArrayList<String>(8)
+        var wordStart = -1
+        for (i in 0..queryTitle.length) {
+            val isWordChar = i < queryTitle.length && queryTitle[i].isLetterOrDigit()
+            if (isWordChar) {
+                if (wordStart < 0) wordStart = i
+            } else if (wordStart >= 0) {
+                if (i - wordStart >= 2) {
+                    rawWords.add(queryTitle.substring(wordStart, i).lowercase(Locale.ROOT))
+                }
+                wordStart = -1
+            }
+        }
+        val strongWords = rawWords.filter { it.length >= 3 && it !in catalogStopTokens }
+        val needles = when {
+            strongWords.isNotEmpty() -> strongWords
+            rawWords.isNotEmpty() -> rawWords
+            else -> {
+                val compact = buildString {
+                    for (ch in queryTitle.lowercase(Locale.ROOT)) {
+                        if (ch.isLetterOrDigit()) append(ch)
+                    }
+                }
+                if (compact.length < 2) return emptyList()
+                val grams = ArrayList<String>(8)
+                val step = if (compact.length >= 3) 3 else 2
+                var g = 0
+                while (g + step <= compact.length && grams.size < 8) {
+                    grams.add(compact.substring(g, g + step))
+                    g++
+                }
+                grams
+            }
+        }
+        val filtered = ArrayList<PahenimeSearchResult>(32)
+        for (item in catalog) {
+            var matched = false
+            for (n in needles) {
+                if (item.title.contains(n, ignoreCase = true) ||
+                    (item.englishTitle?.contains(n, ignoreCase = true) == true) ||
+                    (item.romajiTitle?.contains(n, ignoreCase = true) == true)
+                ) {
+                    matched = true
+                    break
+                }
+            }
+            if (matched) filtered.add(item)
+        }
+        return filtered
+    }
+
+    private fun selectConciseFindQueries(allQueries: List<String>, maxCount: Int = MAX_FIND_API_QUERIES): List<String> {
+        if (allQueries.size <= maxCount) return allQueries
+        val picked = LinkedHashSet<String>(maxCount)
+        allQueries.firstOrNull()?.let { picked.add(it) }
+        // Keep the broad season-stripped query at the end so one fallback hits the base franchise
+        val broad = allQueries.lastOrNull()
+        for (i in 1 until allQueries.size - 1) {
+            if (picked.size >= maxCount - if (broad != null) 1 else 0) break
+            picked.add(allQueries[i])
+        }
+        if (broad != null && picked.size < maxCount) {
+            picked.add(broad)
+        }
+        return picked.toList()
     }
 
     fun search(query: String, page: Int = 1): List<PahenimeSearchResult> = searchPage(query, page).results
@@ -373,11 +663,13 @@ object KPahenime {
     private fun fetchSeries(uuid: String): PahenimeSeriesRecord? {
         val cleanUuid = uuid.trim()
         if (cleanUuid.isEmpty()) return null
-        cacheGet(seriesCache, cleanUuid)?.let { return it }
+        val base = normalizedBaseUrl()
+        val cacheKey = "$base|$cleanUuid"
+        cacheGet(seriesCache, cacheKey)?.let { return it }
 
         return try {
             val enc = URLEncoder.encode(cleanUuid, "UTF-8")
-            val res = httpGet("$baseUrl/api/anime/$enc")
+            val res = httpGet("$base/api/anime/$enc", referer = "$base/anime?id=$enc")
             if (res.code !in 200..299) {
                 Log.w(TAG, "fetchSeries HTTP ${res.code} for $cleanUuid")
                 return null
@@ -385,8 +677,8 @@ object KPahenime {
             val parsed = parseSeriesResponse(res.body, cleanUuid)
             if (parsed != null && parsed.episodes.isNotEmpty()) {
                 val entry = CacheEntry(System.currentTimeMillis(), parsed)
-                seriesCache[cleanUuid] = entry
-                seriesCache[parsed.uuid] = entry
+                seriesCache[cacheKey] = entry
+                seriesCache["$base|${parsed.uuid}"] = entry
             }
             parsed
         } catch (e: Exception) {
@@ -399,19 +691,34 @@ object KPahenime {
         val queries = TitleMatcher.buildSearchQueries(title, limit = 20)
         if (queries.isEmpty()) return null
 
-        val candidates = LinkedHashMap<String, PahenimeSearchResult>()
-        val multiPageQueries = ArrayList<Pair<String, Int>>()
         val attemptedSeriesIds = HashSet<String>()
-
         fun verifyCandidate(item: PahenimeSearchResult): String? {
             if (!attemptedSeriesIds.add(item.id)) return null
             val record = fetchSeries(item.id) ?: return null
             return if (record.episodes.isNotEmpty()) record.uuid else null
         }
 
-        for (query in queries) {
+        // Fast-path when full catalog index is already cached in memory
+        val base = normalizedBaseUrl()
+        cacheGet(catalogIndexCache, base, CATALOG_INDEX_TTL_MS)?.let { cachedCatalog ->
+            val shortlisted = prefilterCatalogCandidates(title, cachedCatalog)
+            val bestCached = TitleMatcher.pickBestMatch(title, shortlisted, minIdentity = 0.42)
+            if (bestCached != null && TitleMatcher.titleIdentityScore(listOf(title), bestCached.allTitles) >= 0.85) {
+                verifyCandidate(bestCached)?.let { return it }
+            }
+        }
+
+        val candidates = LinkedHashMap<String, PahenimeSearchResult>()
+        val multiPageQueries = ArrayList<Pair<String, Int>>()
+        val apiQueries = selectConciseFindQueries(queries, MAX_FIND_API_QUERIES)
+        var blockedOrLimited = false
+
+        for (query in apiQueries) {
             val page = searchPage(query, 1)
-            if (page.httpCode == 429) break
+            if (page.httpCode == 429 || page.httpCode == 403) {
+                blockedOrLimited = true
+                break
+            }
             for (item in page.results) {
                 candidates.putIfAbsent(item.id, item)
             }
@@ -419,7 +726,7 @@ object KPahenime {
                 multiPageQueries.add(query to page.totalPages)
             }
             val early = TitleMatcher.pickBestMatch(title, candidates.values.toList(), minIdentity = 0.42)
-            if (early != null && TitleMatcher.titleIdentityScore(listOf(title), early.allTitles) >= 0.90) {
+            if (early != null && TitleMatcher.titleIdentityScore(listOf(title), early.allTitles) >= 0.85) {
                 verifyCandidate(early)?.let { return it }
             }
         }
@@ -428,16 +735,27 @@ object KPahenime {
             verifyCandidate(candidate)?.let { return it }
         }
 
-        for ((query, totalPages) in multiPageQueries) {
-            val lastPage = minOf(totalPages, MAX_SEARCH_PAGES)
-            for (pageNum in 2..lastPage) {
-                val page = searchPage(query, pageNum)
-                if (page.httpCode == 429) return null
-                for (item in page.results) {
-                    candidates.putIfAbsent(item.id, item)
-                }
-                for (candidate in TitleMatcher.rankMatches(title, page.results, minIdentity = 0.42)) {
-                    verifyCandidate(candidate)?.let { return it }
+        // Fallback to single-request /list catalog index to cover all 20 title variants & 429 cooldowns
+        val catalogItems = fetchCatalogIndex()
+        if (catalogItems.isNotEmpty()) {
+            val shortlisted = prefilterCatalogCandidates(title, catalogItems)
+            for (candidate in TitleMatcher.rankMatches(title, shortlisted, minIdentity = 0.42).take(5)) {
+                verifyCandidate(candidate)?.let { return it }
+            }
+        }
+
+        if (!blockedOrLimited) {
+            for ((query, totalPages) in multiPageQueries) {
+                val lastPage = minOf(totalPages, MAX_SEARCH_PAGES)
+                for (pageNum in 2..lastPage) {
+                    val page = searchPage(query, pageNum)
+                    if (page.httpCode == 429 || page.httpCode == 403) return null
+                    for (item in page.results) {
+                        candidates.putIfAbsent(item.id, item)
+                    }
+                    for (candidate in TitleMatcher.rankMatches(title, page.results, minIdentity = 0.42)) {
+                        verifyCandidate(candidate)?.let { return it }
+                    }
                 }
             }
         }
@@ -621,7 +939,8 @@ object KPahenime {
         }
 
         for (audio in audioModes) {
-            val track = selectAudioTrack(metadata, audio) ?: continue
+            val trackIndex = selectAudioTrack(metadata, audio)?.index
+                ?: if (audio.equals("sub", ignoreCase = true)) 0 else continue
             for (srv in metadata.servers) {
                 for (quality in metadata.resolutions) {
                     val cleanQuality = if (QUALITY_NUM_REGEX.containsMatchIn(quality) &&
@@ -636,7 +955,7 @@ object KPahenime {
                         "pahenime",
                         encEpId,
                         audio,
-                        track.index.toString(),
+                        trackIndex.toString(),
                         URLEncoder.encode(quality, "UTF-8"),
                         URLEncoder.encode(srv.url, "UTF-8"),
                         URLEncoder.encode(srv.name, "UTF-8")
