@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
 import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,8 +53,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +60,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -647,7 +647,7 @@ internal fun SettingsScreenContent(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                             Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                                TextButton(onClick = {
+                                KanimeTextButton(onClick = {
                                     if (CrashHandler.copyToClipboard(context, latestReport)) {
                                         Toast.makeText(context, context.getString(R.string.crash_copied_toast), Toast.LENGTH_SHORT).show()
                                     }
@@ -656,14 +656,14 @@ internal fun SettingsScreenContent(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.crash_copy))
                                 }
-                                TextButton(onClick = {
+                                KanimeTextButton(onClick = {
                                     runCatching { context.startActivity(CrashHandler.shareIntent(context, latestReport)) }
                                 }) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.crash_share))
                                 }
-                                TextButton(onClick = {
+                                KanimeTextButton(onClick = {
                                     CrashHandler.deleteReports(context)
                                     reportsVersion += 1
                                 }) {
@@ -676,7 +676,7 @@ internal fun SettingsScreenContent(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                        TextButton(onClick = {
+                        KanimeTextButton(onClick = {
                             CrashHandler.writeTestReport(context)
                             reportsVersion += 1
                             Toast.makeText(context, context.getString(R.string.crash_test_written), Toast.LENGTH_SHORT).show()
@@ -833,7 +833,7 @@ internal fun SettingsScreenContent(
                                             )
                                         }
                                     }
-                                    FilledTonalButton(
+                                    KanimeTonalButton(
                                         onClick = {
                                             tmdbInput = tmdbApiKey
                                             showTmdbDialog = true
@@ -877,7 +877,7 @@ internal fun SettingsScreenContent(
                                             }
                                         }
                                     }
-                                    FilledTonalButton(
+                                    KanimeTonalButton(
                                         onClick = {
                                             onClearCache()
                                             cacheCleared = true
@@ -929,7 +929,7 @@ internal fun SettingsScreenContent(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                KanimeFilledButton(onClick = {
                     onSaveTmdbKey(tmdbInput)
                     showTmdbDialog = false
                 }) {
@@ -937,7 +937,7 @@ internal fun SettingsScreenContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showTmdbDialog = false }) {
+                KanimeTextButton(onClick = { showTmdbDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

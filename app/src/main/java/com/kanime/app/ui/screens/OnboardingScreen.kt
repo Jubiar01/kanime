@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -50,15 +53,12 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -413,7 +413,7 @@ internal fun OnboardingContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (pagerState.currentPage > STEP_WELCOME) {
-                    IconButton(onClick = { goToStep(pagerState.currentPage - 1) }) {
+                    KanimeIconButton(onClick = { goToStep(pagerState.currentPage - 1) }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -425,7 +425,7 @@ internal fun OnboardingContent(
                 }
 
                 if (pagerState.currentPage < STEP_DONE) {
-                    TextButton(
+                    KanimeTextButton(
                         onClick = onFinish,
                         modifier = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
                     ) {
@@ -1059,7 +1059,7 @@ private fun PluginStepBody(
                         )
                     }
 
-                    IconButton(
+                    KanimeIconButton(
                         onClick = onCheckCatalog,
                         enabled = !isCheckingCatalog && downloadingPluginId == null
                     ) {
@@ -1165,7 +1165,7 @@ private fun PluginStepBody(
                                     }
                                 }
                             } else {
-                                FilledTonalButton(
+                                KanimeTonalButton(
                                     onClick = { onPluginAction(plugin) },
                                     enabled = downloadingPluginId == null,
                                     shape = PillShape
@@ -1277,7 +1277,7 @@ private fun PluginStepBody(
         }
 
         if (!allInstalledAndCurrent) {
-            TextButton(
+            KanimeTextButton(
                 onClick = onLater,
                 modifier = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
             ) {

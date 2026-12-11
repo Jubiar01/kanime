@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -83,14 +85,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -600,7 +600,7 @@ fun DetailScreen(
                 Text("Episode ${deleteConfirmEpisode} will be removed from this device. You can download it again at any time.")
             },
             confirmButton = {
-                TextButton(onClick = {
+                KanimeTextButton(onClick = {
                     val download = DownloadEngine.findByEpisode(anime.id, deleteConfirmEpisode ?: 0)
                     if (download != null) {
                         DownloadEngine.removeDownload(context, download.request.id)
@@ -610,7 +610,7 @@ fun DetailScreen(
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmEpisode = null }) { Text("Cancel") }
+                KanimeTextButton(onClick = { deleteConfirmEpisode = null }) { Text("Cancel") }
             }
         )
     }
@@ -953,7 +953,7 @@ internal fun DetailScreenContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                IconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
+                                KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = stringResource(R.string.action_back),
@@ -969,7 +969,7 @@ internal fun DetailScreenContent(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                                KanimeIconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
@@ -977,7 +977,7 @@ internal fun DetailScreenContent(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
+                                KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                         contentDescription = stringResource(R.string.cd_watchlist),
@@ -985,7 +985,7 @@ internal fun DetailScreenContent(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                IconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                                KanimeIconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Share,
                                         contentDescription = stringResource(R.string.action_share),
@@ -1108,7 +1108,7 @@ internal fun DetailScreenContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                IconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
+                                KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = stringResource(R.string.action_back),
@@ -1124,7 +1124,7 @@ internal fun DetailScreenContent(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                                KanimeIconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
@@ -1132,7 +1132,7 @@ internal fun DetailScreenContent(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
+                                KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
                                     Icon(
                                         imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                         contentDescription = stringResource(R.string.cd_watchlist),
@@ -1140,7 +1140,7 @@ internal fun DetailScreenContent(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                                KanimeIconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Share,
                                         contentDescription = stringResource(R.string.action_share),
@@ -1655,7 +1655,7 @@ private fun DetailSynopsis(
                 maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else collapsedLines,
                 overflow = TextOverflow.Ellipsis
             )
-            TextButton(
+            KanimeTextButton(
                 onClick = onToggleSynopsis,
                 contentPadding = PaddingValues(0.dp),
                 modifier = Modifier.heightIn(min = 36.dp)
@@ -2721,7 +2721,7 @@ private fun SourcePickerSheetBody(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    IconButton(
+                    KanimeIconButton(
                         onClick = { query = "" },
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -3225,7 +3225,7 @@ private fun ThemeSongCard(
             }
             if (!theme.spotifyUrl.isNullOrBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
-                IconButton(onClick = { onSpotifyClick(theme.spotifyUrl) }) {
+                KanimeIconButton(onClick = { onSpotifyClick(theme.spotifyUrl) }) {
                     Icon(
                         imageVector = Icons.Default.MusicNote,
                         contentDescription = "Listen",

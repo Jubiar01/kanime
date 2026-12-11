@@ -62,13 +62,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +70,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderColors
@@ -139,15 +132,6 @@ fun KanimeButton(
     style: KanimeButtonStyle = KanimeButtonStyle.Tonal,
     enabled: Boolean = true
 ) {
-    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!reducedMotion && isPressed && enabled) 0.97f else 1f,
-        animationSpec = KanimeMotion.pressSpring(),
-        label = "ButtonScale"
-    )
-
     val content: @Composable RowScope.() -> Unit = {
         if (icon != null) {
             Icon(
@@ -159,64 +143,35 @@ fun KanimeButton(
         }
         Text(
             text = text,
-            style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
 
-    val baseModifier = modifier
-        .heightIn(min = KanimeSpacing.minTouchTarget)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-
     when (style) {
-        KanimeButtonStyle.Primary -> Button(
+        KanimeButtonStyle.Primary -> KanimeFilledButton(
             onClick = onClick,
             enabled = enabled,
-            shape = PillShape,
-            interactionSource = interactionSource,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            modifier = baseModifier,
+            modifier = modifier,
             content = content
         )
 
-        KanimeButtonStyle.Tonal -> FilledTonalButton(
+        KanimeButtonStyle.Tonal -> KanimeTonalButton(
             onClick = onClick,
             enabled = enabled,
-            shape = PillShape,
-            interactionSource = interactionSource,
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-            ),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            modifier = baseModifier,
+            modifier = modifier,
             content = content
         )
 
-        KanimeButtonStyle.Outlined -> OutlinedButton(
+        KanimeButtonStyle.Outlined -> KanimeOutlinedButton(
             onClick = onClick,
             enabled = enabled,
-            shape = PillShape,
-            interactionSource = interactionSource,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            modifier = baseModifier,
+            modifier = modifier,
             content = content
         )
     }
 }
 
-/**
- * Circular M3 tonal icon button suited for media headers with 48dp accessible touch target.
- */
 @Composable
 fun KanimeMediaIconButton(
     icon: ImageVector,
@@ -239,13 +194,11 @@ fun KanimeMediaIconButton(
         )
     }
 
-    FilledTonalIconButton(
+    KanimeTonalIconButton(
         onClick = onClick,
         enabled = enabled,
         colors = colors,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .size(size)
+        modifier = modifier.size(size)
     ) {
         Icon(
             imageVector = icon,
@@ -255,9 +208,6 @@ fun KanimeMediaIconButton(
     }
 }
 
-/**
- * Clean Material 3 tonal FilterChip with pill silhouette.
- */
 @Composable
 fun KanimeFilterChip(
     label: String,
@@ -266,13 +216,12 @@ fun KanimeFilterChip(
     modifier: Modifier = Modifier,
     leadingIcon: ImageVector? = null
 ) {
-    FilterChip(
+    KanimeChoiceChip(
         selected = selected,
         onClick = onClick,
         label = {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -286,22 +235,7 @@ fun KanimeFilterChip(
                 )
             }
         } else null,
-        shape = PillShape,
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-            selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
-        ),
-        modifier = modifier.heightIn(min = 38.dp)
+        modifier = modifier
     )
 }
 

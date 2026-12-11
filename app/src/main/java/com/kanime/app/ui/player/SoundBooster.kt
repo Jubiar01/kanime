@@ -1,5 +1,8 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimeChoiceChip
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalIconButton
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
@@ -19,14 +22,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
@@ -191,7 +191,7 @@ internal fun SoundBoosterControls(
         Text(stringResource(R.string.player_sound_booster), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SoundBoostLevel.entries.forEach { level ->
-                FilterChip(
+                KanimeChoiceChip(
                     selected = level == selectedLevel,
                     onClick = { onSelect(level) },
                     label = {
@@ -309,7 +309,7 @@ internal fun AudioDelayControls(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                FilledTonalIconButton(
+                KanimeTonalIconButton(
                     onClick = { onOffsetChange((offsetMs - 50).coerceAtLeast(-500)) },
                     enabled = offsetMs > -500,
                     modifier = Modifier.size(34.dp)
@@ -317,11 +317,11 @@ internal fun AudioDelayControls(
                     Icon(Icons.Default.Remove, contentDescription = "Audio -50ms", modifier = Modifier.size(16.dp))
                 }
                 if (offsetMs != 0) {
-                    TextButton(onClick = { onOffsetChange(0) }) {
+                    KanimeTextButton(onClick = { onOffsetChange(0) }) {
                         Text(stringResource(R.string.player_audio_sync_reset), style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                FilledTonalIconButton(
+                KanimeTonalIconButton(
                     onClick = { onOffsetChange((offsetMs + 50).coerceAtMost(500)) },
                     enabled = offsetMs < 500,
                     modifier = Modifier.size(34.dp)

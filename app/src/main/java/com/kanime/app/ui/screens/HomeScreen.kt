@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,11 +31,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -373,7 +373,7 @@ private fun HomeOfflineBanner(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(
+            KanimeTextButton(
                 onClick = onOpenDownloads,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
@@ -382,7 +382,7 @@ private fun HomeOfflineBanner(
                     style = MaterialTheme.typography.labelMedium
                 )
             }
-            TextButton(
+            KanimeTextButton(
                 onClick = onRetryClick,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
@@ -585,7 +585,7 @@ private fun ContinueWatchingCard(
                 )
             }
 
-            IconButton(
+            KanimeIconButton(
                 onClick = onDetailsClick,
                 modifier = Modifier.size(32.dp)
             ) {
