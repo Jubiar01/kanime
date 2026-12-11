@@ -59,6 +59,15 @@ object SubtitleOffsetHelper {
         """^(Dialogue:\s*[^,]+,\s*)(\d+:\d{1,2}:\d{2}\.\d{1,2})(\s*,\s*)(\d+:\d{1,2}:\d{2}\.\d{1,2})(\s*,.*)$""",
         RegexOption.IGNORE_CASE
     )
+    // Same as CUE_TIMING_REGEX but anchored per line and keeps trailing WebVTT cue settings.
+    private val TIMED_CUE_LINE_REGEX = Regex(
+        """^\s*((?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3})(.*)$"""
+    )
+    // {\an8} / {\a6} in SRT text, or line:/position:/region: in WebVTT cue settings = deliberately placed cue.
+    private val POSITIONED_TEXT_REGEX = Regex("""\{\\an?\d""")
+    private val VTT_POSITION_SETTING_REGEX = Regex("""\b(?:line|position|region)\s*:""")
+    private const val SMALL_OVERLAP_TRIM_MS = 250L
+
     private val ASS_DRAWING_TAG_REGEX = Regex("""\{[^}]*\\p[1-9][^}]*\}""")
     private val ASS_DRAWING_SPAN_REGEX = Regex("""\{[^}]*\\p[1-9][^}]*\}.*?(?:\{[^}]*\\p0[^}]*\}|$)""")
     private val ASS_OVERRIDE_BLOCK_REGEX = Regex("""\{[^}]*\}""")
@@ -273,6 +282,152 @@ object SubtitleOffsetHelper {
         return output.joinToString("\n")
     }
 
+    private class NormCue(
+        var startMs: Long,
+        var endMs: Long,
+        val settings: String,
+        val text: String,
+        val positioned: Boolean
+    )
+
+    /**
+     * ExoPlayer/Media3 draws every active cue of a plain SRT/WebVTT track at the same default
+     * spot, so two cues whose times overlap (very common in OpenSubtitles files, e.g. a short
+     * "Mr. Shinpei!" cue starting before the previous sentence has ended) are painted on top of
+     * each other and become unreadable.
+     *
+     * This rewrites the track so no two un-positioned cues are ever active together:
+     *  - a tiny overlap (<= [SMALL_OVERLAP_TRIM_MS]) just ends the earlier cue where the next starts
+     *  - a real overlap becomes a separate cue for the overlapping span containing both texts
+     *    stacked on separate lines (earlier line first)
+     * Cues that carry explicit positioning ({\an8}, WebVTT line:/position:) are left untouched.
+     * Files without any overlap are returned unchanged.
+     */
+    fun normalizeOverlappingCues(content: String, format: SubtitleFormat): String {
+        if (format == SubtitleFormat.ASS || content.isBlank()) return content
+        val clean = stripBom(content).replace("\r\n", "\n").replace('\r', '\n')
+
+        // 1) Split into blank-line separated blocks, parse cue blocks.
+        val extraBlocks = ArrayList<String>()
+        val positionedCues = ArrayList<NormCue>()
+        val flowCues = ArrayList<NormCue>()
+
+        fun handleBlock(block: List<String>) {
+            if (block.isEmpty()) return
+            val timingIdx = block.indexOfFirst { TIMED_CUE_LINE_REGEX.matches(it) }
+            if (timingIdx < 0) {
+                extraBlocks.add(block.joinToString("\n"))
+                return
+            }
+            val m = TIMED_CUE_LINE_REGEX.matchEntire(block[timingIdx]) ?: return
+            val startMs = parseTimestampMs(m.groupValues[1]) ?: return
+            val endMs = parseTimestampMs(m.groupValues[2]) ?: return
+            val settings = m.groupValues[3]
+            val text = block.drop(timingIdx + 1).joinToString("\n").trim()
+            if (text.isEmpty() || endMs <= startMs) return
+            val positioned = POSITIONED_TEXT_REGEX.containsMatchIn(text) ||
+                (format == SubtitleFormat.VTT && VTT_POSITION_SETTING_REGEX.containsMatchIn(settings))
+            val cue = NormCue(startMs, endMs, settings, text, positioned)
+            if (positioned) positionedCues.add(cue) else flowCues.add(cue)
+        }
+
+        val current = ArrayList<String>()
+        for (line in clean.split('\n')) {
+            if (line.isBlank()) {
+                handleBlock(current.toList())
+                current.clear()
+            } else {
+                current.add(line)
+            }
+        }
+        handleBlock(current.toList())
+        if (flowCues.isEmpty()) return content
+
+        // 2) Trim tiny overlaps.
+        val sorted = flowCues.sortedBy { it.startMs }
+        var trimmed = false
+        for (a in sorted.indices) {
+            val cueA = sorted[a]
+            var b = a + 1
+            while (b < sorted.size && sorted[b].startMs < cueA.endMs) {
+                val cueB = sorted[b]
+                if (cueB.startMs > cueA.startMs &&
+                    cueB.endMs >= cueA.endMs &&
+                    cueA.endMs - cueB.startMs <= SMALL_OVERLAP_TRIM_MS
+                ) {
+                    cueA.endMs = cueB.startMs
+                    trimmed = true
+                    break
+                }
+                b++
+            }
+        }
+
+        // 3) Is there still a real overlap?
+        var maxEnd = Long.MIN_VALUE
+        var hasOverlap = false
+        for (cue in sorted) {
+            if (cue.startMs < maxEnd) {
+                hasOverlap = true
+                break
+            }
+            maxEnd = maxOf(maxEnd, cue.endMs)
+        }
+        if (!hasOverlap && !trimmed) return content
+
+        // 4) Sweep over time boundaries; each span shows every cue active in it, stacked.
+        val boundaries = java.util.TreeSet<Long>()
+        sorted.forEach {
+            boundaries.add(it.startMs)
+            boundaries.add(it.endMs)
+        }
+        val points = boundaries.toList()
+        val active = ArrayList<NormCue>()
+        val spans = ArrayList<NormCue>()
+        var nextIdx = 0
+        for (k in 0 until points.size - 1) {
+            val t0 = points[k]
+            val t1 = points[k + 1]
+            while (nextIdx < sorted.size && sorted[nextIdx].startMs <= t0) {
+                active.add(sorted[nextIdx])
+                nextIdx++
+            }
+            active.removeAll { it.endMs <= t0 }
+            if (active.isEmpty()) continue
+            val text = active.map { it.text }.distinct().joinToString("\n")
+            val last = spans.lastOrNull()
+            if (last != null && last.endMs == t0 && last.text == text) {
+                last.endMs = t1
+            } else {
+                spans.add(NormCue(t0, t1, "", text, false))
+            }
+        }
+
+        // 5) Write the track back out in the same format.
+        val all = (spans + positionedCues).sortedBy { it.startMs }
+        val useComma = format != SubtitleFormat.VTT
+        val sb = StringBuilder()
+        if (format == SubtitleFormat.VTT) {
+            val headerBlocks = if (extraBlocks.any { it.trimStart().startsWith("WEBVTT", ignoreCase = true) }) {
+                extraBlocks
+            } else {
+                listOf("WEBVTT") + extraBlocks
+            }
+            sb.append(headerBlocks.joinToString("\n\n")).append("\n\n")
+        }
+        all.forEachIndexed { index, cue ->
+            if (format != SubtitleFormat.VTT) sb.append(index + 1).append('\n')
+            sb.append(formatTimestampMs(cue.startMs, useComma, includeHours = true))
+                .append(" --> ")
+                .append(formatTimestampMs(cue.endMs, useComma, includeHours = true))
+                .append(cue.settings)
+                .append('\n')
+                .append(cue.text)
+                .append("\n\n")
+        }
+        return sb.toString().trimEnd() + "\n"
+    }
+
     /**
      * Shifts every SRT, WebVTT, or ASS cue timing by [offsetMs] and [scale].
      * Positive [offsetMs] delays captions (appear later); negative [offsetMs] advances them (appear earlier).
@@ -406,7 +561,7 @@ object SubtitleOffsetHelper {
         val processed = if (format == SubtitleFormat.ASS) {
             shiftSubtitleText(sanitizeAssText(raw), offsetMs, scale)
         } else {
-            shiftSubtitleText(raw, offsetMs, scale)
+            shiftSubtitleText(normalizeOverlappingCues(raw, format), offsetMs, scale)
         }
         val dir = File(context.cacheDir, "subtitles_shifted").apply { mkdirs() }
         val file = File(dir, "sub_${url.hashCode().toUInt()}_${offsetMs}_${(scale * 10000).toLong()}.${format.ext}")
@@ -427,8 +582,7 @@ object SubtitleOffsetHelper {
         scale: Double = 1.0
     ): Uri {
         val urlPath = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-        val needsAssSanitize = urlPath.endsWith(".ass") || urlPath.endsWith(".ssa")
-        if ((offsetMs == 0L && scale == 1.0 && !needsAssSanitize) || urlPath.endsWith(".m3u8")) {
+        if (urlPath.endsWith(".m3u8")) {
             return Uri.parse(url)
         }
         return preparePlaybackSubtitle(context, url, referer, offsetMs, scale)?.uri ?: Uri.parse(url)

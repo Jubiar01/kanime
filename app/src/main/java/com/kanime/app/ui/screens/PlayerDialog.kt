@@ -412,8 +412,9 @@ internal fun needsLocalSubtitlePreparation(
     if (cleanPath.endsWith(".m3u8")) return false
     if ((offsetMs != 0L || scale != 1.0) && isTargetTrack) return true
     if (cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa")) return true
-    val hasExplicitExt = cleanPath.endsWith(".srt") || cleanPath.endsWith(".vtt")
-    return isTargetTrack && !hasExplicitExt
+    // The active SRT/VTT track is always rewritten locally so overlapping cues are split/stacked
+    // instead of being drawn on top of each other by ExoPlayer's SubtitleView.
+    return isTargetTrack
 }
 
 internal fun formatShortSubtitleLabel(rawLabel: String): String {

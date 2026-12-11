@@ -1079,7 +1079,7 @@ object DownloadEngine {
             val format = SubtitleOffsetHelper.detectSubtitleFormat(raw, sub.url)
             val target = File(subDir, "track$index.${format.ext}")
             val wrote = runCatching {
-                target.writeText(raw, Charsets.UTF_8)
+                target.writeText(SubtitleOffsetHelper.normalizeOverlappingCues(raw, format), Charsets.UTF_8)
                 true
             }.getOrDefault(false)
             if (wrote) {

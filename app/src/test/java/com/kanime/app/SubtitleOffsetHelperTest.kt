@@ -2,6 +2,7 @@ package com.kanime.app
 
 import androidx.media3.common.MimeTypes
 import com.kanime.app.data.plugin.PluginSubtitle
+import com.kanime.app.ui.player.SubtitleFormat
 import com.kanime.app.ui.player.SubtitleOffsetHelper
 import com.kanime.app.ui.screens.detectStreamMimeType
 import com.kanime.app.ui.screens.detectSubtitleMimeType
@@ -177,7 +178,8 @@ class SubtitleOffsetHelperTest {
                 scale = 1.0
             )
         )
-        assertFalse(
+        // Active SRT/VTT tracks are rewritten locally so overlapping cues don't stack on top of each other.
+        assertTrue(
             needsLocalSubtitlePreparation(
                 PluginSubtitle("English", "https://cdn.example.com/eng.vtt"),
                 isTargetTrack = true,
@@ -185,5 +187,117 @@ class SubtitleOffsetHelperTest {
                 scale = 1.0
             )
         )
+        assertFalse(
+            needsLocalSubtitlePreparation(
+                PluginSubtitle("English", "https://cdn.example.com/eng.vtt"),
+                isTargetTrack = false,
+                offsetMs = 0L,
+                scale = 1.0
+            )
+        )
+    }
+
+    @Test
+    fun normalizeOverlappingCues_splitsRealOverlapIntoStackedSpan() {
+        val srt = """
+            1
+            00:00:01,000 --> 00:00:05,000
+            I've got the elders
+            to stay out of that room.
+
+            2
+            00:00:03,000 --> 00:00:06,000
+            Mr. Shinpei!
+        """.trimIndent()
+
+        val out = SubtitleOffsetHelper.normalizeOverlappingCues(srt, SubtitleFormat.SRT)
+        assertEquals(
+            """
+                1
+                00:00:01,000 --> 00:00:03,000
+                I've got the elders
+                to stay out of that room.
+
+                2
+                00:00:03,000 --> 00:00:05,000
+                I've got the elders
+                to stay out of that room.
+                Mr. Shinpei!
+
+                3
+                00:00:05,000 --> 00:00:06,000
+                Mr. Shinpei!
+            """.trimIndent() + "\n",
+            out
+        )
+    }
+
+    @Test
+    fun normalizeOverlappingCues_trimsTinyOverlapInsteadOfStacking() {
+        val srt = """
+            1
+            00:00:01,000 --> 00:00:03,100
+            First
+
+            2
+            00:00:03,000 --> 00:00:05,000
+            Second
+        """.trimIndent()
+
+        val out = SubtitleOffsetHelper.normalizeOverlappingCues(srt, SubtitleFormat.SRT)
+        assertEquals(
+            """
+                1
+                00:00:01,000 --> 00:00:03,000
+                First
+
+                2
+                00:00:03,000 --> 00:00:05,000
+                Second
+            """.trimIndent() + "\n",
+            out
+        )
+    }
+
+    @Test
+    fun normalizeOverlappingCues_leavesCleanAndPositionedTracksUntouched() {
+        val clean = """
+            1
+            00:00:01,000 --> 00:00:02,000
+            One
+
+            2
+            00:00:02,000 --> 00:00:03,000
+            Two
+        """.trimIndent()
+        assertEquals(clean, SubtitleOffsetHelper.normalizeOverlappingCues(clean, SubtitleFormat.SRT))
+
+        val positioned = """
+            1
+            00:00:01,000 --> 00:00:04,000
+            Dialogue
+
+            2
+            00:00:02,000 --> 00:00:03,000
+            {\an8}Sign text
+        """.trimIndent()
+        assertEquals(positioned, SubtitleOffsetHelper.normalizeOverlappingCues(positioned, SubtitleFormat.SRT))
+    }
+
+    @Test
+    fun normalizeOverlappingCues_keepsWebVttHeaderAndFormat() {
+        val vtt = """
+            WEBVTT
+
+            00:01.000 --> 00:05.000
+            Long line
+
+            00:03.000 --> 00:04.000
+            Short
+        """.trimIndent()
+        val out = SubtitleOffsetHelper.normalizeOverlappingCues(vtt, SubtitleFormat.VTT)
+        assertTrue(out.startsWith("WEBVTT\n\n"))
+        assertTrue(out.contains("00:00:03.000 --> 00:00:04.000\nLong line\nShort"))
+        assertFalse(out.contains(","))
     }
 }
