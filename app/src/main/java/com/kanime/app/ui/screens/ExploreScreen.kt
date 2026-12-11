@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeChoiceChip
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -48,16 +51,13 @@ import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -558,7 +558,7 @@ private fun ExploreSortDropdownChip(
     var expanded by remember { mutableStateOf(false) }
     val isNonDefault = selectedSort != ExploreSort.POPULAR
     Box {
-        FilterChip(
+        KanimeChoiceChip(
             selected = isNonDefault,
             onClick = { expanded = true },
             label = {
@@ -576,6 +576,7 @@ private fun ExploreSortDropdownChip(
                     modifier = Modifier.size(18.dp)
                 )
             },
+            showCheck = false,
             shape = PillShape,
             colors = FilterChipDefaults.filterChipColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -661,7 +662,7 @@ private fun ExploreSearchHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isSearchActive || searchQuery.isNotBlank()) {
-                IconButton(onClick = onBackOrExit) {
+                KanimeIconButton(onClick = onBackOrExit) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.action_back),
@@ -719,7 +720,7 @@ private fun ExploreSearchHeader(
                 )
             }
             if (searchQuery.isNotEmpty()) {
-                IconButton(onClick = onClearQuery) {
+                KanimeIconButton(onClick = onClearQuery) {
                     Icon(
                         imageVector = Icons.Default.Clear,
                         contentDescription = stringResource(R.string.action_clear),
@@ -779,7 +780,7 @@ private fun SearchSuggestionsPane(
                             fontWeight = FontWeight.SemiBold,
                             color = colorScheme.onSurface
                         )
-                        TextButton(onClick = onClearRecent) {
+                        KanimeTextButton(onClick = onClearRecent) {
                             Text(
                                 text = stringResource(R.string.explore_clear_recent),
                                 style = MaterialTheme.typography.labelLarge,
@@ -1011,7 +1012,7 @@ private fun RecentSearchSuggestionRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        IconButton(onClick = onFill) {
+        KanimeIconButton(onClick = onFill) {
             Icon(
                 imageVector = Icons.Default.NorthWest,
                 contentDescription = stringResource(R.string.explore_fill_query),
@@ -1019,7 +1020,7 @@ private fun RecentSearchSuggestionRow(
                 modifier = Modifier.size(18.dp)
             )
         }
-        IconButton(onClick = onRemove) {
+        KanimeIconButton(onClick = onRemove) {
             Icon(
                 imageVector = Icons.Default.Close,
                 contentDescription = stringResource(R.string.explore_remove_recent),
@@ -1197,7 +1198,7 @@ private fun AnimeSearchSuggestionCard(
             }
 
             if (onFillTitle != null) {
-                IconButton(onClick = { onFillTitle(anime.title) }) {
+                KanimeIconButton(onClick = { onFillTitle(anime.title) }) {
                     Icon(
                         imageVector = Icons.Default.NorthWest,
                         contentDescription = stringResource(R.string.explore_fill_query),

@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
 import android.content.res.Configuration
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,15 +43,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -300,7 +300,7 @@ internal fun WatchlistScreenContent(
                     )
 
                     if (showClearAction) {
-                        TextButton(
+                        KanimeTextButton(
                             onClick = {
                                 if (activeTab == LibraryTab.HISTORY) {
                                     showClearHistoryDialog = true
@@ -361,7 +361,7 @@ internal fun WatchlistScreenContent(
                 }
 
                 if (!showHeaderTitle && showClearAction) {
-                    IconButton(
+                    KanimeIconButton(
                         onClick = {
                             if (activeTab == LibraryTab.HISTORY) {
                                 showClearHistoryDialog = true
@@ -553,7 +553,7 @@ internal fun WatchlistScreenContent(
                                 modifier = Modifier.weight(1f)
                             )
                             if (failedCount > 0) {
-                                TextButton(
+                                KanimeTextButton(
                                     onClick = onRetryFailedDownloads,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                 ) {
@@ -668,7 +668,7 @@ internal fun WatchlistScreenContent(
             title = { Text(stringResource(R.string.library_clear_history_title)) },
             text = { Text(stringResource(R.string.library_clear_history_body)) },
             confirmButton = {
-                Button(onClick = {
+                KanimeFilledButton(onClick = {
                     onClearHistory()
                     showClearHistoryDialog = false
                 }) {
@@ -676,7 +676,7 @@ internal fun WatchlistScreenContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearHistoryDialog = false }) {
+                KanimeTextButton(onClick = { showClearHistoryDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -692,7 +692,7 @@ internal fun WatchlistScreenContent(
             title = { Text(stringResource(R.string.library_clear_downloads_title)) },
             text = { Text(stringResource(R.string.library_clear_downloads_body, formatDownloadBytes(totalBytes))) },
             confirmButton = {
-                Button(
+                KanimeFilledButton(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -706,7 +706,7 @@ internal fun WatchlistScreenContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDownloadsDialog = false }) {
+                KanimeTextButton(onClick = { showClearDownloadsDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -721,7 +721,7 @@ internal fun WatchlistScreenContent(
             title = { Text(stringResource(R.string.library_delete_download_title)) },
             text = { Text(stringResource(R.string.library_delete_download_body, target.animeTitle, target.episodeNumber)) },
             confirmButton = {
-                Button(
+                KanimeFilledButton(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -735,7 +735,7 @@ internal fun WatchlistScreenContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteDownloadTarget = null }) {
+                KanimeTextButton(onClick = { deleteDownloadTarget = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -932,7 +932,7 @@ private fun DownloadedEpisodeCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(
+                    KanimeIconButton(
                         onClick = onRemoveClick,
                         modifier = Modifier.size(34.dp)
                     ) {
@@ -943,7 +943,7 @@ private fun DownloadedEpisodeCard(
                             modifier = Modifier.size(17.dp)
                         )
                     }
-                    IconButton(
+                    KanimeIconButton(
                         onClick = onDetailsClick,
                         modifier = Modifier.size(34.dp)
                     ) {
@@ -1114,7 +1114,7 @@ private fun WatchHistoryCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(
+                KanimeIconButton(
                     onClick = onRemoveClick,
                     modifier = Modifier.size(36.dp)
                 ) {
@@ -1125,7 +1125,7 @@ private fun WatchHistoryCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(
+                KanimeIconButton(
                     onClick = onDetailsClick,
                     modifier = Modifier.size(36.dp)
                 ) {

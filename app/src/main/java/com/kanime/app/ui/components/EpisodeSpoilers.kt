@@ -1,7 +1,6 @@
 package com.kanime.app.ui.components
 
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -46,7 +45,7 @@ internal fun ProvideEpisodeSpoilers(content: @Composable () -> Unit) {
 internal fun RevealEpisodeButton(animeId: String, number: Int, modifier: Modifier = Modifier) {
     val spoilers = LocalEpisodeSpoilers.current
     val label = stringResource(R.string.episode_reveal_details, number)
-    TextButton(
+    KanimeTextButton(
         onClick = { spoilers.reveal(animeId, number) },
         modifier = modifier.semantics { contentDescription = label }
     ) {

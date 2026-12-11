@@ -1,5 +1,9 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
 import android.content.res.Configuration
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,16 +57,12 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -71,7 +71,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -329,7 +328,7 @@ fun PluginsScreen(
             },
             text = { Text(stringResource(R.string.plugins_uninstall_body)) },
             confirmButton = {
-                Button(
+                KanimeFilledButton(
                     onClick = {
                         pluginToUninstall = null
                         testResults.remove(target.id)
@@ -344,7 +343,7 @@ fun PluginsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pluginToUninstall = null }) {
+                KanimeTextButton(onClick = { pluginToUninstall = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -394,7 +393,7 @@ fun PluginsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                KanimeFilledButton(onClick = {
                     val p = target
                     pluginToUpdate = null
                     startPluginDownload(p)
@@ -403,7 +402,7 @@ fun PluginsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pluginToUpdate = null }) {
+                KanimeTextButton(onClick = { pluginToUpdate = null }) {
                     Text(stringResource(R.string.action_later))
                 }
             }
@@ -429,7 +428,7 @@ fun PluginsScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
+                KanimeFilledButton(onClick = {
                     if (jsonInputText.isNotBlank()) {
                         val res = PluginManager.addPluginFromJson(context, jsonInputText)
                         if (res.isSuccess) {
@@ -445,7 +444,7 @@ fun PluginsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddJsonDialog = false }) {
+                KanimeTextButton(onClick = { showAddJsonDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -484,7 +483,7 @@ fun PluginsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { showConfigDialog = false }) {
+                KanimeFilledButton(onClick = { showConfigDialog = false }) {
                     Text(stringResource(R.string.action_done))
                 }
             }
@@ -762,7 +761,7 @@ internal fun WhatsNewSheetBody(
                             }
 
                             if (plugin.hasUpdate) {
-                                Button(
+                                KanimeFilledButton(
                                     onClick = { onUpdatePlugin(plugin) },
                                     enabled = downloadingPluginId == null,
                                     shape = PillShape
@@ -909,7 +908,7 @@ internal fun PluginsScreenContent(
         topBar = {
             KanimeTopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    KanimeIconButton(onClick = onBackClick) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -940,7 +939,7 @@ internal fun PluginsScreenContent(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onCheckUpdates, enabled = !isCheckingCatalog) {
+                    KanimeIconButton(onClick = onCheckUpdates, enabled = !isCheckingCatalog) {
                         if (isCheckingCatalog) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
@@ -955,7 +954,7 @@ internal fun PluginsScreenContent(
                             )
                         }
                     }
-                    IconButton(onClick = onAddJsonClick) {
+                    KanimeIconButton(onClick = onAddJsonClick) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = stringResource(R.string.plugins_add_json),
@@ -1140,7 +1139,7 @@ private fun PluginsOverview(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        FilledTonalButton(
+                        KanimeTonalButton(
                             onClick = { onUpdateDetailsClick(p) },
                             shape = PillShape
                         ) {
@@ -1173,7 +1172,7 @@ private fun PluginsEmptyState(onAddJsonClick: () -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
-        TextButton(onClick = onAddJsonClick) {
+        KanimeTextButton(onClick = onAddJsonClick) {
             Text(stringResource(R.string.plugins_add_json))
         }
     }
@@ -1341,7 +1340,7 @@ private fun PluginCard(
                     verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                 ) {
                     when {
-                        plugin.hasUpdate -> Button(
+                        plugin.hasUpdate -> KanimeFilledButton(
                             onClick = onUpdateDetails,
                             shape = PillShape,
                             enabled = !anyDownloading,
@@ -1352,7 +1351,7 @@ private fun PluginCard(
                             Text(stringResource(R.string.action_update))
                         }
 
-                        plugin.isApkDownloaded -> Button(
+                        plugin.isApkDownloaded -> KanimeFilledButton(
                             onClick = onInstall,
                             shape = PillShape,
                             modifier = Modifier.fillMaxWidth()
@@ -1362,7 +1361,7 @@ private fun PluginCard(
                             Text(stringResource(R.string.action_install))
                         }
 
-                        else -> Button(
+                        else -> KanimeFilledButton(
                             onClick = onDownload,
                             enabled = !anyDownloading,
                             shape = PillShape,
@@ -1471,7 +1470,7 @@ private fun PluginCard(
                         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                     ) {
                         if (plugin.isInstalled) {
-                            FilledTonalButton(
+                            KanimeTonalButton(
                                 onClick = onTestConnection,
                                 enabled = !isTesting,
                                 shape = PillShape
@@ -1489,7 +1488,7 @@ private fun PluginCard(
                                 Text(stringResource(if (isTesting) R.string.plugins_testing else R.string.plugins_test_connection))
                             }
                             if (plugin.isVideoPlugin) {
-                                FilledTonalButton(onClick = onConfigure, shape = PillShape) {
+                                KanimeTonalButton(onClick = onConfigure, shape = PillShape) {
                                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.plugins_configure))
@@ -1497,7 +1496,7 @@ private fun PluginCard(
                             }
                         }
                         if (plugin.isInstalled || plugin.isApkDownloaded) {
-                            TextButton(
+                            KanimeTextButton(
                                 onClick = onUninstall,
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                             ) {

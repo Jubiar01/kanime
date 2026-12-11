@@ -1,5 +1,9 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimeTonalButton
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeControlChip
+import com.kanime.app.ui.components.KanimeIconButton
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -8,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -317,7 +322,9 @@ fun KanimePortraitPlayerScreen(
                             metrics = metrics,
                             onQualityClick = onQualityClick,
                             onSubtitlesClick = onSubtitlesClick,
-                            onSpeedClick = onSpeedClick
+                            onSpeedClick = onSpeedClick,
+                            subtitlesActive = state.currentSubtitleLabel != "Off",
+                            speedActive = kotlin.math.abs(state.playbackSpeed - 1f) > 0.01f
                         )
 
                         PrimaryActionButtonsRow(
@@ -414,7 +421,9 @@ fun KanimePortraitPlayerScreen(
                                 metrics = metrics,
                                 onQualityClick = onQualityClick,
                                 onSubtitlesClick = onSubtitlesClick,
-                                onSpeedClick = onSpeedClick
+                                onSpeedClick = onSpeedClick,
+                                subtitlesActive = state.currentSubtitleLabel != "Off",
+                                speedActive = kotlin.math.abs(state.playbackSpeed - 1f) > 0.01f
                             )
                         }
 
@@ -541,7 +550,7 @@ private fun PlayerTopAppBar(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onBack) {
+        KanimeIconButton(onClick = onBack) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
@@ -564,7 +573,7 @@ private fun PlayerTopAppBar(
 
         Row(horizontalArrangement = Arrangement.spacedBy(iconSpacing)) {
             if (onWatchTogetherClick != null) {
-                IconButton(onClick = onWatchTogetherClick) {
+                KanimeIconButton(onClick = onWatchTogetherClick) {
                     Icon(
                         imageVector = Icons.Rounded.Group,
                         contentDescription = stringResource(R.string.watch_together_title),
@@ -576,21 +585,21 @@ private fun PlayerTopAppBar(
                     )
                 }
             }
-            IconButton(onClick = onCastClick) {
+            KanimeIconButton(onClick = onCastClick) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
                     contentDescription = "Cast",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onSettingsClick) {
+            KanimeIconButton(onClick = onSettingsClick) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Settings",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onFullscreenClick) {
+            KanimeIconButton(onClick = onFullscreenClick) {
                 Icon(
                     imageVector = Icons.Rounded.Fullscreen,
                     contentDescription = "Fullscreen",
@@ -642,7 +651,7 @@ private fun VideoControlsOverlay(
             horizontalArrangement = Arrangement.spacedBy(transportSpacing),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onRewind10) {
+            KanimeIconButton(onClick = onRewind10) {
                 Icon(
                     imageVector = Icons.Rounded.Replay10,
                     contentDescription = "Rewind 10 seconds",
@@ -667,7 +676,7 @@ private fun VideoControlsOverlay(
                 }
             }
 
-            IconButton(onClick = onForward10) {
+            KanimeIconButton(onClick = onForward10) {
                 Icon(
                     imageVector = Icons.Rounded.Forward10,
                     contentDescription = "Forward 10 seconds",
@@ -811,10 +820,12 @@ private fun QuickControlChipsRow(
     metrics: PlayerResponsiveMetrics,
     onQualityClick: () -> Unit,
     onSubtitlesClick: () -> Unit,
-    onSpeedClick: () -> Unit
+    onSpeedClick: () -> Unit,
+    subtitlesActive: Boolean = false,
+    speedActive: Boolean = false
 ) {
-    // On narrow phones or large accessibility font scales, allow smooth horizontal scroll so chips never clip
-    if (metrics.isCompactWidth || metrics.isLargeFont) {
+    val compact = metrics.isCompactWidth
+    if (compact || metrics.isLargeFont) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -824,17 +835,23 @@ private fun QuickControlChipsRow(
             ControlDropdownChip(
                 icon = Icons.Rounded.Hd,
                 label = qualityLabel,
-                onClick = onQualityClick
+                onClick = onQualityClick,
+                compact = compact,
+                active = true
             )
             ControlDropdownChip(
                 icon = Icons.Rounded.ClosedCaption,
                 label = subtitleLabel,
-                onClick = onSubtitlesClick
+                onClick = onSubtitlesClick,
+                compact = compact,
+                active = subtitlesActive
             )
             ControlDropdownChip(
                 icon = Icons.Rounded.Speed,
-                label = if (metrics.isCompactWidth) compactSpeedLabel else speedLabel,
-                onClick = onSpeedClick
+                label = if (compact) compactSpeedLabel else speedLabel,
+                onClick = onSpeedClick,
+                compact = compact,
+                active = speedActive
             )
         }
     } else {
@@ -846,18 +863,21 @@ private fun QuickControlChipsRow(
                 icon = Icons.Rounded.Hd,
                 label = qualityLabel,
                 onClick = onQualityClick,
+                active = true,
                 modifier = Modifier.weight(1f)
             )
             ControlDropdownChip(
                 icon = Icons.Rounded.ClosedCaption,
                 label = subtitleLabel,
                 onClick = onSubtitlesClick,
+                active = subtitlesActive,
                 modifier = Modifier.weight(1.08f)
             )
             ControlDropdownChip(
                 icon = Icons.Rounded.Speed,
                 label = speedLabel,
                 onClick = onSpeedClick,
+                active = speedActive,
                 modifier = Modifier.weight(1.12f)
             )
         }
@@ -869,44 +889,18 @@ private fun ControlDropdownChip(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    active: Boolean = false
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    Surface(
+    KanimeControlChip(
+        icon = icon,
+        label = label,
         onClick = onClick,
-        modifier = modifier.heightIn(min = 38.dp),
-        shape = CircleShape,
-        color = colorScheme.surfaceContainerLow,
-        contentColor = colorScheme.onSurface
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                fontFamily = GeistFontFamily,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.width(2.dp))
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
+        modifier = modifier,
+        compact = compact,
+        active = active
+    )
 }
 
 @Composable
@@ -917,75 +911,48 @@ private fun PrimaryActionButtonsRow(
     onNextEpisodeClick: () -> Unit
 ) {
     val buttonSpacing = if (metrics.isCompactWidth) 8.dp else 12.dp
-    val minHeight = if (metrics.isCompactWidth) 44.dp else 48.dp
-    val labelSize = if (metrics.isCompactWidth) 13.sp else 14.sp
-    val colorScheme = MaterialTheme.colorScheme
+    val horizontalPadding = if (metrics.isCompactWidth) 12.dp else 16.dp
+    val contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(buttonSpacing)
     ) {
-        Surface(
+        KanimeFilledButton(
             onClick = onEpisodeListClick,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = minHeight),
-            shape = CircleShape,
-            color = colorScheme.primaryContainer,
-            contentColor = colorScheme.onPrimaryContainer
+            modifier = Modifier.weight(1f),
+            contentPadding = contentPadding
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Episodes",
-                    fontFamily = GeistFontFamily,
-                    fontSize = labelSize,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Episodes",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        Surface(
+        KanimeTonalButton(
             onClick = onNextEpisodeClick,
             enabled = hasNextEpisode,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = minHeight),
-            shape = CircleShape,
-            color = colorScheme.surfaceContainerHigh,
-            contentColor = if (hasNextEpisode) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.42f)
+            modifier = Modifier.weight(1f),
+            contentPadding = contentPadding
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FastForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Next",
-                    fontFamily = GeistFontFamily,
-                    fontSize = labelSize,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.FastForward,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Next",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

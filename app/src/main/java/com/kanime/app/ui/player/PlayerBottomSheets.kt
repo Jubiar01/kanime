@@ -1,5 +1,11 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimeChoiceChip
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
+import com.kanime.app.ui.components.KanimeTonalIconButton
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -77,15 +83,9 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SettingsOverscan
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
@@ -93,7 +93,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -907,7 +906,7 @@ internal fun PlayerSubtitlesSheetContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     listOf(-1000L to "-1s", -100L to "-0.1s", 100L to "+0.1s", 1000L to "+1s").forEach { (step, label) ->
-                                        FilledTonalButton(
+                                        KanimeTonalButton(
                                             onClick = { onShiftDelay(step) },
                                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                                             modifier = Modifier
@@ -929,7 +928,7 @@ internal fun PlayerSubtitlesSheetContent(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Button(
+                                    KanimeFilledButton(
                                         onClick = onSyncToLine,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                         modifier = Modifier
@@ -945,7 +944,7 @@ internal fun PlayerSubtitlesSheetContent(
                                             maxLines = 1
                                         )
                                     }
-                                    FilledTonalButton(
+                                    KanimeTonalButton(
                                         onClick = onAutoSync,
                                         enabled = !isAutoSyncing,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -989,7 +988,7 @@ internal fun PlayerSubtitlesSheetContent(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                FilterChip(
+                                KanimeChoiceChip(
                                     selected = secondarySubtitleTrack == null,
                                     onClick = { onSelectSecondaryTrack(null) },
                                     label = { Text(stringResource(R.string.player_subtitle_dual_off)) },
@@ -997,7 +996,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 )
                                 secondaryPool.forEach { trackLang ->
                                     val selected = secondarySubtitleTrack.equals(trackLang, ignoreCase = true)
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = selected,
                                         onClick = { onSelectSecondaryTrack(if (selected) null else trackLang) },
                                         label = { Text(formatShortSubtitleLabel(trackLang)) },
@@ -1188,7 +1187,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionFont.entries.forEach { font ->
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = captionStyle.font == font,
                                         onClick = { onUpdateCaptionStyle { it.copy(font = font) } },
                                         label = { Text(font.label) },
@@ -1258,7 +1257,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionTextSize.entries.forEach { size ->
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = captionStyle.textSize == size,
                                         onClick = { onUpdateCaptionStyle { it.copy(textSize = size) } },
                                         label = { Text(size.label, maxLines = 1) },
@@ -1274,7 +1273,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionPosition.entries.forEach { pos ->
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = captionStyle.position == pos,
                                         onClick = { onUpdateCaptionStyle { it.copy(position = pos) } },
                                         label = { Text(pos.label, maxLines = 1) },
@@ -1352,7 +1351,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionEdgeStyle.entries.forEach { edge ->
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = captionStyle.edgeStyle == edge,
                                         onClick = { onUpdateCaptionStyle { it.copy(edgeStyle = edge) } },
                                         label = { Text(edge.label) },
@@ -1367,7 +1366,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionBackground.entries.forEach { bg ->
-                                    FilterChip(
+                                    KanimeChoiceChip(
                                         selected = captionStyle.background == bg,
                                         onClick = { onUpdateCaptionStyle { it.copy(background = bg) } },
                                         label = { Text(bg.label, maxLines = 1) },
@@ -1638,7 +1637,7 @@ internal fun PlayerSourceSheetContent(
                 "Installed" to "Installed ($installedCount)",
                 "All Plugins" to "All (${availablePlugins.size})"
             ).forEach { (tabKey, tabLabel) ->
-                FilterChip(
+                KanimeChoiceChip(
                     selected = sourceFilterTab == tabKey,
                     onClick = { onSelectFilterTab(tabKey) },
                     label = { Text(tabLabel, maxLines = 1) },
@@ -1689,7 +1688,7 @@ internal fun PlayerSourceSheetContent(
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(
+                    KanimeIconButton(
                         onClick = { onSearchQueryChange("") },
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -1934,7 +1933,7 @@ internal fun PlayerSpeedSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FilledTonalIconButton(
+                KanimeTonalIconButton(
                     onClick = {
                         val next = ((playbackSpeed - 0.25f).coerceIn(0.5f, 2.0f) * 100f).toInt() / 100f
                         onSelectSpeed(next)
@@ -1962,7 +1961,7 @@ internal fun PlayerSpeedSheetContent(
                     )
                 }
 
-                FilledTonalIconButton(
+                KanimeTonalIconButton(
                     onClick = {
                         val next = ((playbackSpeed + 0.25f).coerceIn(0.5f, 2.0f) * 100f).toInt() / 100f
                         onSelectSpeed(next)
@@ -2217,7 +2216,7 @@ internal fun PlayerEnhanceSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AnimeUpscaleQuality.entries.forEach { preset ->
-                            FilterChip(
+                            KanimeChoiceChip(
                                 selected = animeUpscaleQuality == preset,
                                 onClick = { onSelectQualityPreset(preset) },
                                 label = { Text(preset.label) },
@@ -2272,7 +2271,7 @@ internal fun PlayerEnhanceSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AnimeSharpenStrength.entries.forEach { level ->
-                            FilterChip(
+                            KanimeChoiceChip(
                                 selected = animeSharpenStrength == level,
                                 onClick = { onSelectSharpenStrength(level) },
                                 label = { Text(level.label) },
@@ -2341,7 +2340,7 @@ internal fun PlayerEnhanceSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AnimeColorProfile.entries.forEach { profile ->
-                        FilterChip(
+                        KanimeChoiceChip(
                             selected = animeColorProfile == profile,
                             onClick = { onSelectColorProfile(profile) },
                             label = { Text(profile.label) },
@@ -2396,7 +2395,7 @@ internal fun PlayerEnhanceSheetContent(
                         )
                         Text("Enh", style = MaterialTheme.typography.labelSmall, color = colorScheme.primary)
                     }
-                    TextButton(
+                    KanimeTextButton(
                         onClick = onInspectFullscreen,
                         modifier = Modifier.align(Alignment.End)
                     ) {

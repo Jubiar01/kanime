@@ -2,6 +2,11 @@
 
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeOutlinedButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -3762,7 +3767,7 @@ fun PlayerSessionHost(
                                             )
                                         }
                                     }
-                                    IconButton(
+                                    KanimeIconButton(
                                         onClick = { exitFullscreen() },
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -3816,18 +3821,18 @@ fun PlayerSessionHost(
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            FilledTonalButton(onClick = { retryPlaybackStream() }) {
+                                            KanimeTonalButton(onClick = { retryPlaybackStream() }) {
                                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Retry")
                                             }
-                                            Button(onClick = { showSourceSheet = true }) {
+                                            KanimeFilledButton(onClick = { showSourceSheet = true }) {
                                                 Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Switch Source")
                                             }
                                             if (availableServers.isNotEmpty()) {
-                                                OutlinedButton(onClick = { showStreamsSheet = true }) {
+                                                KanimeOutlinedButton(onClick = { showStreamsSheet = true }) {
                                                     Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text("Servers")
@@ -3854,7 +3859,7 @@ fun PlayerSessionHost(
                                             }
                                         }
                                     }
-                                    IconButton(
+                                    KanimeIconButton(
                                         onClick = { exitFullscreen() },
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
@@ -4669,7 +4674,7 @@ fun PlayerSessionHost(
                     fillMaxFractionHeight = true,
                     trailingAction = if (subtitleSheetTab == 1) {
                         {
-                            TextButton(
+                            KanimeTextButton(
                                 onClick = {
                                     CatalogConfig.resetCaptionStyle()
                                     aspectRatioToastMessage = "Caption style reset to default"
@@ -4948,7 +4953,7 @@ fun PlayerSessionHost(
                     isLandscape = isLandscape,
                     trailingAction = if (playbackSpeed != 1.0f) {
                         {
-                            TextButton(
+                            KanimeTextButton(
                                 onClick = {
                                     playbackSpeed = 1.0f
                                     wtNudgedSpeed = null
@@ -4997,7 +5002,7 @@ fun PlayerSessionHost(
                     icon = Icons.Default.AspectRatio,
                     isLandscape = isLandscape,
                     trailingAction = {
-                        TextButton(
+                        KanimeTextButton(
                             onClick = {
                                 pictureMode = VideoPictureMode.FIT
                                 videoZoom = 1.0f
@@ -5135,7 +5140,7 @@ fun PlayerSessionHost(
                             modifier = Modifier.weight(1f)
                         )
                         Text("Enh", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        IconButton(
+                        KanimeIconButton(
                             onClick = { splitCompareEnabled = false },
                             modifier = Modifier.size(32.dp)
                         ) {

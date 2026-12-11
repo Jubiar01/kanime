@@ -1,5 +1,7 @@
 package com.kanime.app
 
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -59,13 +61,11 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -762,7 +762,7 @@ private fun KAnimeShell(
                         )
                     },
                     footer = {
-                        IconButton(onClick = onToggleTheme) {
+                        KanimeIconButton(onClick = onToggleTheme) {
                             Icon(
                                 imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                 contentDescription = stringResource(R.string.action_toggle_theme),
@@ -850,7 +850,7 @@ private fun KAnimeShell(
                                 }
                             },
                             actions = {
-                                IconButton(onClick = onToggleTheme) {
+                                KanimeIconButton(onClick = onToggleTheme) {
                                     Icon(
                                         imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                         contentDescription = stringResource(R.string.action_toggle_theme),
@@ -966,7 +966,7 @@ private fun CrashReportDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            KanimeTextButton(onClick = {
                 if (CrashHandler.copyToClipboard(context, report)) {
                     Toast.makeText(context, "Crash report copied to clipboard", Toast.LENGTH_SHORT).show()
                 }
@@ -975,7 +975,7 @@ private fun CrashReportDialog(
         },
         dismissButton = {
             Row {
-                TextButton(onClick = {
+                KanimeTextButton(onClick = {
                     runCatching {
                         context.startActivity(
                             CrashHandler.shareIntent(context, report)
@@ -984,7 +984,7 @@ private fun CrashReportDialog(
                     }
                     onDismiss()
                 }) { Text("Share") }
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
+                KanimeTextButton(onClick = onDismiss) { Text("Dismiss") }
             }
         }
     )

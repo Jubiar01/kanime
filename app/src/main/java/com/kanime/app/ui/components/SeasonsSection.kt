@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -144,7 +143,7 @@ private fun FranchiseEntriesSection(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.semantics { heading() }
             )
-            IconButton(onClick = { showPosters = !showPosters }) {
+            KanimeIconButton(onClick = { showPosters = !showPosters }) {
                 Icon(
                     imageVector = if (showPosters) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                     contentDescription = if (showPosters) compactContentDescription else postersContentDescription,

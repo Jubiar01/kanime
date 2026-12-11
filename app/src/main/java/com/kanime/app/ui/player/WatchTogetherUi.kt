@@ -1,5 +1,10 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.ui.components.KanimeOutlinedButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
+import com.kanime.app.ui.components.KanimeTonalIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -65,21 +70,15 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -421,7 +420,7 @@ private fun LobbyWatchTogetherPanel(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (relayUrl != WatchTogetherClient.DEFAULT_RELAY_URL) {
-                    TextButton(
+                    KanimeTextButton(
                         onClick = { relayUrl = WatchTogetherClient.DEFAULT_RELAY_URL },
                         modifier = Modifier.align(Alignment.End),
                     ) {
@@ -448,7 +447,7 @@ private fun LobbyWatchTogetherPanel(
         }
 
         val ctaEnabled = if (selectedTab == 0) !isJoining else (!isJoining && joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH)
-        Button(
+        KanimeFilledButton(
             onClick = {
                 if (selectedTab == 0) {
                     onCreateRoom(nickname, relayUrl)
@@ -613,7 +612,7 @@ private fun ActiveWatchTogetherPanel(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilledTonalButton(
+                    KanimeTonalButton(
                         onClick = onCopyCode,
                         shape = PillShape,
                         modifier = Modifier.weight(1f),
@@ -626,7 +625,7 @@ private fun ActiveWatchTogetherPanel(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.watch_together_copy))
                     }
-                    Button(
+                    KanimeFilledButton(
                         onClick = onShareCode,
                         shape = PillShape,
                         modifier = Modifier.weight(1f),
@@ -664,7 +663,7 @@ private fun ActiveWatchTogetherPanel(
                 )
                 // Chat toggle with unread-count badge (badge shows while collapsed).
                 Box {
-                    FilledTonalIconButton(
+                    KanimeTonalIconButton(
                         onClick = onToggleChatOpen,
                         modifier = Modifier.size(30.dp),
                     ) {
@@ -792,7 +791,7 @@ private fun ActiveWatchTogetherPanel(
 
         HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.25f))
 
-        OutlinedButton(
+        KanimeOutlinedButton(
             onClick = onLeaveRoom,
             shape = PillShape,
             border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.55f)),
@@ -1043,10 +1042,10 @@ private fun EpisodeRequestSection(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onDismissEpisodeRequest) {
+                    KanimeTextButton(onClick = onDismissEpisodeRequest) {
                         Text(stringResource(R.string.watch_together_episode_request_dismiss))
                     }
-                    Button(
+                    KanimeFilledButton(
                         onClick = onApproveEpisodeRequest,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     ) {
@@ -1060,7 +1059,7 @@ private fun EpisodeRequestSection(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            TextButton(
+            KanimeTextButton(
                 onClick = onRequestEpisodeChange,
                 enabled = pendingEpisodeRequest == null,
             ) {
@@ -1107,7 +1106,7 @@ private fun VoiceControlsSection(
                 modifier = Modifier.weight(1f),
             )
             // DND ("just watching") toggle.
-            FilledTonalIconButton(
+            KanimeTonalIconButton(
                 onClick = onToggleDnd,
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = if (room.members.isNotEmpty()) {
@@ -1128,7 +1127,7 @@ private fun VoiceControlsSection(
         }
 
         if (!voiceActive) {
-            FilledTonalButton(
+            KanimeTonalButton(
                 onClick = onConnectAudio,
                 shape = PillShape,
                 modifier = Modifier.fillMaxWidth(),
@@ -1161,7 +1160,7 @@ private fun VoiceControlsSection(
             ) {
                 // Mic mute toggle (open-mic) — hidden in listen-only mode.
                 if (!voice.listenOnly) {
-                    FilledTonalIconButton(
+                    KanimeTonalIconButton(
                         onClick = onToggleMicMuted,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (voice.micMuted) colorScheme.errorContainer else colorScheme.primaryContainer,
@@ -1179,7 +1178,7 @@ private fun VoiceControlsSection(
                     }
                 }
                 // Speaker / earpiece routing toggle.
-                FilledTonalIconButton(
+                KanimeTonalIconButton(
                     onClick = onToggleSpeaker,
                     modifier = Modifier.size(42.dp),
                 ) {
@@ -1193,7 +1192,7 @@ private fun VoiceControlsSection(
                 }
                 // Push-to-talk hold button (only in PTT mode with mic permission).
                 if (voice.pushToTalk && !voice.listenOnly) {
-                    FilledTonalIconButton(
+                    KanimeTonalIconButton(
                         onClick = {},
                         modifier = Modifier
                             .size(42.dp)
@@ -1228,7 +1227,7 @@ private fun VoiceControlsSection(
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onDisconnectAudio) {
+                KanimeTextButton(onClick = onDisconnectAudio) {
                     Text(stringResource(R.string.watch_together_voice_disconnect))
                 }
             }
@@ -1354,7 +1353,7 @@ internal fun WatchTogetherChatPanel(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
-                Button(
+                KanimeFilledButton(
                     onClick = {
                         if (sanitized.isNotBlank()) {
                             onSend(sanitized)

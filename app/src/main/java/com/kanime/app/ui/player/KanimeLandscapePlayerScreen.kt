@@ -1,5 +1,8 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimePillChip
+import com.kanime.app.ui.components.KanimeControlChip
+import com.kanime.app.ui.components.KanimeIconButton
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -739,7 +742,7 @@ private fun LandscapeCenterTransport(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(metrics.centerSpacing)
     ) {
-        IconButton(
+        KanimeIconButton(
             onClick = onPreviousEpisode,
             enabled = hasPreviousEpisode
         ) {
@@ -751,7 +754,7 @@ private fun LandscapeCenterTransport(
             )
         }
 
-        IconButton(onClick = onRewind10) {
+        KanimeIconButton(onClick = onRewind10) {
             Icon(
                 imageVector = Icons.Rounded.Replay10,
                 contentDescription = "Rewind 10 seconds",
@@ -782,7 +785,7 @@ private fun LandscapeCenterTransport(
             }
         }
 
-        IconButton(onClick = onForward10) {
+        KanimeIconButton(onClick = onForward10) {
             Icon(
                 imageVector = Icons.Rounded.Forward10,
                 contentDescription = "Forward 10 seconds",
@@ -791,7 +794,7 @@ private fun LandscapeCenterTransport(
             )
         }
 
-        IconButton(
+        KanimeIconButton(
             onClick = onNextEpisode,
             enabled = hasNextEpisode
         ) {
@@ -1177,39 +1180,16 @@ private fun SettingsChoicePill(
     compact: Boolean,
     onClick: () -> Unit
 ) {
-    val bgColor = if (selected) LandscapeHudTokens.Accent else LandscapeHudTokens.ChipInactive
-    val contentColor = if (selected) LandscapeHudTokens.AccentInk else LandscapeHudTokens.TextPrimary
-
-    Row(
-        modifier = Modifier
-            .heightIn(min = if (compact) 30.dp else 34.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(
-                horizontal = if (compact) 11.dp else 14.dp,
-                vertical = if (compact) 5.dp else 7.dp
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(if (compact) 13.dp else 15.dp)
-            )
-        }
-        Text(
-            text = label,
-            color = contentColor,
-            fontFamily = GeistFontFamily,
-            fontSize = if (compact) 11.sp else 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
-    }
+    KanimePillChip(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        compact = compact,
+        containerColor = LandscapeHudTokens.ChipInactive,
+        contentColor = LandscapeHudTokens.TextPrimary,
+        selectedContainerColor = LandscapeHudTokens.Accent,
+        selectedContentColor = LandscapeHudTokens.AccentInk
+    )
 }
 
 @Composable
@@ -1411,37 +1391,17 @@ private fun LandscapeBottomActionRow(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(LandscapeHudTokens.AccentContainer)
-                        .clickable(onClick = onQualityChipClick)
-                        .padding(horizontal = if (metrics.isCompact) 12.dp else 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tv,
-                        contentDescription = null,
-                        tint = LandscapeHudTokens.AccentContainerContent,
-                        modifier = Modifier.size(if (metrics.isCompact) 16.dp else 18.dp)
-                    )
-                    Text(
-                        text = state.qualityLabel,
-                        color = LandscapeHudTokens.AccentContainerContent,
-                        fontFamily = GeistFontFamily,
-                        fontSize = if (metrics.isCompact) 12.sp else 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = LandscapeHudTokens.AccentContainerContent.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+                KanimeControlChip(
+                    icon = Icons.Rounded.Tv,
+                    label = state.qualityLabel,
+                    onClick = onQualityChipClick,
+                    compact = metrics.isCompact,
+                    active = true,
+                    height = metrics.bottomPillHeight,
+                    bordered = false,
+                    activeContainerColor = LandscapeHudTokens.AccentContainer,
+                    activeContentColor = LandscapeHudTokens.AccentContainerContent
+                )
             }
 
             LandscapeDropdownPill(
@@ -1463,31 +1423,18 @@ private fun LandscapeBottomActionRow(
             )
 
             if (state.showSyncSubtitlePill) {
-                Row(
-                    modifier = Modifier
-                        .height(metrics.bottomPillHeight)
-                        .clip(CircleShape)
-                        .background(LandscapeHudTokens.AccentContainer)
-                        .clickable(onClick = onSyncSubtitleClick)
-                        .padding(horizontal = if (metrics.isCompact) 11.dp else 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.TouchApp,
-                        contentDescription = null,
-                        tint = LandscapeHudTokens.AccentContainerContent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = state.syncSubtitleLabel,
-                        color = LandscapeHudTokens.AccentContainerContent,
-                        fontFamily = GeistFontFamily,
-                        fontSize = if (metrics.isCompact) 11.sp else 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
+                KanimeControlChip(
+                    icon = Icons.Rounded.TouchApp,
+                    label = state.syncSubtitleLabel,
+                    onClick = onSyncSubtitleClick,
+                    compact = metrics.isCompact,
+                    active = true,
+                    showChevron = false,
+                    height = metrics.bottomPillHeight,
+                    bordered = false,
+                    activeContainerColor = LandscapeHudTokens.AccentContainer,
+                    activeContentColor = LandscapeHudTokens.AccentContainerContent
+                )
             }
         }
     }
@@ -1499,32 +1446,18 @@ private fun LandscapeBottomActionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (fillWidth) Arrangement.SpaceBetween else Arrangement.spacedBy(pillSpacing)
         ) {
-            val nextAlpha = if (state.hasNextEpisode) 1f else 0.42f
-            Row(
-                modifier = Modifier
-                    .height(metrics.bottomPillHeight)
-                    .clip(CircleShape)
-                    .background(LandscapeHudTokens.SurfaceContainer)
-                    .clickable(enabled = state.hasNextEpisode, onClick = onNextEpisodeClick)
-                    .padding(horizontal = if (metrics.isCompact) 13.dp else 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = null,
-                    tint = LandscapeHudTokens.TextPrimary.copy(alpha = nextAlpha),
-                    modifier = Modifier.size(if (metrics.isCompact) 18.dp else 20.dp)
-                )
-                Text(
-                    text = "Next",
-                    color = LandscapeHudTokens.TextPrimary.copy(alpha = nextAlpha),
-                    fontFamily = GeistFontFamily,
-                    fontSize = if (metrics.isCompact) 12.sp else 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
+            KanimeControlChip(
+                icon = Icons.Rounded.SkipNext,
+                label = "Next",
+                onClick = onNextEpisodeClick,
+                enabled = state.hasNextEpisode,
+                compact = metrics.isCompact,
+                showChevron = false,
+                height = metrics.bottomPillHeight,
+                bordered = false,
+                containerColor = LandscapeHudTokens.SurfaceContainer,
+                contentColor = LandscapeHudTokens.TextPrimary
+            )
 
             Row(
                 modifier = Modifier
@@ -1534,12 +1467,11 @@ private fun LandscapeBottomActionRow(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (metrics.isCompact) 34.dp else 38.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onPipClick),
-                    contentAlignment = Alignment.Center
+                val actionSize = if (metrics.isCompact) 34.dp else 38.dp
+
+                KanimeIconButton(
+                    onClick = onPipClick,
+                    modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PictureInPictureAlt,
@@ -1549,12 +1481,9 @@ private fun LandscapeBottomActionRow(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(if (metrics.isCompact) 34.dp else 38.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRotateScreenClick),
-                    contentAlignment = Alignment.Center
+                KanimeIconButton(
+                    onClick = onRotateScreenClick,
+                    modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ScreenRotation,
@@ -1564,12 +1493,9 @@ private fun LandscapeBottomActionRow(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(if (metrics.isCompact) 34.dp else 38.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onExitFullscreenClick),
-                    contentAlignment = Alignment.Center
+                KanimeIconButton(
+                    onClick = onExitFullscreenClick,
+                    modifier = Modifier.size(actionSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FullscreenExit,
@@ -1626,53 +1552,19 @@ private fun LandscapeDropdownPill(
     active: Boolean,
     onClick: () -> Unit
 ) {
-    val bgColor = if (active) {
-        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
-    } else {
-        LandscapeHudTokens.SurfaceContainer
-    }
-    val contentColor = if (active) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        LandscapeHudTokens.TextPrimary
-    }
-    val chevronColor = if (active) {
-        MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-    } else {
-        LandscapeHudTokens.TextMuted
-    }
-
-    Row(
-        modifier = Modifier
-            .height(height)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 11.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(if (compact) 16.dp else 18.dp)
-        )
-        Text(
-            text = label,
-            color = contentColor,
-            fontFamily = GeistFontFamily,
-            fontSize = if (compact) 12.sp else 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-        )
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = chevronColor,
-            modifier = Modifier.size(16.dp)
-        )
-    }
+    KanimeControlChip(
+        icon = icon,
+        label = label,
+        onClick = onClick,
+        compact = compact,
+        active = active,
+        height = height,
+        bordered = false,
+        containerColor = LandscapeHudTokens.SurfaceContainer,
+        contentColor = LandscapeHudTokens.TextPrimary,
+        activeContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+        activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer
+    )
 }
 
 @Composable
