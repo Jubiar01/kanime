@@ -504,4 +504,42 @@
     <string name="watch_together_show_hud">Show Watch Together overlay</string>
     <string name="watch_together_hide_hud">Hide Watch Together overlay</string>
     <string name="watch_together_react">Send reaction</string>
+    <!-- Watch Together v1.5: chat -->
+    <string name="watch_together_chat_toggle">Toggle party chat</string>
+    <string name="watch_together_chat_hint">Message the party…</string>
+    <string name="watch_together_chat_send">Send message</string>
+    <string name="watch_together_chat_empty">No messages yet — say hi!</string>
+    <string name="watch_together_chat_counter">%1$d/%2$d</string>
+    <!-- Watch Together v1.5: voice -->
+    <string name="watch_together_voice_heading">Voice</string>
+    <string name="watch_together_voice_connect">Connect audio</string>
+    <string name="watch_together_voice_retry">Retry audio</string>
+    <string name="watch_together_voice_disconnect">Leave voice</string>
+    <string name="watch_together_voice_connecting">Connecting audio…</string>
+    <string name="watch_together_voice_connected">Voice connected</string>
+    <string name="watch_together_voice_listen_only">Listen-only (mic off)</string>
+    <string name="watch_together_voice_opt_in_note">Voice is optional per session — nothing connects until you tap.</string>
+    <string name="watch_together_mic_mute">Mute microphone</string>
+    <string name="watch_together_mic_unmute">Unmute microphone</string>
+    <string name="watch_together_mic_muted_badge">Mic muted</string>
+    <string name="watch_together_speaker_on">Switch to earpiece</string>
+    <string name="watch_together_speaker_off">Switch to speaker</string>
+    <string name="watch_together_ptt">Push to talk</string>
+    <string name="watch_together_voice_ptt_mode">Mode: push-to-talk (hold the mic button) — tap to switch to open mic</string>
+    <string name="watch_together_voice_open_mic_mode">Mode: open mic — tap to switch to push-to-talk</string>
+    <!-- Watch Together v1.5: DND ("just watching") -->
+    <string name="watch_together_dnd_enable">Just watching mode</string>
+    <string name="watch_together_dnd_active">Just watching — chat &amp; voice hidden. Tap to restore.</string>
+    <!-- Watch Together v1.5: episode requests -->
+    <string name="watch_together_episode_request">Request this episode</string>
+    <string name="watch_together_episode_request_pending">%1$s wants EP %2$d</string>
+    <string name="watch_together_episode_request_approve">Approve</string>
+    <string name="watch_together_episode_request_dismiss">Dismiss</string>
+    <string name="watch_together_episode_toast_approved">Episode change approved</string>
+    <string name="watch_together_episode_toast_dismissed">Episode request dismissed by host</string>
+    <!-- Watch Together v1.5: connection quality (icon only, no numbers) -->
+    <string name="watch_together_connection_good">Voice connection: good</string>
+    <string name="watch_together_connection_ok">Voice connection: ok</string>
+    <string name="watch_together_connection_poor">Voice connection: poor</string>
+    <string name="watch_together_connection_unknown">Voice connection: unknown</string>
 </resources>

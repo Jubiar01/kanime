@@ -133,6 +133,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.effect)
+    // Watch Together v1.5: P2P voice mesh (WebRTC audio-only). The ONLY new dependency.
+    implementation(libs.stream.webrtc.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation("junit:junit:4.13.2")

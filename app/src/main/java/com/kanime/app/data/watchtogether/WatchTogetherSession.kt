@@ -62,6 +62,20 @@ data class WatchTogetherIncomingReaction(
     val isLocal: Boolean = false,
 )
 
+/** Remote WebRTC signaling handed to the voice coordinator. */
+data class WatchTogetherVoiceSignalEvent(
+    val fromMemberId: String,
+    val signalJson: String,
+)
+
+@Immutable
+data class WatchTogetherPendingEpisodeRequest(
+    val requesterId: String,
+    val requesterNickname: String,
+    val animeId: String,
+    val episodeNumber: Int,
+)
+
 /**
  * Watch Together session state machine:
  * Idle -> Joining -> Active(roomState) -> Reconnecting -> Closed.
@@ -74,6 +88,8 @@ class WatchTogetherSession(
     private val transport: WatchTogetherTransport,
     private val scope: CoroutineScope,
     val clock: WatchTogetherClock = WatchTogetherClock(),
+    /** In-memory party chat; nothing is persisted (v1.5). */
+    val chat: WatchTogetherChat = WatchTogetherChat(),
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val epochMs: () -> Long = { System.currentTimeMillis() },
     private val hostHeartbeatIntervalMs: Long = DEFAULT_HOST_HEARTBEAT_MS,
@@ -95,6 +111,29 @@ class WatchTogetherSession(
 
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val errors: SharedFlow<String> = _errors.asSharedFlow()
+
+    // --- v1.5: voice + episode requests ---------------------------------------------------
+
+    /** Remote WebRTC signaling envelopes for the voice mesh (voice-signal). */
+    private val _voiceSignals = MutableSharedFlow<WatchTogetherVoiceSignalEvent>(extraBufferCapacity = 128)
+    val voiceSignals: SharedFlow<WatchTogetherVoiceSignalEvent> = _voiceSignals.asSharedFlow()
+
+    /** memberId -> remote mic muted state (voice-state), for UI chips. */
+    private val _voiceMicStates = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    val voiceMicStates: StateFlow<Map<String, Boolean>> = _voiceMicStates.asStateFlow()
+
+    /** Latest follower episode-change request awaiting host action (null when none). */
+    private val _pendingEpisodeRequest = MutableStateFlow<WatchTogetherPendingEpisodeRequest?>(null)
+    val pendingEpisodeRequest: StateFlow<WatchTogetherPendingEpisodeRequest?> =
+        _pendingEpisodeRequest.asStateFlow()
+
+    /** TURN config from the last room-joined (STUN-only when null). */
+    private val _turnConfig = MutableStateFlow<WatchTogetherTurnConfig?>(null)
+    val turnConfig: StateFlow<WatchTogetherTurnConfig?> = _turnConfig.asStateFlow()
+
+    /** Episode-request outcomes for the requester (true = approved); surfaced as a toast. */
+    private val _episodeRequestResults = MutableSharedFlow<Boolean>(extraBufferCapacity = 8)
+    val episodeRequestResults: SharedFlow<Boolean> = _episodeRequestResults.asSharedFlow()
 
     private var pendingCode: String = ""
     private var pendingNickname: String = "Guest"
@@ -343,6 +382,80 @@ class WatchTogetherSession(
         return sendEnvelope(WatchTogetherPayload.Reaction(emoji))
     }
 
+    // --- v1.5 actions ------------------------------------------------------------------------
+
+    /** Validates and sends party chat; the local echo is appended by [WatchTogetherChat.send]. */
+    fun sendChat(rawText: String?): Boolean {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        val message = chat.send(rawText, active.room.localMemberId, pendingNickname) ?: return false
+        return sendEnvelope(WatchTogetherPayload.Chat(message.text))
+    }
+
+    /** Outbound WebRTC signaling for the voice mesh (directed to [toMemberId]). */
+    fun sendVoiceSignal(toMemberId: String, signalJson: String): Boolean {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        if (toMemberId.isBlank() || toMemberId == active.room.localMemberId) return false
+        return sendEnvelope(WatchTogetherPayload.VoiceSignal(toMemberId, signalJson))
+    }
+
+    /** Broadcasts our mic state so other members can render their chips. */
+    fun onLocalVoiceStateChanged(micMuted: Boolean) {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return
+        _voiceMicStates.value = _voiceMicStates.value + (active.room.localMemberId to micMuted)
+        sendEnvelope(WatchTogetherPayload.VoiceState(micMuted))
+    }
+
+    /** Follower -> host episode-change request (directed to the host). */
+    fun requestEpisodeChange(animeId: String, episodeNumber: Int): Boolean {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        val room = active.room
+        if (room.isHost) return false
+        val safeAnimeId = WatchTogetherCodes.sanitizeAnimeId(animeId) ?: return false
+        val safeEp = episodeNumber.coerceIn(1, WatchTogetherProtocol.MAX_EPISODE_NUMBER)
+        return sendEnvelope(
+            WatchTogetherPayload.EpisodeRequest(animeId = safeAnimeId, episodeNumber = safeEp),
+            to = room.hostId,
+        )
+    }
+
+    /**
+     * Host approves the pending follower request. Approval reuses the EXISTING intent-episode
+     * path via [onLocalEpisodeSelected] — no new sync logic.
+     */
+    fun approveEpisodeRequest(): Boolean {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        if (!active.room.isHost) return false
+        val pending = _pendingEpisodeRequest.value ?: return false
+        _pendingEpisodeRequest.value = null
+        onLocalEpisodeSelected(pending.animeId, pending.episodeNumber)
+        sendEnvelope(
+            WatchTogetherPayload.EpisodeRequestResult(
+                approved = true,
+                animeId = pending.animeId,
+                episodeNumber = pending.episodeNumber,
+            ),
+            to = pending.requesterId,
+        )
+        return true
+    }
+
+    /** Host dismisses the pending follower request. */
+    fun dismissEpisodeRequest(): Boolean {
+        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        if (!active.room.isHost) return false
+        val pending = _pendingEpisodeRequest.value ?: return false
+        _pendingEpisodeRequest.value = null
+        sendEnvelope(
+            WatchTogetherPayload.EpisodeRequestResult(
+                approved = false,
+                animeId = pending.animeId,
+                episodeNumber = pending.episodeNumber,
+            ),
+            to = pending.requesterId,
+        )
+        return true
+    }
+
     fun tick(nowElapsedMs: Long = elapsedRealtimeMs()) {
         val active = _sessionState.value as? WatchTogetherSessionState.Active ?: return
         val room = active.room
@@ -430,6 +543,11 @@ class WatchTogetherSession(
                 pendingCode = payload.code
                 lastHostSeenElapsedMs = nowElapsed
                 hostDisconnectedSinceElapsedMs = null
+                _turnConfig.value = payload.turnConfig
+                // Fresh room view: rebuild voice mic chips from scratch (reconnect rebuild is
+                // completed by the voice coordinator observing the session-state transition).
+                _voiceMicStates.value = emptyMap()
+                _pendingEpisodeRequest.value = null
 
                 val isHostNow = payload.memberId == payload.hostId
                 val room = WatchTogetherRoomState(
@@ -724,6 +842,86 @@ class WatchTogetherSession(
             is WatchTogetherPayload.Buffering -> Unit
             WatchTogetherPayload.Leave -> Unit
             is WatchTogetherPayload.Join -> Unit
+
+            is WatchTogetherPayload.Chat -> {
+                val room = when (val s = _sessionState.value) {
+                    is WatchTogetherSessionState.Active -> s.room
+                    is WatchTogetherSessionState.Reconnecting -> s.room
+                    else -> return
+                }
+                if (envelope.from == room.localMemberId) return
+                val senderName = room.members.firstOrNull { it.id == envelope.from }?.nickname ?: "Member"
+                chat.onIncoming(
+                    senderId = envelope.from,
+                    senderNickname = senderName,
+                    rawText = payload.text,
+                    sentAtEpochMs = envelope.ts,
+                )
+            }
+
+            is WatchTogetherPayload.VoiceSignal -> {
+                val room = when (val s = _sessionState.value) {
+                    is WatchTogetherSessionState.Active -> s.room
+                    is WatchTogetherSessionState.Reconnecting -> s.room
+                    else -> return
+                }
+                if (envelope.from == room.localMemberId) return
+                // The relay already routed on body.to; double-check it is addressed to us.
+                if (payload.to != room.localMemberId) return
+                _voiceSignals.tryEmit(
+                    WatchTogetherVoiceSignalEvent(
+                        fromMemberId = envelope.from,
+                        signalJson = payload.signal,
+                    ),
+                )
+            }
+
+            is WatchTogetherPayload.VoiceState -> {
+                val room = when (val s = _sessionState.value) {
+                    is WatchTogetherSessionState.Active -> s.room
+                    is WatchTogetherSessionState.Reconnecting -> s.room
+                    else -> return
+                }
+                if (envelope.from == room.localMemberId) return
+                if (room.members.none { it.id == envelope.from }) return
+                _voiceMicStates.value = _voiceMicStates.value + (envelope.from to payload.micMuted)
+            }
+
+            is WatchTogetherPayload.EpisodeRequest -> {
+                val room = when (val s = _sessionState.value) {
+                    is WatchTogetherSessionState.Active -> s.room
+                    is WatchTogetherSessionState.Reconnecting -> s.room
+                    else -> return
+                }
+                if (!room.isHost) return
+                if (envelope.from == room.localMemberId) return
+                val requester = room.members.firstOrNull { it.id == envelope.from } ?: return
+                _pendingEpisodeRequest.value = WatchTogetherPendingEpisodeRequest(
+                    requesterId = requester.id,
+                    requesterNickname = requester.nickname,
+                    animeId = payload.animeId,
+                    episodeNumber = payload.episodeNumber,
+                )
+            }
+
+            is WatchTogetherPayload.EpisodeRequestResult -> {
+                val room = when (val s = _sessionState.value) {
+                    is WatchTogetherSessionState.Active -> s.room
+                    is WatchTogetherSessionState.Reconnecting -> s.room
+                    else -> return
+                }
+                if (room.isHost) return
+                if (envelope.from != room.hostId) return
+                _episodeRequestResults.tryEmit(payload.approved)
+                _notices.tryEmit(
+                    if (payload.approved) {
+                        "Episode change to EP ${payload.episodeNumber} approved"
+                    } else {
+                        "Episode request dismissed by host"
+                    },
+                )
+            }
+
             is WatchTogetherPayload.ErrorNotice -> {
                 val msg = when (payload.reason) {
                     "rate-limited" -> "Too many rooms created. Try again shortly."
@@ -842,7 +1040,7 @@ class WatchTogetherSession(
         _sessionState.value = WatchTogetherSessionState.Active(transform(active.room))
     }
 
-    private fun sendEnvelope(payload: WatchTogetherPayload): Boolean {
+    private fun sendEnvelope(payload: WatchTogetherPayload, to: String = ""): Boolean {
         val fromId = lastMemberId.orEmpty()
         return transport.send(
             WatchTogetherEnvelope(
@@ -851,6 +1049,7 @@ class WatchTogetherSession(
                 from = fromId,
                 ts = epochMs(),
                 payload = payload,
+                to = to,
             ),
         )
     }
@@ -864,6 +1063,10 @@ class WatchTogetherSession(
         lastHostSeenElapsedMs = 0L
         hostDisconnectedSinceElapsedMs = null
         wasLocalBufferingSent = null
+        _voiceMicStates.value = emptyMap()
+        _pendingEpisodeRequest.value = null
+        _turnConfig.value = null
+        chat.clear()
     }
 
     companion object {

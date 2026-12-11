@@ -38,3 +38,8 @@
 # Coil 3
 # Coil ships consumer rules; the blanket -keep only inflated dex size.
 -dontwarn coil3.**
+
+# WebRTC (io.getstream:stream-webrtc-android, repackaged org.webrtc)
+# JNI callbacks resolve classes/methods reflectively from native code, so keep the surface.
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

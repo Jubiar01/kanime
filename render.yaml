@@ -1,0 +1,28 @@
+# Render Blueprint for the AnimeKiri Watch Together relay.
+# Deploy with "New +" -> "Blueprint" in the Render dashboard, or `render blueprint launch`.
+services:
+  - type: web
+    name: animekiri-relay
+    runtime: node
+    rootDir: server
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    # Single instance ONLY: rooms live in this process's memory (no persistence),
+    # so autoscaling would split members of the same room across instances.
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # Relay runs behind Render's edge proxy: key the room-creation throttle on
+      # X-Forwarded-For instead of the proxy's socket IP.
+      - key: TRUST_PROXY
+        value: "1"
+      # Optional: P2P voice TURN. Render web services expose no UDP, so coturn cannot
+      # run here — point these at an external TURN server (your VPS or a managed
+      # provider). Omit all three for STUN-only voice.
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false

@@ -2,6 +2,9 @@ package com.kanime.app.data.watchtogether
 
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceBridge
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceCoordinator
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
@@ -48,6 +52,13 @@ data class WatchTogetherUiState(
     val errorMessage: String? = null,
     val activeReactions: List<WatchTogetherReactionEvent> = emptyList(),
     val latestNotice: WatchTogetherNotice? = null,
+    // --- v1.5 additions -------------------------------------------------
+    val chatMessages: List<WatchTogetherChatMessage> = emptyList(),
+    val unreadChatCount: Int = 0,
+    val voice: WatchTogetherVoiceState = WatchTogetherVoiceState(),
+    /** "Just watching" mode: hides chat + voice UI, mutes incoming reactions. */
+    val dndMode: Boolean = false,
+    val pendingEpisodeRequest: WatchTogetherPendingEpisodeRequest? = null,
 ) {
     val isSessionActive: Boolean
         get() = phase is WatchTogetherPhase.Active || phase is WatchTogetherPhase.Reconnecting
@@ -65,6 +76,8 @@ data class WatchTogetherUiState(
 
 /**
  * Coordinates Watch Together sessions for the player UI and [com.kanime.app.ui.viewmodel.AnimeViewModel].
+ * v1.5 adds party chat, the P2P voice mesh (via [WatchTogetherVoiceCoordinator]), episode-change
+ * requests, and DND ("just watching") mode. Sync behavior is untouched.
  */
 class WatchTogetherController(
     private val transport: WatchTogetherTransport = WatchTogetherClient(),
@@ -85,15 +98,29 @@ class WatchTogetherController(
 
     val commands: SharedFlow<WatchTogetherCommand> = session.commands
 
+    /** Set by the player UI once it can supply a platform voice engine (context available). */
+    @Volatile
+    private var voiceEngineFactory: ((localMemberId: String) -> WatchTogetherVoiceBridge?)? = null
+
+    val voiceCoordinator = WatchTogetherVoiceCoordinator(
+        scope = scope,
+        engineFactory = { localMemberId -> voiceEngineFactory?.invoke(localMemberId) },
+        sendVoiceState = { micMuted -> session.onLocalVoiceStateChanged(micMuted); true },
+        elapsedRealtimeMs = elapsedRealtimeMs,
+    )
+
     private val initialPrefs = WatchTogetherPrefsStore.get()
     private val _state = MutableStateFlow(
         WatchTogetherUiState(
             nickname = initialPrefs.lastNickname,
             relayUrl = initialPrefs.lastRelayUrl,
             lastJoinCode = initialPrefs.lastJoinCode,
+            voice = WatchTogetherVoiceState(pushToTalk = initialPrefs.voicePushToTalk),
         ),
     )
     val state: StateFlow<WatchTogetherUiState> = _state.asStateFlow()
+
+    private var previousSessionWasReconnecting: Boolean = false
 
     init {
         scope.launch {
@@ -105,6 +132,7 @@ class WatchTogetherController(
                         lastJoinCode = prefs.lastJoinCode.ifBlank { current.lastJoinCode },
                     )
                 }
+                voiceCoordinator.setPushToTalk(prefs.voicePushToTalk)
             }
         }
 
@@ -119,6 +147,23 @@ class WatchTogetherController(
                     is WatchTogetherSessionState.Reconnecting -> WatchTogetherPhase.Reconnecting(sessState.room, sessState.attempt)
                 }
                 _state.update { it.copy(phase = phase) }
+
+                // Voice topology follows room membership; host migration does not affect it.
+                when (sessState) {
+                    is WatchTogetherSessionState.Active -> {
+                        val memberIds = sessState.room.members.map { it.id }
+                        if (previousSessionWasReconnecting) {
+                            voiceCoordinator.onSessionReconnected(memberIds)
+                        } else {
+                            voiceCoordinator.onRoomMembersChanged(memberIds)
+                        }
+                    }
+                    is WatchTogetherSessionState.Reconnecting -> Unit
+                    WatchTogetherSessionState.Idle -> voiceCoordinator.onSessionClosed()
+                    is WatchTogetherSessionState.Closed -> voiceCoordinator.onSessionClosed()
+                    is WatchTogetherSessionState.Joining -> Unit
+                }
+                previousSessionWasReconnecting = sessState is WatchTogetherSessionState.Reconnecting
             }
         }
 
@@ -130,6 +175,8 @@ class WatchTogetherController(
 
         scope.launch {
             session.reactions.collect { incoming ->
+                val dnd = _state.value.dndMode
+                if (dnd && !incoming.isLocal) return@collect
                 val id = reactionCounter.incrementAndGet()
                 val lane = ((id * 37L) % 70L) / 100f + 0.15f
                 val item = WatchTogetherReactionEvent(
@@ -138,6 +185,13 @@ class WatchTogetherController(
                     senderNickname = incoming.senderNickname,
                     isLocal = incoming.isLocal,
                     laneFraction = lane,
+                )
+                // Reactions also land inline in the chat stream as compact rows.
+                session.chat.onReaction(
+                    senderId = incoming.senderId,
+                    senderNickname = incoming.senderNickname,
+                    emoji = incoming.emoji,
+                    isLocal = incoming.isLocal,
                 )
                 _state.update { current ->
                     current.copy(activeReactions = (current.activeReactions + item).takeLast(12))
@@ -163,7 +217,66 @@ class WatchTogetherController(
                 _state.update { it.copy(errorMessage = message) }
             }
         }
+
+        // Chat store -> UiState.
+        scope.launch {
+            session.chat.messages.collect { messages ->
+                _state.update { it.copy(chatMessages = messages) }
+            }
+        }
+        scope.launch {
+            session.chat.unreadCount.collect { unread ->
+                _state.update { it.copy(unreadChatCount = unread) }
+            }
+        }
+
+        // Voice coordinator -> UiState.
+        scope.launch {
+            voiceCoordinator.state.collect { voice ->
+                _state.update { it.copy(voice = voice) }
+            }
+        }
+
+        // Remote voice-state -> coordinator (per-member mic chips).
+        scope.launch {
+            session.voiceMicStates.collect { micStates ->
+                micStates.forEach { (memberId, muted) ->
+                    voiceCoordinator.setRemoteMicState(memberId, muted)
+                }
+            }
+        }
+
+        // Remote WebRTC signaling -> coordinator.
+        scope.launch {
+            session.voiceSignals.collect { event ->
+                voiceCoordinator.onRemoteSignal(event.fromMemberId, event.signalJson)
+            }
+        }
+
+        // Episode requests -> UiState.
+        scope.launch {
+            session.pendingEpisodeRequest.collect { pending ->
+                _state.update { it.copy(pendingEpisodeRequest = pending) }
+            }
+        }
+
+        // Background grace timer tick (1s cadence; no-op unless backgrounded with voice active).
+        if (startSessionLoops) {
+            scope.launch {
+                while (isActive) {
+                    delay(VOICE_TICK_INTERVAL_MS)
+                    voiceCoordinator.tick()
+                }
+            }
+        }
     }
+
+    /** Called from the player UI once per composition to enable voice (needs a Context). */
+    fun attachVoiceEngineFactory(factory: (localMemberId: String) -> WatchTogetherVoiceBridge?) {
+        voiceEngineFactory = factory
+    }
+
+    // --------------------------------------------------------------------------------- room
 
     fun createRoom(
         nickname: String,
@@ -233,7 +346,7 @@ class WatchTogetherController(
 
     fun leaveRoom() {
         session.leaveRoom()
-        _state.update { it.copy(errorMessage = null, activeReactions = emptyList()) }
+        _state.update { it.copy(errorMessage = null, activeReactions = emptyList(), dndMode = false) }
     }
 
     fun clearError() {
@@ -299,12 +412,86 @@ class WatchTogetherController(
         return session.sendReaction(emoji)
     }
 
+    // --------------------------------------------------------------------------------- v1.5
+
+    fun sendChat(text: String): Boolean = session.sendChat(text)
+
+    /** Chat panel open/collapsed: collapsing arms the unread badge. */
+    fun setChatPanelOpen(open: Boolean) {
+        session.chat.setPanelOpen(open)
+    }
+
+    fun setDndMode(enabled: Boolean) {
+        _state.update { it.copy(dndMode = enabled) }
+    }
+
+    /**
+     * Opt-in voice join. When RECORD_AUDIO is unresolved the caller must run the runtime
+     * prompt and report back via [onMicPermissionResult]; denial joins listen-only.
+     */
+    fun connectAudio(): Boolean {
+        val room = _state.value.activeRoom ?: return false
+        voiceCoordinator.requestConnectAudio(
+            localMemberId = room.localMemberId,
+            remoteMemberIds = room.members.map { it.id },
+            pushToTalk = WatchTogetherPrefsStore.get().voicePushToTalk,
+        )
+        return _state.value.voice.micPermission != com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceMicPermission.REQUESTING
+    }
+
+    fun onMicPermissionResult(granted: Boolean) {
+        val room = _state.value.activeRoom ?: return
+        voiceCoordinator.onMicPermissionResult(granted, room.members.map { it.id })
+    }
+
+    fun disconnectAudio() {
+        voiceCoordinator.disconnectAudio()
+    }
+
+    fun toggleMicMuted() {
+        voiceCoordinator.toggleMicMuted()
+    }
+
+    fun setPttActive(active: Boolean) {
+        voiceCoordinator.setPttActive(active)
+    }
+
+    fun toggleSpeaker() {
+        voiceCoordinator.toggleSpeaker()
+    }
+
+    fun setPushToTalk(enabled: Boolean) {
+        WatchTogetherPrefsStore.update(voicePushToTalk = enabled)
+        voiceCoordinator.setPushToTalk(enabled)
+    }
+
+    fun requestEpisodeChange(animeId: String, episodeNumber: Int): Boolean {
+        return session.requestEpisodeChange(animeId, episodeNumber)
+    }
+
+    fun approveEpisodeRequest(): Boolean = session.approveEpisodeRequest()
+
+    fun dismissEpisodeRequest() {
+        session.dismissEpisodeRequest()
+    }
+
+    /** Player UI foreground transitions drive the 30s voice teardown grace timer. */
+    fun onPlayerForegroundChanged(isForeground: Boolean) {
+        if (isForeground) {
+            voiceCoordinator.onForegrounded()
+        } else {
+            voiceCoordinator.onBackgrounded()
+        }
+    }
+
     fun dispose() {
+        voiceCoordinator.onSessionClosed()
         session.dispose()
         scope.cancel()
     }
 
     companion object {
         const val REACTION_DURATION_MS = 2_000L
+        const val VOICE_TICK_INTERVAL_MS = 1_000L
     }
 }

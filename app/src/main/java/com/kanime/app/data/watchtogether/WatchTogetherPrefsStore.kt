@@ -11,6 +11,7 @@ data class WatchTogetherPrefs(
     val lastNickname: String = "",
     val lastRelayUrl: String = WatchTogetherClient.DEFAULT_RELAY_URL,
     val lastJoinCode: String = "",
+    val voicePushToTalk: Boolean = false,
 )
 
 /**
@@ -46,6 +47,7 @@ object WatchTogetherPrefsStore {
                 decoded.lastRelayUrl
             },
             lastJoinCode = current.lastJoinCode.ifBlank { decoded.lastJoinCode },
+            voicePushToTalk = current.voicePushToTalk || decoded.voicePushToTalk,
         )
         _state.value = merged
         prefs = sp
@@ -58,6 +60,7 @@ object WatchTogetherPrefsStore {
         nickname: String? = null,
         relayUrl: String? = null,
         joinCode: String? = null,
+        voicePushToTalk: Boolean? = null,
     ) {
         val current = _state.value
         val nextNickname = if (nickname != null) {
@@ -79,6 +82,7 @@ object WatchTogetherPrefsStore {
             lastNickname = nextNickname,
             lastRelayUrl = nextRelayUrl,
             lastJoinCode = nextJoinCode,
+            voicePushToTalk = voicePushToTalk ?: current.voicePushToTalk,
         )
         _state.value = updated
         val targetPrefs = prefs ?: return
@@ -99,6 +103,7 @@ object WatchTogetherPrefsStore {
         put("lastNickname", value.lastNickname)
         put("lastRelayUrl", value.lastRelayUrl)
         put("lastJoinCode", value.lastJoinCode)
+        put("voicePushToTalk", value.voicePushToTalk)
     }.toString()
 
     internal fun decodePrefs(raw: String?): WatchTogetherPrefs {
@@ -119,6 +124,7 @@ object WatchTogetherPrefsStore {
                 lastNickname = nick,
                 lastRelayUrl = url,
                 lastJoinCode = code,
+                voicePushToTalk = jo.optBoolean("voicePushToTalk", false),
             )
         }.getOrDefault(WatchTogetherPrefs())
     }
