@@ -1421,11 +1421,15 @@ private fun DetailMetaChips(
     activeSourceShortName: String,
     onOpenSourceSheet: () -> Unit
 ) {
-    // Concise wrapping metadata pills: Score (tertiary), Status, Countdown, Year · Episodes, Source chip
+    // Concise wrapping metadata pills: Score (tertiary), Status, Countdown, Year · Episodes, Source chip.
+    // Items are centred on each line: the clickable source chip reserves a 48dp touch target while the
+    // static pills and the "Year · Ep" text are ~26dp, so with the default top alignment the source chip
+    // sat visibly lower and the plain text visibly higher than the pills.
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)
+        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs),
+        itemVerticalAlignment = Alignment.CenterVertically
     ) {
         if (anime.score > 0.0) {
             Surface(
@@ -1486,8 +1490,10 @@ private fun DetailMetaChips(
         if (meta.isNotBlank()) {
             Text(
                 text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 2.dp)
             )
         }
 

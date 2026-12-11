@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -453,7 +454,7 @@ fun KanimeControlChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .semantics { role = Role.Button },
+            .semantics { role = if (showChevron) Role.DropdownList else Role.Button },
         shape = CircleShape,
         color = background,
         contentColor = resolvedForeground,
@@ -481,7 +482,10 @@ fun KanimeControlChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(max = if (compact) 120.dp else 168.dp)
+                    .widthIn(
+                        max = (if (compact) 132.dp else 188.dp) *
+                            LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
+                    )
                     .weight(1f, fill = false)
             )
             if (showChevron) {

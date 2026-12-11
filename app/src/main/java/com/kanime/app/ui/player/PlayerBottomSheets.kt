@@ -1,6 +1,7 @@
 package com.kanime.app.ui.player
 
 import com.kanime.app.ui.components.KanimeChoiceChip
+import com.kanime.app.ui.components.chipRowScroll
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -17,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -110,6 +112,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -218,7 +221,9 @@ internal fun PlayerModalSheetShell(
             .fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        val isWide = isLandscape || maxWidth >= 560.dp
+        // `this.maxWidth` is the measured width; the bare `maxWidth` would resolve to the function
+        // parameter (the 580dp cap) and make every portrait sheet "wide".
+        val isWide = this.maxWidth >= 560.dp || (isLandscape && this.maxWidth >= 480.dp)
         val boundedMaxHeight = if (constraints.hasBoundedHeight) {
             (this.maxHeight * maxHeightFraction).coerceAtMost(this.maxHeight).coerceAtLeast(180.dp)
         } else {
@@ -985,7 +990,7 @@ internal fun PlayerSubtitlesSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .chipRowScroll(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 KanimeChoiceChip(
@@ -1183,7 +1188,7 @@ internal fun PlayerSubtitlesSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .chipRowScroll(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionFont.entries.forEach { font ->
@@ -1300,7 +1305,7 @@ internal fun PlayerSubtitlesSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .chipRowScroll(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1347,7 +1352,7 @@ internal fun PlayerSubtitlesSheetContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .chipRowScroll(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 CaptionEdgeStyle.entries.forEach { edge ->
@@ -1629,8 +1634,9 @@ internal fun PlayerSourceSheetContent(
 
     @Composable
     fun FilterChipsRow(modifier: Modifier = Modifier) {
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = modifier
         ) {
             listOf(
@@ -1942,9 +1948,9 @@ internal fun PlayerSpeedSheetContent(
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = colorScheme.surfaceContainerHighest
                     ),
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
-                    Icon(Icons.Rounded.Remove, contentDescription = "Slower", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Remove, contentDescription = "Slower", modifier = Modifier.size(20.dp))
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1970,14 +1976,14 @@ internal fun PlayerSpeedSheetContent(
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = colorScheme.surfaceContainerHighest
                     ),
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Faster", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "Faster", modifier = Modifier.size(20.dp))
                 }
             }
         }
 
-        if (isWide) {
+        if (isWide && LocalDensity.current.fontScale < 1.3f) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2212,7 +2218,7 @@ internal fun PlayerEnhanceSheetContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .chipRowScroll(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AnimeUpscaleQuality.entries.forEach { preset ->
@@ -2267,7 +2273,7 @@ internal fun PlayerEnhanceSheetContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                            .chipRowScroll(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AnimeSharpenStrength.entries.forEach { level ->
@@ -2336,7 +2342,7 @@ internal fun PlayerEnhanceSheetContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                        .chipRowScroll(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AnimeColorProfile.entries.forEach { profile ->

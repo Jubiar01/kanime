@@ -825,62 +825,38 @@ private fun QuickControlChipsRow(
     speedActive: Boolean = false
 ) {
     val compact = metrics.isCompactWidth
-    if (compact || metrics.isLargeFont) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ControlDropdownChip(
-                icon = Icons.Rounded.Hd,
-                label = qualityLabel,
-                onClick = onQualityClick,
-                compact = compact,
-                active = true
-            )
-            ControlDropdownChip(
-                icon = Icons.Rounded.ClosedCaption,
-                label = subtitleLabel,
-                onClick = onSubtitlesClick,
-                compact = compact,
-                active = subtitlesActive
-            )
-            ControlDropdownChip(
-                icon = Icons.Rounded.Speed,
-                label = if (compact) compactSpeedLabel else speedLabel,
-                onClick = onSpeedClick,
-                compact = compact,
-                active = speedActive
-            )
-        }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ControlDropdownChip(
-                icon = Icons.Rounded.Hd,
-                label = qualityLabel,
-                onClick = onQualityClick,
-                active = true,
-                modifier = Modifier.weight(1f)
-            )
-            ControlDropdownChip(
-                icon = Icons.Rounded.ClosedCaption,
-                label = subtitleLabel,
-                onClick = onSubtitlesClick,
-                active = subtitlesActive,
-                modifier = Modifier.weight(1.08f)
-            )
-            ControlDropdownChip(
-                icon = Icons.Rounded.Speed,
-                label = speedLabel,
-                onClick = onSpeedClick,
-                active = speedActive,
-                modifier = Modifier.weight(1.12f)
-            )
-        }
+    // FlowRow instead of "weighted row OR hidden horizontal scroll": chips share the line equally
+    // when they fit, and wrap onto a second line (all visible, nothing clipped) on narrow windows,
+    // split-screen, or large system fonts.
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ControlDropdownChip(
+            icon = Icons.Rounded.Hd,
+            label = qualityLabel,
+            onClick = onQualityClick,
+            compact = compact,
+            active = true,
+            modifier = Modifier.weight(1f)
+        )
+        ControlDropdownChip(
+            icon = Icons.Rounded.ClosedCaption,
+            label = subtitleLabel,
+            onClick = onSubtitlesClick,
+            compact = compact,
+            active = subtitlesActive,
+            modifier = Modifier.weight(1.08f)
+        )
+        ControlDropdownChip(
+            icon = Icons.Rounded.Speed,
+            label = if (compact) compactSpeedLabel else speedLabel,
+            onClick = onSpeedClick,
+            compact = compact,
+            active = speedActive,
+            modifier = Modifier.weight(1.12f)
+        )
     }
 }
 

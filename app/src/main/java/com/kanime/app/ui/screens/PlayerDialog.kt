@@ -447,6 +447,17 @@ internal fun formatShortSubtitleLabel(rawLabel: String): String {
     return base.ifBlank { rawLabel.trim() }
 }
 
+/**
+ * Short label for the subtitle chip: the active language ("English") instead of a generic
+ * "Subtitles", or "Off". Variant tags ("· Signs & Songs") are dropped; the chip stays compact and
+ * the full label remains in the Subtitles sheet.
+ */
+internal fun subtitleChipLabel(enabled: Boolean, selectedTrack: String): String {
+    if (!enabled || selectedTrack.isBlank() || selectedTrack.equals("Off", ignoreCase = true)) return "Off"
+    val language = formatShortSubtitleLabel(selectedTrack).substringBefore(" · ").trim()
+    return language.ifBlank { "Subtitles" }
+}
+
 internal fun subtitleLanguageCode(label: String, explicitLangCode: String? = null): String {
     val rawCode = explicitLangCode?.trim()?.lowercase(Locale.ROOT).orEmpty()
     val baseLabel = label.trim()
@@ -3314,7 +3325,7 @@ fun PlayerSessionHost(
             selectedServerName = if (playingOfflineDownload != null) "Offline" else selectedServer?.name
         )
     }
-    val inlineSubtitleLabel = if (!subtitlesEnabled || selectedSubtitleTrack == "Off") "Off" else "Subtitles"
+    val inlineSubtitleLabel = subtitleChipLabel(subtitlesEnabled, selectedSubtitleTrack)
     val inlineEnhanceLabel = if (isVideoEnhanced) qualityBadgeText else "Enhance"
     val inlineStatus = when (val res = resolutionState) {
         is StreamResolutionState.Loading -> InlinePlayerStatus.Loading(res.message, activePluginLabel)
@@ -3586,11 +3597,7 @@ fun PlayerSessionHost(
                                 }
 
                                 val portraitSubtitleChipLabel = remember(subtitlesEnabled, selectedSubtitleTrack) {
-                                    if (!subtitlesEnabled || selectedSubtitleTrack == "Off") {
-                                        "Off"
-                                    } else {
-                                        "Subtitles"
-                                    }
+                                    subtitleChipLabel(subtitlesEnabled, selectedSubtitleTrack)
                                 }
 
                                 val portraitUiState = KanimePlayerUiState(
@@ -4056,7 +4063,7 @@ fun PlayerSessionHost(
                                     bufferedPositionMs = if (showControls) playbackBridge.bufferedPositionMsProvider() else 0L,
                                     seekSegments = seekSegments,
                                     qualityLabel = landscapeQualityChipLabel,
-                                    subtitleLabel = if (subtitlesEnabled && selectedSubtitleTrack != "Off") "Subtitles" else "Off",
+                                    subtitleLabel = subtitleChipLabel(subtitlesEnabled, selectedSubtitleTrack),
                                     playbackSpeed = playbackSpeed,
                                     hasPreviousEpisode = onPreviousEpisode != null,
                                     hasNextEpisode = onNextEpisode != null,
