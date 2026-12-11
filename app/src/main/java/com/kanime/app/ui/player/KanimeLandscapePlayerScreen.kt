@@ -2,6 +2,7 @@ package com.kanime.app.ui.player
 
 import com.kanime.app.ui.components.KanimePillChip
 import com.kanime.app.ui.components.KanimeControlChip
+import com.kanime.app.ui.components.chipRowScroll
 import com.kanime.app.ui.components.KanimeIconButton
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
@@ -657,7 +658,7 @@ private fun LandscapeTopBar(
                 contentAlignment = Alignment.CenterEnd
             ) {
                 TopActionsRow(
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    modifier = Modifier.chipRowScroll()
                 )
             }
         }
@@ -1357,7 +1358,7 @@ private fun LandscapeBottomActionRow(
             modifier = if (scrollable) {
                 Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .chipRowScroll()
             } else {
                 Modifier
             },
@@ -1518,25 +1519,18 @@ private fun LandscapeBottomActionRow(
                 RightControlsGroup(fillWidth = true)
             }
         }
-        metrics.useScrollableBottomBar -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(pillSpacing)
-            ) {
-                LeftControlsGroup()
-                RightControlsGroup()
-            }
-        }
         else -> {
+            // Next / PiP / rotate / exit stay pinned and always reachable. Only the chip group on the
+            // left scrolls (with fading edges) when the window can't fit everything, e.g. sync pill
+            // showing on a 760-900dp landscape phone or with a large system font.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(pillSpacing)
             ) {
-                LeftControlsGroup()
+                Box(modifier = Modifier.weight(1f)) {
+                    LeftControlsGroup(scrollable = true)
+                }
                 RightControlsGroup()
             }
         }

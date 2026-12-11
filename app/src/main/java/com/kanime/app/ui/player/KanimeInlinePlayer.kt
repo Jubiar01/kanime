@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownChip
+import com.kanime.app.ui.components.chipRowScroll
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
@@ -241,7 +242,7 @@ fun InlinePlayerViewport(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.chipRowScroll(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             InlineErrorActionChip(
@@ -555,7 +556,7 @@ fun InlinePlayerControlsBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .chipRowScroll(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -654,7 +655,8 @@ private fun InlineControlPill(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 168.dp)
         )
     }
 }
