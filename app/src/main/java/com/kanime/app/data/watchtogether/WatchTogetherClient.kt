@@ -251,7 +251,7 @@ class WatchTogetherClient(
     }
 
     companion object {
-        const val DEFAULT_RELAY_URL = "wss://REPLACE_ME.example/ws"
+        const val DEFAULT_RELAY_URL = "wss://kanime-po1e.onrender.com"
         const val MIN_RECONNECT_DELAY_MS = 1_000L
         const val MAX_RECONNECT_DELAY_MS = 30_000L
 
