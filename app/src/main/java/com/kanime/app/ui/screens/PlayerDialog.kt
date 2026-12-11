@@ -8,6 +8,7 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.Manifest
 import com.kanime.app.ui.player.InlinePlayerSlots
 import com.kanime.app.ui.player.InlinePlayerStatus
 import com.kanime.app.ui.player.InlinePlayerUiState
@@ -43,6 +44,8 @@ import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
 import com.kanime.app.MainActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -228,7 +231,11 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import com.kanime.app.data.watchtogether.WatchTogetherCommand
 import com.kanime.app.data.watchtogether.WatchTogetherController
+import com.kanime.app.data.watchtogether.WatchTogetherTurnConfig
 import com.kanime.app.data.watchtogether.WatchTogetherUiState
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceEngine
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceMicPermission
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePhase
 import com.kanime.app.ui.components.KanimeSnackbarHost
 import com.kanime.app.ui.player.WatchTogetherSheetContent
 import com.kanime.app.ui.player.WatchTogetherVideoOverlay
@@ -830,6 +837,43 @@ fun PlayerSessionHost(
     val wtController = watchTogetherController
     val fallbackWtState = remember { MutableStateFlow(WatchTogetherUiState()) }
     val wtState by (wtController?.state ?: fallbackWtState).collectAsStateWithLifecycle()
+
+    // --- Watch Together v1.5: voice engine + mic permission + result toasts -----------------
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        wtController?.onMicPermissionResult(granted)
+    }
+    fun launchMicPermissionIfNeeded() {
+        val controller = wtController ?: return
+        if (controller.state.value.voice.micPermission == WatchTogetherVoiceMicPermission.REQUESTING) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    // Attach the platform voice engine once a Context is available; TURN config rides the
+    // room-joined envelope and is applied at connect time.
+    LaunchedEffect(wtController) {
+        val controller = wtController ?: return@LaunchedEffect
+        controller.attachVoiceEngineFactory { localMemberId ->
+            val engine = WatchTogetherVoiceEngine(
+                appContext = context.applicationContext,
+                localMemberId = localMemberId,
+                sendSignal = { to, signalJson ->
+                    controller.session.sendVoiceSignal(to, signalJson)
+                },
+                listener = controller.voiceCoordinator,
+            )
+            val turn: WatchTogetherTurnConfig? = controller.session.turnConfig.value
+            engine.configureTurn(
+                urls = turn?.urls ?: emptyList(),
+                username = turn?.username ?: "",
+                credential = turn?.credential ?: "",
+            )
+            engine
+        }
+    }
+    // Episode-request outcomes surface via the existing in-player snackbar/toast
+    // (collector lives below, after aspectRatioToastMessage is declared).
     var isUserScrubbing by remember { mutableStateOf(false) }
     var wtNudgedSpeed by remember { mutableStateOf<Float?>(null) }
     val latestWtState by rememberUpdatedState(wtState)
@@ -976,6 +1020,16 @@ fun PlayerSessionHost(
     val resizeMode = pictureMode.exoResizeMode
     var playbackSpeed by remember(anime.id) { mutableFloatStateOf(savedAnimePrefs?.playbackSpeed ?: 1.0f) }
     var aspectRatioToastMessage by remember { mutableStateOf<String?>(null) }
+    // Episode-request outcomes surface via the existing in-player snackbar/toast.
+    LaunchedEffect(wtController) {
+        val controller = wtController ?: return@LaunchedEffect
+        controller.session.episodeRequestResults.collect { approved ->
+            aspectRatioToastMessage = context.getString(
+                if (approved) R.string.watch_together_episode_toast_approved
+                else R.string.watch_together_episode_toast_dismissed,
+            )
+        }
+    }
 
     LaunchedEffect(anime.id, rememberAnimePrefs) {
         if (!rememberAnimePrefs) return@LaunchedEffect
@@ -2534,6 +2588,9 @@ fun PlayerSessionHost(
                                     resumePlayWhenReadyRef.value = resumePlaybackOnReturn
                                     latestOnSaveProgress?.invoke(stopPos, stopDur)
                                     exoPlayer.pause()
+                                    // v1.5: player UI left the foreground — start the voice
+                                    // 30s grace timer (peers close after expiry).
+                                    wtController?.onPlayerForegroundChanged(false)
                                 }
                                 Lifecycle.Event.ON_RESUME -> {
                                     if (exoPlayer.playbackState == Player.STATE_IDLE) {
@@ -2547,6 +2604,8 @@ fun PlayerSessionHost(
                                         exoPlayer.playWhenReady = true
                                         exoPlayer.play()
                                     }
+                                    // v1.5: cancel the voice background grace timer.
+                                    wtController?.onPlayerForegroundChanged(true)
                                 }
                                 else -> Unit
                             }
@@ -2555,6 +2614,15 @@ fun PlayerSessionHost(
                         onDispose {
                             lifecycleOwner.lifecycle.removeObserver(observer)
                         }
+                    }
+
+                    // v1.5 audio-focus war guard: while the voice call is active the call owns
+                    // focus; ExoPlayer must stop handling focus so the video never pauses/ducks
+                    // the call. Previous handling is restored when voice ends.
+                    val wtVoiceActive = wtState.voice.phase == WatchTogetherVoicePhase.CONNECTED ||
+                        wtState.voice.phase == WatchTogetherVoicePhase.CONNECTING
+                    LaunchedEffect(wtVoiceActive, exoPlayer) {
+                        exoPlayer.setAudioAttributes(exoPlayer.audioAttributes, !wtVoiceActive)
                     }
 
                     fun resumeOrPlay() {
@@ -3387,7 +3455,8 @@ fun PlayerSessionHost(
                             controlsLocked = false,
                             compact = true,
                             onOpenSheet = { showWatchTogetherSheet = true },
-                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
+                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
+                            unreadChatCount = wtState.unreadChatCount,
                         )
                     },
                     onCloseClick = onDismiss,
@@ -3586,7 +3655,8 @@ fun PlayerSessionHost(
                                             controlsLocked = false,
                                             compact = true,
                                             onOpenSheet = { showWatchTogetherSheet = true },
-                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
+                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
+                                            unreadChatCount = wtState.unreadChatCount,
                                         )
                                     },
                                     onBack = onDismiss,
@@ -4045,7 +4115,8 @@ fun PlayerSessionHost(
                                             controlsLocked = isControlsLocked || showPlaybackSettingsModal,
                                             compact = false,
                                             onOpenSheet = { showWatchTogetherSheet = true },
-                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) }
+                                            onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
+                                            unreadChatCount = wtState.unreadChatCount,
                                         )
                                     },
                                     onBack = { exitFullscreen() },
@@ -5136,7 +5207,27 @@ fun PlayerSessionHost(
                                 context.startActivity(Intent.createChooser(sendIntent, null))
                             }
                         },
-                        onClearError = { wtController?.clearError() }
+                        onClearError = { wtController?.clearError() },
+                        onSendChat = { text -> wtController?.sendChat(text) },
+                        onSetChatPanelOpen = { open -> wtController?.setChatPanelOpen(open) },
+                        onToggleDnd = { wtController?.setDndMode(!(wtController?.state?.value?.dndMode ?: false)) },
+                        onConnectAudio = {
+                            wtController?.let { controller ->
+                                controller.connectAudio()
+                                launchMicPermissionIfNeeded()
+                            }
+                        },
+                        onDisconnectAudio = { wtController?.disconnectAudio() },
+                        onToggleMicMuted = { wtController?.toggleMicMuted() },
+                        onSetPttActive = { active -> wtController?.setPttActive(active) },
+                        onToggleSpeaker = { wtController?.toggleSpeaker() },
+                        onSetPushToTalk = { enabled -> wtController?.setPushToTalk(enabled) },
+                        onRequestEpisodeChange = {
+                            wtController?.requestEpisodeChange(anime.id, episode.episodeNumber)
+                        },
+                        onApproveEpisodeRequest = { wtController?.approveEpisodeRequest() },
+                        onDismissEpisodeRequest = { wtController?.dismissEpisodeRequest() },
+                        onRequestMicPermission = { launchMicPermissionIfNeeded() },
                     )
                 }
             }

@@ -26,6 +26,15 @@ Envelope structure:
 | `reaction` | Member -> Room | `{ emoji }` | Must be in fixed 6-emoji set (`🔥`, `😂`, `😭`, `😮`, `❤️`, `👏`). |
 | `buffering` | Follower -> Room | `{ isBuffering }` | Status notification only (no flow-control pause in v1). |
 | `leave` | Client -> Relay | `{}` | Clean exit; immediately removes member and triggers host promotion if host left. |
+| `chat` | Member -> Room | `{ text }` | **v1.5.** 1–500 chars after control-char strip; relay trims to 500 server-side. Sender nickname is attached locally from room state — never on the wire. Nothing is persisted. |
+| `voice-signal` | Member -> Member | `{ to, payload }` | **v1.5.** Always directed (`to` = target memberId). `payload` is opaque WebRTC signaling JSON (offer/answer/ICE), passed through unmodified. Unknown/dead targets are dropped by the relay, never broadcast. |
+| `voice-state` | Member -> Room | `{ micMuted }` | **v1.5.** Mic-state presence for UI chips; sent on join, mute/unmute, and reconnect. |
+| `episode-request` | Follower -> Host | `{ animeId, episodeNumber, to }` | **v1.5.** Directed via `body.to` = hostId. `animeId` ≤128 chars, `episodeNumber` 1..100 000. |
+| `episode-request-result` | Host -> Requester | `{ approved, animeId, episodeNumber, to }` | **v1.5.** Directed back to the requester. Approval reuses the existing `intent-episode` path — no new sync logic. |
+
+`room-joined` additionally carries `turnConfig: { urls[], username, credential }` when the relay
+is deployed with the `TURN_*` env vars (see §5.1); the field is **entirely omitted** otherwise
+(clients then fall back to STUN-only).
 
 Unknown `type` values and extra fields are silently ignored for forward compatibility.
 
@@ -119,7 +128,62 @@ PORT=8080 HOST=127.0.0.1 pm2 start server.js --name animekiri-relay
 pm2 save
 ```
 
+### Option C: Render (managed, zero-config code changes)
+
+Deploy as a Render **Web Service** — the repo ships a `render.yaml` Blueprint. See
+`server/README.md` ("Deploy to Render") for the dashboard steps, the required
+`TRUST_PROXY=1` / `NODE_VERSION=20` env vars, and the caveats (single instance, TURN must be
+external because Render exposes no UDP, free plan spin-down). Clients then connect to
+`wss://<your-service>.onrender.com`.
+
 Then configure your Android client (or tap **Relay server** in the Watch Together sheet) to point to `wss://your-domain.example/ws` (or update `WatchTogetherClient.DEFAULT_RELAY_URL` before release builds).
+
+### 5.1 TURN (v1.5 voice, optional but recommended)
+
+Voice is a P2P WebRTC audio mesh. On symmetric-NAT/cellular networks, STUN alone cannot punch a
+path — deploy coturn on the same VPS and hand the credentials to the relay via env vars. The relay
+injects them into every `room-joined` response as `turnConfig`; clients use them for ICE and fall
+back to STUN-only when absent.
+
+Install coturn:
+
+```bash
+sudo apt install coturn
+# /etc/turnserver.conf
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+lt-cred-mech
+user=watchparty:CHANGE_ME_STRONG_PASSWORD
+realm=your-domain.example
+# Behind a NAT'd VPS, advertise the public IP:
+external-ip=203.0.113.10
+```
+
+```bash
+sudo systemctl enable --now coturn
+```
+
+Then export the three variables for the relay (systemd: add `Environment=` lines; pm2: prefix the
+start command):
+
+| Env var | Meaning |
+|---|---|
+| `TURN_URLS` | Comma-separated turn/turns URLs, e.g. `turn:your-domain.example:3478?transport=udp,turns:your-domain.example:5349?transport=tcp` |
+| `TURN_USERNAME` | TURN credential username (e.g. `watchparty`) |
+| `TURN_CREDENTIAL` | TURN password |
+
+Privacy: TURN credentials are shared room-scoped, ephemeral in memory only, and the relay logs
+nothing. For production hardening, rotate `TURN_CREDENTIAL` or switch coturn to `use-auth-secret`
+with HMAC time-limited credentials and put the derived user/credential in the same env vars.
+
+Directed routing (v1.5): any envelope whose body contains a string `to` matching another member id
+in the room is delivered ONLY to that member (used by `voice-signal` and `episode-request`);
+targets that are missing or disconnected are dropped silently — directed traffic is never
+broadcast. Bodies without `to` broadcast room-wide exactly as in v1.
+
+Chat guard (v1.5): `chat` bodies are control-char-stripped and trimmed to 500 chars server-side;
+texts that are empty after stripping are dropped.
 
 ---
 
@@ -145,3 +209,18 @@ Then configure your Android client (or tap **Relay server** in the Watch Togethe
 8. **Episode switch**:
    - Host taps **Next** (or lets episode end trigger Auto-Play Next).
    - **Expect**: Both devices switch to Episode 2, resolve streams locally on their own plugins, wait through the catch-up window while loading, and play together from `00:00`.
+
+### v1.5 additions (repeat steps 1–8 setup)
+
+9. **Chat both ways**: Open the room panel, toggle the chat bubble, send "hello" from Device B -> **Expect**: bubble appears on both devices with nickname + relative time; reactions land as compact inline rows.
+10. **Unread badge**: Collapse the chat on Device A, send 3 messages from Device B -> **Expect**: red badge with `3` on the presence pill (video HUD) and the chat toggle; opening the panel clears it.
+11. **Voice join/leave**: Device B taps **Connect audio** (first time triggers the RECORD_AUDIO prompt; deny to verify listen-only join with the room still working), then Device A joins too -> **Expect**: both chips show mic state; **Leave voice** tears down without touching sync.
+12. **Push-to-talk**: Enable PTT (tap the mode line) -> **Expect**: mic enabled only while the PTT button is held; open-mic toggle is inert in this mode.
+13. **Speaker toggle + headphone unplug**: Toggle speaker (earpiece ↔ speaker), then unplug wired headphones mid-call -> **Expect**: routing switches without dropping peers (AUDIO_BECOMING_NOISY handled).
+14. **One side on cellular + TURN**: Put Device B on cellular with the relay deployed behind `TURN_*` env vars -> **Expect**: `room-joined` carries `turnConfig`, voice connects through the relayed candidate; the room-panel dot reflects the RTT bucket (no numbers shown).
+15. **Host migration while voice active**: Force-close Device A's app during a call -> **Expect**: earliest-joined member becomes host; voice peers are untouched (topology is membership-based, not host-based), chat/reactions continue.
+16. **Network drop 10s during voice**: Toggle Airplane Mode on Device B for 10s -> **Expect**: on reconnect, peers are rebuilt from the fresh room-state and `voice-state` is re-sent; mic chips recover on both sides.
+17. **Episode-request approve flow**: Device B (follower) taps **Request this episode** -> **Expect**: Device A shows a non-blocking chip "Rin wants EP n" with Approve/Dismiss; Approve switches the party via the normal episode path; Device B gets an "approved" toast. Dismiss shows a "dismissed" toast.
+18. **DND ("just watching") mode**: Device B enables the DND toggle -> **Expect**: chat panel + voice UI hide, incoming reactions are muted; one tap restores everything.
+19. **Background grace**: With voice active, background the app on Device B >30s -> **Expect**: peer connections close and focus is released (no foreground service in v1.5); sync/chat continue; returning within 30s keeps the call alive.
+20. **Sync regression**: While voice is active on both devices, run steps 3–4 (pause/resume + follower seek) -> **Expect**: drift behavior identical to voice-off (host pause/pause, ≤400ms nudge band, >400ms debounced seek).

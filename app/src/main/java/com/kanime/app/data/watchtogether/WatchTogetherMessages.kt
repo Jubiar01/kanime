@@ -21,6 +21,8 @@ object WatchTogetherProtocol {
     const val MIN_SPEED = 0.25f
     const val MAX_SPEED = 4.0f
     const val MAX_MESSAGE_BYTES = 64 * 1024
+    const val MAX_CHAT_LENGTH = 500
+    const val MAX_SIGNAL_PAYLOAD_BYTES = 32 * 1024
 
     val ALLOWED_REACTIONS: List<String> = listOf("🔥", "😂", "😭", "😮", "❤️", "👏")
     val ALLOWED_REACTION_SET: Set<String> = ALLOWED_REACTIONS.toSet()
@@ -38,6 +40,13 @@ object WatchTogetherProtocol {
     const val TYPE_BUFFERING = "buffering"
     const val TYPE_LEAVE = "leave"
     const val TYPE_ERROR = "error"
+
+    // v1.5 additions (receivers MUST ignore unknown types, so these stay backward compatible).
+    const val TYPE_CHAT = "chat"
+    const val TYPE_VOICE_SIGNAL = "voice-signal"
+    const val TYPE_VOICE_STATE = "voice-state"
+    const val TYPE_EPISODE_REQUEST = "episode-request"
+    const val TYPE_EPISODE_REQUEST_RESULT = "episode-request-result"
 }
 
 object WatchTogetherCodes {
@@ -99,6 +108,13 @@ object WatchTogetherCodes {
 }
 
 @Immutable
+data class WatchTogetherTurnConfig(
+    val urls: List<String>,
+    val username: String = "",
+    val credential: String = "",
+)
+
+@Immutable
 data class WatchTogetherMember(
     val id: String,
     val nickname: String,
@@ -135,6 +151,7 @@ sealed interface WatchTogetherPayload {
         val memberId: String,
         val hostId: String,
         val members: List<WatchTogetherMember>,
+        val turnConfig: WatchTogetherTurnConfig? = null,
     ) : WatchTogetherPayload {
         override val type: String = WatchTogetherProtocol.TYPE_ROOM_JOINED
     }
@@ -215,6 +232,50 @@ sealed interface WatchTogetherPayload {
     ) : WatchTogetherPayload {
         override val type: String = WatchTogetherProtocol.TYPE_ERROR
     }
+
+    /** v1.5: party text chat. Relay trims/strips server-side; sender id is attached locally. */
+    @Immutable
+    data class Chat(
+        val text: String,
+    ) : WatchTogetherPayload {
+        override val type: String = WatchTogetherProtocol.TYPE_CHAT
+    }
+
+    /** v1.5: opaque WebRTC signaling for the audio mesh; always directed via [to]. */
+    @Immutable
+    data class VoiceSignal(
+        val to: String,
+        val signal: String,
+    ) : WatchTogetherPayload {
+        override val type: String = WatchTogetherProtocol.TYPE_VOICE_SIGNAL
+    }
+
+    /** v1.5: presence of the sender's mic state, for UI chips. */
+    @Immutable
+    data class VoiceState(
+        val micMuted: Boolean,
+    ) : WatchTogetherPayload {
+        override val type: String = WatchTogetherProtocol.TYPE_VOICE_STATE
+    }
+
+    /** v1.5: follower -> host request to switch the party to an episode. */
+    @Immutable
+    data class EpisodeRequest(
+        val animeId: String,
+        val episodeNumber: Int,
+    ) : WatchTogetherPayload {
+        override val type: String = WatchTogetherProtocol.TYPE_EPISODE_REQUEST
+    }
+
+    /** v1.5: host -> requester outcome; approval reuses the existing intent-episode path. */
+    @Immutable
+    data class EpisodeRequestResult(
+        val approved: Boolean,
+        val animeId: String,
+        val episodeNumber: Int,
+    ) : WatchTogetherPayload {
+        override val type: String = WatchTogetherProtocol.TYPE_EPISODE_REQUEST_RESULT
+    }
 }
 
 @Immutable
@@ -224,6 +285,12 @@ data class WatchTogetherEnvelope(
     val from: String = "",
     val ts: Long = 0L,
     val payload: WatchTogetherPayload,
+    /**
+     * Directed-routing hint serialized as `body.to` for payloads that do not carry their own
+     * `to` (episode requests). Ignored for voice-signal, which owns its `to` field, and for
+     * broadcast types. The relay drops directed sends to unknown/absent members.
+     */
+    val to: String = "",
 )
 
 object WatchTogetherMessages {
@@ -261,6 +328,7 @@ object WatchTogetherMessages {
                 body.put("memberId", p.memberId)
                 body.put("hostId", p.hostId)
                 body.put("members", encodeMembers(p.members))
+                p.turnConfig?.let { body.put("turnConfig", encodeTurnConfig(it)) }
             }
 
             is WatchTogetherPayload.RoomFull -> {
@@ -318,6 +386,35 @@ object WatchTogetherMessages {
             is WatchTogetherPayload.ErrorNotice -> {
                 body.put("reason", WatchTogetherCodes.sanitizePlainText(p.reason, 48))
             }
+
+            is WatchTogetherPayload.Chat -> {
+                body.put("text", WatchTogetherCodes.sanitizePlainText(p.text, WatchTogetherProtocol.MAX_CHAT_LENGTH))
+            }
+
+            is WatchTogetherPayload.VoiceSignal -> {
+                body.put("to", WatchTogetherCodes.sanitizeId(p.to).orEmpty())
+                runCatching { JSONObject(p.signal) }.getOrNull()?.let { body.put("payload", it) }
+            }
+
+            is WatchTogetherPayload.VoiceState -> {
+                body.put("micMuted", p.micMuted)
+            }
+
+            is WatchTogetherPayload.EpisodeRequest -> {
+                body.put("animeId", WatchTogetherCodes.sanitizeAnimeId(p.animeId).orEmpty())
+                body.put("episodeNumber", p.episodeNumber.coerceIn(1, WatchTogetherProtocol.MAX_EPISODE_NUMBER))
+            }
+
+            is WatchTogetherPayload.EpisodeRequestResult -> {
+                body.put("approved", p.approved)
+                body.put("animeId", WatchTogetherCodes.sanitizeAnimeId(p.animeId).orEmpty())
+                body.put("episodeNumber", p.episodeNumber.coerceIn(1, WatchTogetherProtocol.MAX_EPISODE_NUMBER))
+            }
+        }
+
+        // Envelope-level directed routing (never overwrites a payload-owned `to`).
+        if (!body.has("to") && envelope.to.isNotBlank()) {
+            body.put("to", WatchTogetherCodes.sanitizeId(envelope.to).orEmpty())
         }
 
         return JSONObject().apply {
@@ -374,6 +471,7 @@ object WatchTogetherMessages {
                         memberId = memberId,
                         hostId = hostId,
                         members = members,
+                        turnConfig = decodeTurnConfig(body.optJSONObject("turnConfig")),
                     )
                 }
 
@@ -445,6 +543,44 @@ object WatchTogetherMessages {
                     WatchTogetherPayload.ErrorNotice(reason = reason)
                 }
 
+                WatchTogetherProtocol.TYPE_CHAT -> {
+                    val text = WatchTogetherCodes.sanitizePlainText(
+                        body.optString("text"),
+                        WatchTogetherProtocol.MAX_CHAT_LENGTH,
+                    )
+                    if (text.isEmpty()) return null
+                    WatchTogetherPayload.Chat(text = text)
+                }
+
+                WatchTogetherProtocol.TYPE_VOICE_SIGNAL -> {
+                    val to = WatchTogetherCodes.sanitizeId(body.optString("to")) ?: return null
+                    val signal = body.optJSONObject("payload") ?: return null
+                    if (signal.toString().toByteArray(Charsets.UTF_8).size > WatchTogetherProtocol.MAX_SIGNAL_PAYLOAD_BYTES) {
+                        return null
+                    }
+                    WatchTogetherPayload.VoiceSignal(to = to, signal = signal.toString())
+                }
+
+                WatchTogetherProtocol.TYPE_VOICE_STATE -> {
+                    val micMuted = body.opt("micMuted") as? Boolean ?: return null
+                    WatchTogetherPayload.VoiceState(micMuted = micMuted)
+                }
+
+                WatchTogetherProtocol.TYPE_EPISODE_REQUEST -> {
+                    val animeId = WatchTogetherCodes.sanitizeAnimeId(body.optString("animeId")) ?: return null
+                    val epNum = readStrictInt(body, "episodeNumber") ?: return null
+                    if (epNum !in 1..WatchTogetherProtocol.MAX_EPISODE_NUMBER) return null
+                    WatchTogetherPayload.EpisodeRequest(animeId = animeId, episodeNumber = epNum)
+                }
+
+                WatchTogetherProtocol.TYPE_EPISODE_REQUEST_RESULT -> {
+                    val approved = body.opt("approved") as? Boolean ?: return null
+                    val animeId = WatchTogetherCodes.sanitizeAnimeId(body.optString("animeId")) ?: return null
+                    val epNum = readStrictInt(body, "episodeNumber") ?: return null
+                    if (epNum !in 1..WatchTogetherProtocol.MAX_EPISODE_NUMBER) return null
+                    WatchTogetherPayload.EpisodeRequestResult(approved = approved, animeId = animeId, episodeNumber = epNum)
+                }
+
                 else -> return null
             }
 
@@ -495,6 +631,32 @@ object WatchTogetherMessages {
                 )
             }
         }
+    }
+
+    private fun encodeTurnConfig(config: WatchTogetherTurnConfig): JSONObject {
+        return JSONObject().apply {
+            put("urls", JSONArray().apply { config.urls.take(8).forEach { put(it) } })
+            put("username", WatchTogetherCodes.sanitizePlainText(config.username, 128))
+            put("credential", WatchTogetherCodes.sanitizePlainText(config.credential, 256))
+        }
+    }
+
+    /** Lenient: a malformed turnConfig degrades to STUN-only instead of failing the whole message. */
+    private fun decodeTurnConfig(obj: JSONObject?): WatchTogetherTurnConfig? {
+        if (obj == null) return null
+        val arr = obj.optJSONArray("urls") ?: return null
+        val urls = buildList {
+            for (i in 0 until arr.length()) {
+                val url = arr.optString(i).trim()
+                if (url.isNotEmpty()) add(url.take(256))
+            }
+        }
+        if (urls.isEmpty()) return null
+        return WatchTogetherTurnConfig(
+            urls = urls.take(8),
+            username = WatchTogetherCodes.sanitizePlainText(obj.optString("username"), 128),
+            credential = WatchTogetherCodes.sanitizePlainText(obj.optString("credential"), 256),
+        )
     }
 
     private fun readStrictInt(obj: JSONObject, key: String): Int? {
