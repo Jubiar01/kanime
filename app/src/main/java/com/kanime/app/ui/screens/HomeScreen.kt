@@ -1,5 +1,9 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.components.heroBannerIsImmersive
+import com.kanime.app.ui.components.heroBannerExtendsUnderStatusBar
+import com.kanime.app.ui.components.HeroStatusBarIcons
 import com.kanime.app.ui.components.kanimePressable
 import com.kanime.app.ui.components.KanimeCardDefaults
 import com.kanime.app.ui.components.KanimeCard
@@ -14,6 +18,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +33,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -197,6 +211,29 @@ internal fun HomeScreenContent(
 
     val hasAnyCatalog = heroItems.isNotEmpty() || trending.isNotEmpty() || topAiring.isNotEmpty() || seasonal.isNotEmpty()
     val pullRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val christmasTheme = LocalChristmasTheme.current
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTopPx = with(density) { statusTop.roundToPx() }
+    val heroUnderStatusBar = (heroItems.isNotEmpty() || isLoading) &&
+        !isOfflineFallback &&
+        heroBannerExtendsUnderStatusBar(windowSize, christmasTheme)
+    val listTopPadding = if (heroUnderStatusBar) 0.dp else topContentPadding
+    val heroStatusInset = if (heroUnderStatusBar) statusTop else 0.dp
+    val atTop by remember(listState, heroUnderStatusBar, statusTopPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset <= (if (heroUnderStatusBar) statusTopPx else 0)
+        }
+    }
+    val showStatusScrim = !windowSize.useNavigationRail && !atTop
+    val statusScrimAlpha by animateFloatAsState(
+        targetValue = if (showStatusScrim) 1f else 0f,
+        animationSpec = tween(160),
+        label = "HomeStatusScrim"
+    )
+    HeroStatusBarIcons(enabled = heroUnderStatusBar && isTabActive && atTop)
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -208,7 +245,7 @@ internal fun HomeScreenContent(
                 isRefreshing = isRefreshing,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = (topContentPadding - 12.dp).coerceAtLeast(0.dp))
+                    .padding(top = if (heroUnderStatusBar) statusTop + 8.dp else topContentPadding)
             )
         },
         modifier = Modifier.fillMaxSize()
@@ -218,10 +255,11 @@ internal fun HomeScreenContent(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = KanimeSpacing.maxContentWidth),
-                contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
+                contentPadding = PaddingValues(top = listTopPadding, bottom = bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
             ) {
                 if (!isLoading && !hasAnyCatalog) {
@@ -264,8 +302,9 @@ internal fun HomeScreenContent(
 
                     item(key = "hero_carousel", contentType = "hero") {
                         if (heroItems.isEmpty() && isLoading) {
-                            Box(modifier = Modifier.padding(horizontal = horizontalPad)) {
-                                HeroBannerSkeleton()
+                            val heroImmersive = heroBannerIsImmersive(windowSize, LocalChristmasTheme.current)
+                            Box(modifier = Modifier.padding(horizontal = if (heroImmersive) 0.dp else horizontalPad)) {
+                                HeroBannerSkeleton(statusBarInset = heroStatusInset)
                             }
                         } else if (heroItems.isNotEmpty()) {
                             HeroBannerCarousel(
@@ -273,7 +312,8 @@ internal fun HomeScreenContent(
                                 watchlistIds = watchlistIds,
                                 onWatchClick = onOpenAnime,
                                 onToggleWatchlist = onToggleWatchlist,
-                                isActive = isTabActive
+                                isActive = isTabActive,
+                                statusBarInset = heroStatusInset
                             )
                         }
                     }
@@ -338,6 +378,17 @@ internal fun HomeScreenContent(
                         }
                     }
                 }
+            }
+
+            if (statusScrimAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(statusTop)
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer { alpha = statusScrimAlpha }
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+                )
             }
         }
     }

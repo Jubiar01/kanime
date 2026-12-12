@@ -92,6 +92,7 @@
     <string name="home_empty_title">Unable to load anime</string>
     <string name="home_go_downloads">Downloads</string>
     <string name="hero_play">Play</string>
+    <string name="hero_top_ten">TOP 10</string>
     <string name="hero_save">Save</string>
     <string name="hero_saved">Saved</string>
     <string name="card_ep_count">Ep %1$d</string>

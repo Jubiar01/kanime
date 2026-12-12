@@ -1,83 +1,169 @@
 package com.kanime.app.ui.components
 
+import android.app.Activity
 import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.core.view.WindowCompat
 import coil3.compose.AsyncImage
 import com.kanime.app.R
-import com.kanime.app.ui.theme.ChristmasCardStyle
-import com.kanime.app.ui.theme.LocalChristmasTheme
-import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
+import com.kanime.app.ui.theme.ChristmasCardStyle
+import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.KanimeWindowSize
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalChristmasTheme
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.absoluteValue
 
-/**
- * Adaptive Material 3 Hero Carousel with GPU-only scroll parallax and clean tonal scrims.
- */
+private val ImmersiveHeroShape = RoundedCornerShape(0.dp)
+private val CardHeroShape = RoundedCornerShape(28.dp)
+
+private val HeroGold = Color(0xFFF5C518)
+private val HeroDarkGold = Color(0xFF8A6A00)
+private val HeroEspresso = Color(0xFF120D0A)
+private val HeroCranberry = Color(0xFF1A0A0F)
+private val HeroGlass = Color.Black.copy(alpha = 0.38f)
+private val HeroGlassBorder = Color.White.copy(alpha = 0.14f)
+private val HeroSynopsisTags = Regex("\\[(Written by|Source)[^\\]]*\\]", RegexOption.IGNORE_CASE)
+private val HeroWhitespace = Regex("\\s+")
+private val HeroHours = Regex("(\\d+)\\s*h", RegexOption.IGNORE_CASE)
+private val HeroMinutes = Regex("(\\d+)\\s*m", RegexOption.IGNORE_CASE)
+
+fun heroBannerIsImmersive(windowSize: KanimeWindowSize, christmas: Boolean): Boolean =
+    !christmas && windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact
+
+fun heroBannerExtendsUnderStatusBar(windowSize: KanimeWindowSize, christmas: Boolean): Boolean =
+    heroBannerIsImmersive(windowSize, christmas) && !windowSize.useNavigationRail
+
+fun heroBannerHeight(windowSize: KanimeWindowSize): Dp = when {
+    windowSize.screenHeightDp < 480 -> 260.dp
+    windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Expanded -> 420.dp
+    windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Medium -> 400.dp
+    else -> (windowSize.screenHeightDp * 0.64f).dp.coerceIn(440.dp, 580.dp)
+}
+
+fun heroBannerShape(immersive: Boolean): RoundedCornerShape =
+    if (immersive) ImmersiveHeroShape else CardHeroShape
+
+private fun formatHeroDuration(raw: String): String? {
+    val text = raw.trim()
+    if (text.isBlank() || text.equals("unknown", ignoreCase = true)) return null
+    val hours = HeroHours.find(text)?.groupValues?.get(1)
+    val minutes = HeroMinutes.find(text)?.groupValues?.get(1)
+    return when {
+        hours != null && minutes != null -> "${hours}h ${minutes}m"
+        hours != null -> "${hours}h"
+        minutes != null -> "${minutes}m"
+        else -> text
+    }
+}
+
+@Composable
+fun HeroStatusBarIcons(enabled: Boolean) {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+    val restoreLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    if (enabled) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
+        }
+    }
+    DisposableEffect(enabled, restoreLight) {
+        onDispose {
+            if (enabled) {
+                val window = (view.context as? Activity)?.window
+                if (window != null) {
+                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = restoreLight
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun HeroBannerCarousel(
     animes: List<Anime>,
@@ -85,12 +171,14 @@ fun HeroBannerCarousel(
     onWatchClick: (Anime) -> Unit,
     onToggleWatchlist: (String) -> Unit,
     modifier: Modifier = Modifier,
-    isActive: Boolean = true
+    isActive: Boolean = true,
+    statusBarInset: Dp = 0.dp
 ) {
     if (animes.isEmpty()) return
 
     val windowSize = LocalWindowSizeClass.current
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
+    val christmas = LocalChristmasTheme.current
     val items = remember(animes) { animes.take(10) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { items.size })
     val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
@@ -113,22 +201,27 @@ fun HeroBannerCarousel(
         }
     }
 
-    val horizontalPadding = windowSize.horizontalPadding
+    val immersive = heroBannerIsImmersive(windowSize, christmas)
+    val topInset = if (immersive) statusBarInset else 0.dp
+    val bannerHeight = heroBannerHeight(windowSize) + topInset
+    val horizontalPadding = if (immersive) 0.dp else windowSize.horizontalPadding
     val pageSize = when (windowSize.widthSizeClass) {
         KanimeWindowWidthSizeClass.Compact -> PageSize.Fill
         KanimeWindowWidthSizeClass.Medium -> PageSize.Fixed((windowSize.screenWidthDp * 0.76f).dp.coerceIn(400.dp, 560.dp))
         KanimeWindowWidthSizeClass.Expanded -> PageSize.Fixed(560.dp)
     }
+    val showDots = items.size > 1
+    val dotColors = MaterialTheme.colorScheme
+    val dotsOnLight = dotColors.background.luminance() > 0.5f
+    val dotActive = if (dotsOnLight) dotColors.primary else heroAccentColor(christmas)
+    val dotInactive = if (dotsOnLight) dotColors.onSurface.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.42f)
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
         HorizontalPager(
             state = pagerState,
             pageSize = pageSize,
             contentPadding = PaddingValues(horizontal = horizontalPadding),
-            pageSpacing = KanimeSpacing.md,
+            pageSpacing = if (immersive) 0.dp else KanimeSpacing.md,
             beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
@@ -147,10 +240,14 @@ fun HeroBannerCarousel(
                 pageOffsetProvider = {
                     (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                 },
+                immersive = immersive,
+                bannerHeight = bannerHeight,
+                topInset = topInset,
+                bottomInset = if (showDots) 30.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        if (!reducedMotion) {
+                        if (!reducedMotion && !immersive) {
                             val rawOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                             val absOffset = rawOffset.absoluteValue.coerceIn(0f, 1f)
                             val scale = lerp(0.96f, 1.0f, 1f - absOffset)
@@ -162,50 +259,104 @@ fun HeroBannerCarousel(
             )
         }
 
-        if (items.size > 1) {
-            val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
-            Spacer(modifier = Modifier.height(KanimeSpacing.md))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(items.size) { idx ->
-                    val isSelected = activePage == idx
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (isSelected) 22.dp else 6.dp,
-                        animationSpec = KanimeMotion.dotSpring(),
-                        label = "HeroDot"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .height(5.dp)
-                            .width(dotWidth)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                }
+        if (showDots) {
+            HeroPagerDots(
+                pagerState = pagerState,
+                count = items.size,
+                activeColor = dotActive,
+                inactiveColor = dotInactive,
+                onSelect = { idx ->
+                    coroutineScope.launch {
+                        pagerState.animateScrollToPage(
+                            page = idx,
+                            animationSpec = tween(
+                                durationMillis = KanimeMotion.Medium3,
+                                easing = KanimeMotion.Emphasized
                             )
-                            .clickable {
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(
-                                        page = idx,
-                                        animationSpec = tween(
-                                            durationMillis = KanimeMotion.Medium3,
-                                            easing = KanimeMotion.Emphasized
-                                        )
-                                    )
-                                }
-                            }
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun heroAccentColor(christmas: Boolean): Color {
+    val colorScheme = MaterialTheme.colorScheme
+    val isDark = colorScheme.background.luminance() < 0.5f
+    return when {
+        christmas -> ChristmasSeekGradientEnd
+        isDark -> colorScheme.primary
+        else -> colorScheme.primaryContainer
+    }
+}
+
+@Composable
+private fun heroOnAccentColor(christmas: Boolean): Color {
+    val colorScheme = MaterialTheme.colorScheme
+    val isDark = colorScheme.background.luminance() < 0.5f
+    return when {
+        christmas -> HeroCranberry
+        isDark -> colorScheme.onPrimary
+        else -> colorScheme.onPrimaryContainer
+    }
+}
+
+@Composable
+private fun HeroPagerDots(
+    pagerState: PagerState,
+    count: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(count) { idx ->
+            val isSelected = activePage == idx
+            val dotWidth by animateDpAsState(
+                targetValue = if (isSelected) 28.dp else 8.dp,
+                animationSpec = KanimeMotion.dotSpring(),
+                label = "HeroDotWidth"
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (isSelected) activeColor else inactiveColor,
+                animationSpec = tween(KanimeMotion.Short3),
+                label = "HeroDotColor"
+            )
+            Box(
+                modifier = Modifier
+                    .height(24.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = { onSelect(idx) }
                     )
-                }
+                    .padding(horizontal = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(8.dp)
+                        .width(dotWidth)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HeroBanner(
     anime: Anime,
@@ -214,50 +365,111 @@ fun HeroBanner(
     onToggleWatchlist: () -> Unit,
     modifier: Modifier = Modifier,
     rank: Int? = null,
-    pageOffsetProvider: (() -> Float)? = null
+    pageOffsetProvider: (() -> Float)? = null,
+    immersive: Boolean = false,
+    bannerHeight: Dp? = null,
+    topInset: Dp = 0.dp,
+    bottomInset: Dp = 0.dp
 ) {
     val configuration = LocalConfiguration.current
     val locale = remember(configuration) { configuration.locales[0] ?: Locale.getDefault() }
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val colorScheme = MaterialTheme.colorScheme
     val windowSize = LocalWindowSizeClass.current
-    val cardShape = MaterialTheme.shapes.extraLarge
     val christmas = LocalChristmasTheme.current
 
-    val bannerHeight = when {
-        windowSize.screenHeightDp < 480 -> 240.dp
-        windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Expanded -> 330.dp
-        else -> 296.dp
+    val height = bannerHeight ?: heroBannerHeight(windowSize)
+    val shape = heroBannerShape(immersive)
+    val isShort = height - topInset < 340.dp
+    val sidePad = when {
+        christmas -> 58.dp
+        windowSize.isCompactWidth -> 20.dp
+        else -> 28.dp
     }
 
+    val usePortrait = windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact
+    val imageUrl = if (usePortrait) {
+        anime.coverUrl.ifBlank { anime.bannerUrl }
+    } else {
+        anime.bannerUrl.ifBlank { anime.coverUrl }
+    }
     val bannerModel = rememberBoundedImageRequest(
-        url = anime.bannerUrl.ifBlank { anime.coverUrl },
-        widthDp = windowSize.screenWidthDp.dp.coerceAtMost(640.dp),
-        heightDp = bannerHeight
+        url = imageUrl,
+        widthDp = windowSize.screenWidthDp.dp.coerceAtMost(720.dp),
+        heightDp = height
     )
+
     val formattedScore = remember(anime.score, locale) {
         if (anime.score > 0.0) String.format(locale, "%.1f", anime.score) else null
     }
+    val ageRating = remember(anime.rating) {
+        anime.rating?.substringBefore(" - ")?.trim()?.takeIf { it.isNotBlank() }
+    }
+    val statusLabel = remember(anime.status, locale) {
+        anime.status.trim().takeIf { it.isNotBlank() }?.uppercase(locale)
+    }
+    val metaParts = remember(anime, windowSize.isCompactWidth) {
+        buildList {
+            anime.type?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
+            anime.genres.take(if (windowSize.isCompactWidth) 1 else 2)
+                .takeIf { it.isNotEmpty() }
+                ?.let { add(it.joinToString(", ")) }
+            formatHeroDuration(anime.duration)?.let(::add)
+            if (anime.year > 0) add(anime.year.toString())
+        }
+    }
+    val accent = heroAccentColor(christmas)
+    val onAccent = heroOnAccentColor(christmas)
+    val isLight = colorScheme.background.luminance() > 0.5f
+    val contentColor = if (isLight) colorScheme.onSurface else Color.White
+    val textAccent = if (isLight) colorScheme.primary else accent
+    val scoreColor = if (isLight) HeroDarkGold else HeroGold
+    val metaText = remember(metaParts, textAccent) {
+        buildAnnotatedString {
+            metaParts.forEachIndexed { index, part ->
+                if (index > 0) {
+                    withStyle(SpanStyle(color = textAccent.copy(alpha = 0.85f))) { append("  •  ") }
+                }
+                append(part)
+            }
+        }
+    }
+    val synopsis = remember(anime.synopsis) {
+        anime.synopsis.replace(HeroSynopsisTags, "").replace(HeroWhitespace, " ").trim()
+    }
 
-    val bottomScrim = remember(colorScheme.surfaceContainerLow) {
+    val scrimBase = colorScheme.background
+    val scrim = remember(scrimBase, isLight) {
         Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            0.40f to Color.Transparent,
-            0.70f to colorScheme.surfaceContainerLow.copy(alpha = 0.78f),
-            0.90f to colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
-            1.0f to colorScheme.surfaceContainerLow
+            0.00f to Color.Transparent,
+            0.28f to Color.Transparent,
+            0.52f to scrimBase.copy(alpha = if (isLight) 0.70f else 0.60f),
+            0.74f to scrimBase.copy(alpha = 0.95f),
+            1.00f to scrimBase
+        )
+    }
+    val topScrim = remember {
+        Brush.verticalGradient(
+            0f to HeroEspresso.copy(alpha = 0.60f),
+            1f to Color.Transparent
         )
     }
 
-    val badgeBg = colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+    var logoFailed by remember(anime.id) { mutableStateOf(false) }
+    val logoUrl = anime.logoUrl?.takeIf { it.isNotBlank() && !logoFailed && !isLight }
+    val logoMaxHeight = when (windowSize.widthSizeClass) {
+        KanimeWindowWidthSizeClass.Compact -> if (isShort) 56.dp else 80.dp
+        KanimeWindowWidthSizeClass.Medium -> 84.dp
+        KanimeWindowWidthSizeClass.Expanded -> 92.dp
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(bannerHeight)
-            .clip(cardShape)
+            .height(height)
+            .clip(shape)
             .background(colorScheme.surfaceContainerLow)
-            .clickable(onClick = onWatchClick)
+            .clickable(role = Role.Button, onClick = onWatchClick)
     ) {
         AsyncImage(
             model = bannerModel,
@@ -275,105 +487,225 @@ fun HeroBanner(
             contentScale = ContentScale.Crop
         )
 
+        Box(modifier = Modifier.fillMaxSize().background(scrim))
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .christmasCardFrame(cardShape, ChristmasCardStyle.Hero)
-                .background(bottomScrim)
+                .fillMaxWidth()
+                .height(topInset + 96.dp)
+                .align(Alignment.TopCenter)
+                .background(topScrim)
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(KanimeSpacing.lg)
-                .padding(start = if (christmas && rank != null) 42.dp else 0.dp),
+                .padding(top = topInset + KanimeSpacing.md, end = KanimeSpacing.md)
+                .padding(start = if (christmas) 70.dp else KanimeSpacing.md),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (rank != null) {
-                Surface(
-                    shape = PillShape,
-                    color = badgeBg
+                Row(
+                    modifier = Modifier
+                        .clip(PillShape)
+                        .background(HeroGlass)
+                        .border(1.dp, HeroGlassBorder, PillShape)
+                        .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .background(accent)
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "#$rank",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = onAccent
+                        )
+                    }
                     Text(
-                        text = "#$rank",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        text = stringResource(R.string.hero_top_ten),
+                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
                     )
                 }
             } else {
                 Spacer(modifier = Modifier.width(1.dp))
             }
 
-            if (formattedScore != null) {
-                Surface(
-                    shape = PillShape,
-                    color = badgeBg
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = null,
-                            tint = colorScheme.tertiary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = formattedScore,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colorScheme.onSurface
-                        )
-                    }
-                }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(HeroGlass)
+                    .border(1.dp, HeroGlassBorder, CircleShape)
+                    .clickable(role = Role.Button, onClick = onToggleWatchlist),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    contentDescription = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save),
+                    tint = if (isInWatchlist) accent else Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomStart)
-                .padding(KanimeSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                .align(Alignment.BottomCenter)
+                .graphicsLayer {
+                    if (!reducedMotion && pageOffsetProvider != null) {
+                        alpha = (1f - pageOffsetProvider().absoluteValue * 1.3f).coerceIn(0f, 1f)
+                    }
+                }
+                .padding(start = sidePad, end = sidePad, bottom = bottomInset + KanimeSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = anime.title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Row(
-                modifier = Modifier
-                    .padding(end = if (christmas && !windowSize.isCompactWidth) 32.dp else 0.dp)
-                    .widthIn(max = 360.dp),
-                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                KanimeButton(
-                    text = stringResource(R.string.hero_play),
-                    icon = Icons.Default.PlayArrow,
-                    style = KanimeButtonStyle.Primary,
-                    onClick = onWatchClick,
-                    modifier = Modifier.weight(1f)
+            if (logoUrl != null) {
+                AsyncImage(
+                    model = rememberBoundedImageRequest(
+                        url = logoUrl,
+                        widthDp = 320.dp,
+                        heightDp = logoMaxHeight
+                    ),
+                    contentDescription = anime.title,
+                    onError = { logoFailed = true },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth(0.74f)
+                        .heightIn(max = logoMaxHeight)
                 )
+            } else {
+                Text(
+                    text = anime.title,
+                    style = if (windowSize.isCompactWidth || isShort) {
+                        MaterialTheme.typography.headlineSmall
+                    } else {
+                        MaterialTheme.typography.headlineMedium
+                    },
+                    fontWeight = FontWeight.Black,
+                    color = contentColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                KanimeButton(
-                    text = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save),
-                    icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    style = KanimeButtonStyle.Tonal,
-                    onClick = onToggleWatchlist
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor.copy(alpha = 0.94f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (ageRating != null || statusLabel != null || formattedScore != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (ageRating != null || statusLabel != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(contentColor.copy(alpha = 0.08f))
+                                .border(1.dp, contentColor.copy(alpha = 0.50f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (ageRating != null) {
+                                Text(
+                                    text = ageRating,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = contentColor
+                                )
+                            }
+                            if (ageRating != null && statusLabel != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(14.dp)
+                                        .background(contentColor.copy(alpha = 0.4f))
+                                )
+                            }
+                            if (statusLabel != null) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = contentColor
+                                )
+                            }
+                        }
+                    }
+                    if (formattedScore != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (ageRating != null || statusLabel != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(textAccent.copy(alpha = 0.85f))
+                                )
+                            }
+                            Surface(shape = RoundedCornerShape(4.dp), color = HeroGold) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = Color.Black,
+                                    modifier = Modifier
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        .size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = formattedScore,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = scoreColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isShort && synopsis.isNotBlank()) {
+                Text(
+                    text = synopsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor.copy(alpha = 0.74f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .christmasCardFrame(shape, ChristmasCardStyle.Hero)
+        )
     }
 }
 
@@ -390,7 +722,9 @@ private fun HeroBannerPreview() {
                     rank = 1,
                     isInWatchlist = false,
                     onWatchClick = {},
-                    onToggleWatchlist = {}
+                    onToggleWatchlist = {},
+                    immersive = true,
+                    bottomInset = 30.dp
                 )
             }
         }

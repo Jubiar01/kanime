@@ -429,7 +429,7 @@ private data class ShellContentPadding(
     val barlessTop: Dp,
     val bottom: Dp
 ) {
-    fun topFor(tab: NavTab): Dp = if (tab == NavTab.EXPLORE) barlessTop else barTop
+    fun topFor(tab: NavTab): Dp = if (tab == NavTab.EXPLORE || tab == NavTab.HOME) barlessTop else barTop
 }
 
 @Composable
@@ -791,7 +791,7 @@ private fun KAnimeShell(
                 }
             }
         } else {
-            val showTopBar = currentTab != NavTab.EXPLORE
+            val showTopBar = currentTab != NavTab.EXPLORE && currentTab != NavTab.HOME
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val barTopPad = statusTop + 64.dp + KanimeSpacing.xs
             val exploreTopPad = statusTop + KanimeSpacing.sm
