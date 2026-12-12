@@ -1,5 +1,7 @@
 package com.kanime.app.ui.components
 
+import com.kanime.app.ui.theme.LocalWindowSizeClass
+import com.kanime.app.ui.theme.LocalChristmasTheme
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.semantics.contentDescription
@@ -798,13 +800,16 @@ fun AnimeCardSkeleton(
 }
 
 @Composable
-fun HeroBannerSkeleton(modifier: Modifier = Modifier) {
+fun HeroBannerSkeleton(modifier: Modifier = Modifier, statusBarInset: Dp = 0.dp) {
+    val windowSize = LocalWindowSizeClass.current
+    val immersive = heroBannerIsImmersive(windowSize, LocalChristmasTheme.current)
+    val shape = heroBannerShape(immersive)
     ShimmerBox(
         modifier = modifier
             .fillMaxWidth()
-            .height(300.dp)
-            .christmasCardFrame(MaterialTheme.shapes.extraLarge),
-        shape = MaterialTheme.shapes.extraLarge
+            .height(heroBannerHeight(windowSize) + if (immersive) statusBarInset else 0.dp)
+            .christmasCardFrame(shape),
+        shape = shape
     )
 }
 
