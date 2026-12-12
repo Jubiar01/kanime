@@ -1,6 +1,24 @@
 package com.kanime.app.ui.components
 
 import android.content.res.Configuration
+import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.LocalLowPowerDevice
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.border
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.luminance
@@ -79,9 +97,8 @@ fun AnimeCard(
     val isDark = colorScheme.background.luminance() < 0.5f
 
     val isLargeFont = fontScale >= 1.35f
-    val cardContainerShape = remember {
-        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
-    }
+    val posterShape = KanimeCardDefaults.shape()
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val titleStyle = remember(windowSize.widthSizeClass, windowSize.isCompactWidth) {
         when {
             windowSize.isCompactWidth -> Pair(13.sp, 18.sp)
@@ -114,30 +131,62 @@ fun AnimeCard(
         listOfNotNull(anime.title, airingCd, scoreCd, episodesCd).joinToString(", ")
     }
 
+    val (coverW, coverH) = when (windowSize.widthSizeClass) {
+        KanimeWindowWidthSizeClass.Compact -> 176.dp to 264.dp
+        KanimeWindowWidthSizeClass.Medium -> 200.dp to 300.dp
+        KanimeWindowWidthSizeClass.Expanded -> 232.dp to 348.dp
+    }
     val coverRequest = rememberBoundedImageRequest(
         url = anime.coverUrl,
-        widthDp = 176.dp,
-        heightDp = 264.dp
+        widthDp = coverW,
+        heightDp = coverH
     )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressOverlay by animateFloatAsState(
+        targetValue = if (isPressed && !reducedMotion) 0.14f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(120),
+        label = "PosterPressOverlay"
+    )
+    val dotAlpha by if (isAiring && !reducedMotion) {
+        rememberInfiniteTransition(label = "AiringDot").animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "AiringDotAlpha"
+        )
+    } else {
+        remember { mutableStateOf(1f) }
+    }
 
     Column(
         modifier = modifier
-            .clip(cardContainerShape)
+            .kanimePressable(
+                onClick = onClick,
+                role = Role.Button,
+                pressedScale = 0.965f,
+                interactionSource = interactionSource
+            )
             .semantics(mergeDescendants = true) {
                 contentDescription = cardSemantics
             }
-            .clickable(
-                role = Role.Button,
-                onClick = onClick
-            )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(MaterialTheme.shapes.large)
-                .christmasCardFrame(MaterialTheme.shapes.large, ChristmasCardStyle.Poster)
+                .clip(posterShape)
+                .christmasCardFrame(posterShape, ChristmasCardStyle.Poster)
                 .background(colorScheme.surfaceContainerHigh)
+                .border(
+                    width = 0.8.dp,
+                    color = colorScheme.outlineVariant.copy(alpha = if (isDark) 0.22f else 0.38f),
+                    shape = posterShape
+                )
         ) {
             AsyncImage(
                 model = coverRequest,
@@ -145,6 +194,29 @@ fun AnimeCard(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
+
+            // Soft bottom fade so the glass badges stay legible on bright posters.
+            if (anime.episodes > 0 || isAiring) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.34f)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f))
+                            )
+                        )
+                )
+            }
+
+            if (pressOverlay > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = pressOverlay))
+                )
+            }
 
             if (formattedScore != null) {
                 Row(
@@ -187,6 +259,7 @@ fun AnimeCard(
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
+                                .graphicsLayer { alpha = dotAlpha }
                                 .clip(CircleShape)
                                 .background(if (isDark) colorScheme.primary else colorScheme.inversePrimary)
                         )

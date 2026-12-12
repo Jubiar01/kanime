@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
 import com.kanime.app.ui.components.KanimeTonalButton
@@ -695,11 +696,7 @@ private fun AppearanceStepBody(
             modifier = Modifier.semantics { heading() }
         )
 
-        Surface(
-            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+        KanimeCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -797,11 +794,7 @@ private fun PermissionsStepBody(
             )
         }
 
-        Surface(
-            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+        KanimeCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -869,11 +862,7 @@ private fun PermissionsStepBody(
             }
         }
 
-        Surface(
-            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+        KanimeCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -938,10 +927,9 @@ private fun PermissionsStepBody(
 
         // Offline info card (shown ONLY if the device is currently offline)
         if (!isOnline) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
+            KanimeCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
             ) {
                 Row(
                     modifier = Modifier.padding(KanimeSpacing.lg),
@@ -1015,10 +1003,9 @@ private fun PluginStepBody(
             modifier = Modifier.semantics { heading() }
         )
 
-        Surface(
-            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
-            shape = MaterialTheme.shapes.large,
-            color = if (pendingCatalogUpdate != null) {
+        KanimeCard(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = if (pendingCatalogUpdate != null) {
                 MaterialTheme.colorScheme.tertiaryContainer
             } else {
                 MaterialTheme.colorScheme.surfaceContainerLow
@@ -1102,11 +1089,7 @@ private fun PluginStepBody(
                 val installedAndLatest = plugin.isInstalled && !plugin.hasUpdate
                 val readyToInstall = plugin.isApkDownloaded && !plugin.isInstalled
 
-                Surface(
-                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
+                KanimeCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

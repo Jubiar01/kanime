@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.kanimePressable
+import com.kanime.app.ui.components.KanimeCardDefaults
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
 import android.content.res.Configuration
@@ -347,10 +350,9 @@ private fun HomeOfflineBanner(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = colorScheme.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth()
+    KanimeCard(
+        modifier = modifier.fillMaxWidth(),
+        containerColor = colorScheme.surfaceContainerHigh
     ) {
         Row(
             modifier = Modifier
@@ -446,17 +448,17 @@ private fun ContinueWatchingCard(
     val spoilers = LocalEpisodeSpoilers.current
     val isHidden = spoilers.hides(entry.anime.id, entry.episodeNumber)
 
+    val cardShape = KanimeCardDefaults.shape()
     Column(
         modifier = modifier
-            .clip(MaterialTheme.shapes.large)
-            .clickable(role = Role.Button, onClick = onClick)
+            .kanimePressable(onClick = onClick, role = Role.Button, pressedScale = 0.975f)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(MaterialTheme.shapes.large)
-                .christmasCardFrame(MaterialTheme.shapes.large)
+                .clip(cardShape)
+                .christmasCardFrame(cardShape)
                 .background(colorScheme.surfaceContainerHigh)
         ) {
             if (isHidden) {

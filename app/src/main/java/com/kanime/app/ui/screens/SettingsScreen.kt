@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeTextButton
 import com.kanime.app.ui.components.KanimeTonalButton
@@ -690,11 +691,7 @@ internal fun SettingsScreenContent(
             }
 
             item(key = "advanced") {
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-                ) {
+                KanimeCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(KanimeSpacing.lg)) {
                         Row(
                             modifier = Modifier
@@ -959,11 +956,7 @@ private fun SettingsGroup(
                 .padding(horizontal = 4.dp)
                 .semantics { heading() }
         )
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-        ) {
+        KanimeCard(modifier = Modifier.fillMaxWidth()) {
             content()
         }
     }

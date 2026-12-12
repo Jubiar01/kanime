@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCardDefaults
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeChoiceChip
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -864,14 +866,11 @@ private fun SearchSuggestionsPane(
             }
         } else {
             item(key = "search_instead_action") {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.medium)
-                        .clickable(role = Role.Button) { onSubmitQuery(trimmed) }
-                        .christmasCardFrame(MaterialTheme.shapes.medium)
+                KanimeCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSubmitQuery(trimmed) },
+                    shape = KanimeCardDefaults.shape(extra = (-2).dp),
+                    containerColor = colorScheme.primaryContainer
                 ) {
                     Row(
                         modifier = Modifier
@@ -963,11 +962,7 @@ private fun SearchSuggestionsPane(
                 }
             } else if (!isSearchingOnline && queryCompletions.isEmpty()) {
                 item(key = "no_instant_matches") {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
-                    ) {
+                    KanimeCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = stringResource(R.string.explore_no_instant_matches, trimmed),
                             style = MaterialTheme.typography.bodyMedium,
@@ -1092,13 +1087,10 @@ private fun AnimeSearchSuggestionCard(
         }.joinToString(" · ")
     }
 
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = colorScheme.surfaceContainerLow,
-        modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button, onClick = onClick)
-            .christmasCardFrame(MaterialTheme.shapes.medium)
+    KanimeCard(
+        modifier = modifier,
+        onClick = onClick,
+        shape = KanimeCardDefaults.shape(extra = (-2).dp)
     ) {
         Row(
             modifier = Modifier

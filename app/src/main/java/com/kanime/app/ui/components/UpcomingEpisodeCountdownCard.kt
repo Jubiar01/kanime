@@ -175,11 +175,7 @@ fun UpcomingEpisodeCountdownCard(
     }
 
     val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-    ) {
+    KanimeCard(modifier = modifier.fillMaxWidth()) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val cardWidth = maxWidth
             val isNarrow = cardWidth < 340.dp || windowSize.isCompactWidth

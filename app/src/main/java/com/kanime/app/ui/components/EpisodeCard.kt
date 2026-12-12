@@ -92,14 +92,6 @@ fun EpisodeCard(
     val colorScheme = MaterialTheme.colorScheme
     val isDark = colorScheme.background.luminance() < 0.5f
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!reducedMotion && isPressed) 0.985f else 1f,
-        animationSpec = KanimeMotion.pressSpring(),
-        label = "EpisodeCardScale"
-    )
-
     val isWatched = progress?.isWatched == true
     val inProgress = progress != null && progress.isInProgress
     val minutesLeft = if (progress != null && inProgress) {
@@ -147,23 +139,11 @@ fun EpisodeCard(
         label = "EpisodeCardDownloadProgress",
     )
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(MaterialTheme.shapes.medium)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(color = colorScheme.primary),
-                role = Role.Button,
-                onClick = onClick
-            )
-            .christmasCardFrame(MaterialTheme.shapes.medium),
-        shape = MaterialTheme.shapes.medium,
-        color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
+    KanimeCard(
+        modifier = modifier.fillMaxWidth(),
+        onClick = onClick,
+        shape = KanimeCardDefaults.shape(extra = (-2).dp),
+        containerColor = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
         Row(
