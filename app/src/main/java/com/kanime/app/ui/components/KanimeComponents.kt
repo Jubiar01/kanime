@@ -2,6 +2,18 @@ package com.kanime.app.ui.components
 
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -269,6 +281,13 @@ data class KanimeNavItem(
     val isBadgeError: Boolean = false
 )
 
+/**
+ * Expanding bottom navigation bar.
+ *
+ * Only the selected destination shows its label: its pill grows (weighted width) and the label
+ * slides in next to the icon, while the other destinations collapse to icon-only targets.
+ * The public API is unchanged, so callers don't need to change.
+ */
 @Composable
 fun KanimeNavigationBar(
     items: List<KanimeNavItem>,
@@ -278,10 +297,11 @@ fun KanimeNavigationBar(
 ) {
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val haptics = LocalHapticFeedback.current
     val containerColor = if (isLightTheme) {
-        MaterialTheme.colorScheme.surfaceContainerLowest
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
     }
 
     Box(
@@ -295,7 +315,7 @@ fun KanimeNavigationBar(
         Surface(
             shape = PillShape,
             color = containerColor,
-            shadowElevation = 10.dp,
+            shadowElevation = 12.dp,
             tonalElevation = if (isLightTheme) 2.dp else 4.dp,
             border = BorderStroke(
                 width = 0.8.dp,
@@ -308,99 +328,156 @@ fun KanimeNavigationBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEach { item ->
                     val isSelected = item.id == selectedId
-                    val indicatorColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        animationSpec = if (reducedMotion) snap() else tween(180),
-                        label = "NavIndicatorBg"
-                    )
-                    val indicatorWidth by animateDpAsState(
-                        targetValue = if (isSelected) 54.dp else 32.dp,
-                        animationSpec = if (reducedMotion) snap() else spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "NavIndicatorWidth"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = if (reducedMotion) snap() else tween(160),
-                        label = "NavIconTint"
-                    )
-                    val labelColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = if (reducedMotion) snap() else tween(160),
-                        label = "NavLabelColor"
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(PillShape)
-                            .clickable(
-                                role = Role.Tab,
-                                onClick = { onSelect(item.id) }
-                            )
-                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(indicatorWidth)
-                                .height(30.dp)
-                                .clip(PillShape)
-                                .background(indicatorColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (item.badgeCount > 0) {
-                                        Badge(
-                                            containerColor = if (item.isBadgeError) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                            contentColor = if (item.isBadgeError) {
-                                                MaterialTheme.colorScheme.onError
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            }
-                                        ) {
-                                            Text(
-                                                text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                    contentDescription = item.label,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(21.dp)
-                                )
+                    KanimeNavBarItem(
+                        item = item,
+                        isSelected = isSelected,
+                        reducedMotion = reducedMotion,
+                        onClick = {
+                            if (!isSelected) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
+                            onSelect(item.id)
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = labelColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.KanimeNavBarItem(
+    item: KanimeNavItem,
+    isSelected: Boolean,
+    reducedMotion: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // The selected item claims more of the row; weight animates so neighbours glide aside.
+    val weight by animateFloatAsState(
+        targetValue = if (isSelected) 2.4f else 1f,
+        animationSpec = if (reducedMotion) snap() else spring(
+            dampingRatio = 0.82f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "NavItemWeight"
+    )
+    val indicatorColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = if (reducedMotion) snap() else tween(KanimeMotion.Short4),
+        label = "NavIndicatorBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = if (reducedMotion) snap() else tween(KanimeMotion.Short3),
+        label = "NavContentColor"
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !reducedMotion) 0.93f else 1f,
+        animationSpec = KanimeMotion.pressSpring(),
+        label = "NavPressScale"
+    )
+
+    val labelEnter = if (reducedMotion) {
+        EnterTransition.None
+    } else {
+        expandHorizontally(
+            animationSpec = tween(KanimeMotion.Medium2, easing = KanimeMotion.Emphasized),
+            expandFrom = Alignment.Start
+        ) + fadeIn(tween(KanimeMotion.Short4, delayMillis = 60))
+    }
+    val labelExit = if (reducedMotion) {
+        ExitTransition.None
+    } else {
+        shrinkHorizontally(
+            animationSpec = tween(KanimeMotion.Short4, easing = KanimeMotion.Emphasized),
+            shrinkTowards = Alignment.Start
+        ) + fadeOut(tween(KanimeMotion.Short3))
+    }
+
+    Box(
+        modifier = modifier
+            .weight(weight)
+            .heightIn(min = KanimeSpacing.minTouchTarget)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(PillShape)
+            .background(indicatorColor)
+            .selectable(
+                selected = isSelected,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .clearAndSetSemantics { contentDescription = item.label },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            BadgedBox(
+                badge = {
+                    if (item.badgeCount > 0) {
+                        Badge(
+                            containerColor = if (item.isBadgeError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            contentColor = if (item.isBadgeError) {
+                                MaterialTheme.colorScheme.onError
+                            } else {
+                                MaterialTheme.colorScheme.onPrimary
+                            }
+                        ) {
+                            Text(
+                                text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
+            ) {
+                Icon(
+                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            AnimatedVisibility(
+                visible = isSelected,
+                enter = labelEnter,
+                exit = labelExit
+            ) {
+                Text(
+                    text = item.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
             }
         }
     }
