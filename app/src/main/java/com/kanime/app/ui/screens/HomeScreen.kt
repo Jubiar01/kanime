@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,7 +105,8 @@ fun HomeScreen(
     onSeeAllClick: (HomeSection) -> Unit,
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp,
-    isTabActive: Boolean = true
+    isTabActive: Boolean = true,
+    onBannerVisibleChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val snackbar = LocalKanimeSnackbar.current
@@ -167,7 +169,8 @@ fun HomeScreen(
         onOpenDownloads = { viewModel.openDownloads() },
         topContentPadding = topContentPadding,
         bottomContentPadding = bottomContentPadding,
-        isTabActive = isTabActive
+        isTabActive = isTabActive,
+        onBannerVisibleChange = onBannerVisibleChange
     )
 }
 
@@ -192,7 +195,8 @@ internal fun HomeScreenContent(
     onOpenDownloads: () -> Unit = {},
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp,
-    isTabActive: Boolean = true
+    isTabActive: Boolean = true,
+    onBannerVisibleChange: (Boolean) -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
     val horizontalPad = windowSize.horizontalPadding
@@ -219,7 +223,24 @@ internal fun HomeScreenContent(
     val heroUnderStatusBar = (heroItems.isNotEmpty() || isLoading) &&
         !isOfflineFallback &&
         heroBannerExtendsUnderStatusBar(windowSize, christmasTheme)
-    val listTopPadding = if (heroUnderStatusBar) 0.dp else topContentPadding
+    val hasHero = heroItems.isNotEmpty() || isLoading
+    val listTopPadding = when {
+        heroUnderStatusBar -> 0.dp
+        hasHero && !windowSize.useNavigationRail -> statusTop + KanimeSpacing.sm
+        else -> topContentPadding
+    }
+    val toolbarThresholdPx = with(density) { (statusTop + 64.dp).roundToPx() }
+    val bannerVisible by remember(listState, hasHero, toolbarThresholdPx) {
+        derivedStateOf {
+            if (!hasHero) {
+                false
+            } else {
+                val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "hero_carousel" }
+                info != null && info.offset + info.size > toolbarThresholdPx
+            }
+        }
+    }
+    LaunchedEffect(bannerVisible) { onBannerVisibleChange(bannerVisible) }
     val heroStatusInset = if (heroUnderStatusBar) statusTop else 0.dp
     val atTop by remember(listState, heroUnderStatusBar, statusTopPx) {
         derivedStateOf {
@@ -245,7 +266,7 @@ internal fun HomeScreenContent(
                 isRefreshing = isRefreshing,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (heroUnderStatusBar) statusTop + 8.dp else topContentPadding)
+                    .padding(top = if (heroUnderStatusBar) statusTop + 8.dp else listTopPadding)
             )
         },
         modifier = Modifier.fillMaxSize()
