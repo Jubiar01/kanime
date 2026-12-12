@@ -429,7 +429,7 @@ private data class ShellContentPadding(
     val barlessTop: Dp,
     val bottom: Dp
 ) {
-    fun topFor(tab: NavTab): Dp = if (tab == NavTab.EXPLORE || tab == NavTab.HOME) barlessTop else barTop
+    fun topFor(tab: NavTab): Dp = if (tab == NavTab.EXPLORE) barlessTop else barTop
 }
 
 @Composable
@@ -592,6 +592,7 @@ private fun AppContentShell(
     }
 
     val onSeeAllExplore = remember(viewModel) { { section: HomeSection -> viewModel.openExploreSection(section) } }
+    var homeBannerVisible by remember { mutableStateOf(true) }
 
     CompositionLocalProvider(LocalKanimeSnackbar provides snackbarController) {
         KAnimeShell(
@@ -604,6 +605,7 @@ private fun AppContentShell(
             settingsBadgeCount = settingsBadgeCount,
             snackbarHostState = snackbarHostState,
             showSnackbarOnNoChrome = uiState.selectedAnime != null && !uiState.isPlayerFullscreen,
+            homeBannerVisible = homeBannerVisible,
             onSelectTab = remember(viewModel) { { tab -> viewModel.selectTab(tab) } },
             onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
         ) { shellPadding ->
@@ -633,7 +635,8 @@ private fun AppContentShell(
                             topContentPadding = topPad,
                             bottomContentPadding = bottomPad,
                             onSeeAllClick = onSeeAllExplore,
-                            isTabActive = isTabActive
+                            isTabActive = isTabActive,
+                            onBannerVisibleChange = { homeBannerVisible = it }
                         )
                         NavTab.EXPLORE -> ExploreScreen(
                             viewModel = viewModel,
@@ -681,6 +684,7 @@ private fun KAnimeShell(
     settingsBadgeCount: Int = 0,
     snackbarHostState: SnackbarHostState? = null,
     showSnackbarOnNoChrome: Boolean = false,
+    homeBannerVisible: Boolean = true,
     onSelectTab: (NavTab) -> Unit,
     onToggleTheme: () -> Unit,
     content: @Composable (shellPadding: ShellContentPadding) -> Unit
@@ -791,7 +795,7 @@ private fun KAnimeShell(
                 }
             }
         } else {
-            val showTopBar = currentTab != NavTab.EXPLORE && currentTab != NavTab.HOME
+            val showTopBar = currentTab != NavTab.EXPLORE && (currentTab != NavTab.HOME || !homeBannerVisible)
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val barTopPad = statusTop + 64.dp + KanimeSpacing.xs
             val exploreTopPad = statusTop + KanimeSpacing.sm
