@@ -765,13 +765,14 @@ fun AnimeCardSkeleton(
     phaseState: State<Float>? = null
 ) {
     val shared = phaseState ?: rememberSharedShimmerPhase()
+    val posterShape = KanimeCardDefaults.shape()
     Column(modifier = modifier) {
         ShimmerBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .christmasCardFrame(MaterialTheme.shapes.large),
-            shape = MaterialTheme.shapes.large,
+                .christmasCardFrame(posterShape),
+            shape = posterShape,
             phaseState = shared
         )
         Spacer(modifier = Modifier.height(KanimeSpacing.sm))

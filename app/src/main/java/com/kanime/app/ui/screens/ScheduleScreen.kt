@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -358,12 +359,11 @@ private fun ScheduleDayChip(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
-    Surface(
+    KanimeCard(
+        onClick = onClick,
+        role = Role.Tab,
         shape = shape,
-        color = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .clip(shape)
-            .clickable(role = Role.Tab, onClick = onClick)
+        containerColor = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
@@ -430,14 +430,10 @@ private fun ScheduleItemCard(
         ?: stringResource(R.string.episode_label, entry.episode)
     val horizontalGap = if (windowSize.isCompactWidth) KanimeSpacing.sm else KanimeSpacing.md
 
-    Surface(
-        shape = shape,
-        color = colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .christmasCardFrame(shape)
+    KanimeCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        shape = shape
     ) {
         Row(
             modifier = Modifier

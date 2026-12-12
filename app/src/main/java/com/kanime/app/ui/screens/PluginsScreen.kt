@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -674,11 +675,7 @@ internal fun WhatsNewSheetBody(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
-            ) {
+            KanimeCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(KanimeSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
@@ -716,11 +713,7 @@ internal fun WhatsNewSheetBody(
             pluginsForSheet.forEach { plugin ->
                 val notes = plugin.resolvedChangelogItems
                 val isDownloadingThis = downloadingPluginId == plugin.id
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
-                ) {
+                KanimeCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(KanimeSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
@@ -1065,11 +1058,7 @@ private fun PluginsOverview(
     updates: List<AnimeSourcePlugin>,
     onUpdateDetailsClick: (AnimeSourcePlugin) -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-    ) {
+    KanimeCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(KanimeSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
@@ -1246,11 +1235,7 @@ private fun PluginCard(
         "v${plugin.installedVersion ?: plugin.version}"
     }
 
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-    ) {
+    KanimeCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = if (reducedMotion) Modifier else Modifier.animateContentSize()) {
             // ── Header (tap to expand) ─────────────────────────────
             Row(

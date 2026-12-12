@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
 import android.content.Context
@@ -1869,14 +1870,12 @@ private fun DetailSourceSelectorBar(
     val accentBg = MaterialTheme.colorScheme.primaryContainer
     val accentFg = MaterialTheme.colorScheme.onPrimaryContainer
 
-    Surface(
+    KanimeCard(
         onClick = onClick,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Row(
             modifier = Modifier
@@ -1962,13 +1961,11 @@ private fun OfflineDownloadsBannerBar(
     onViewAllEpisodes: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    KanimeCard(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .christmasCardFrame(MaterialTheme.shapes.large)
     ) {
         Row(
             modifier = Modifier
@@ -2240,14 +2237,7 @@ private fun LazyListScope.detailTabItems(
                     }
                 }
                 item(key = "source_unavailable") {
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = horizontalPadding, vertical = 8.dp)
-                            .christmasCardFrame(MaterialTheme.shapes.large)
-                    ) {
+                    KanimeCard(modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp)) {
                         Column(
                             modifier = Modifier.padding(KanimeSpacing.lg),
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
@@ -2582,11 +2572,7 @@ private fun DetailInfoSection(
 ) {
     var showTechnicalDetails by remember(anime.id) { mutableStateOf(false) }
 
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.large)
-    ) {
+    KanimeCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(KanimeSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2818,12 +2804,7 @@ private fun CharacterRowCard(
     val jpVa = character.voiceActors.firstOrNull { it.language.equals("Japanese", ignoreCase = true) }
         ?: character.voiceActors.firstOrNull()
 
-    Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
-    ) {
+    KanimeCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3199,11 +3180,7 @@ private fun ThemeSongCard(
     theme: MalTheme,
     onSpotifyClick: (String) -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().christmasCardFrame(MaterialTheme.shapes.medium)
-    ) {
+    KanimeCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

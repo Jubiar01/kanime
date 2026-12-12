@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -765,14 +766,9 @@ private fun DownloadedEpisodeCard(
         label = "LibraryDownloadLinearProgress",
     )
 
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onCardClick)
-            .christmasCardFrame(MaterialTheme.shapes.large)
+    KanimeCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onCardClick
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -990,14 +986,9 @@ private fun WatchHistoryCard(
     onRemoveClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onResumeClick)
-            .christmasCardFrame(MaterialTheme.shapes.large)
+    KanimeCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onResumeClick
     ) {
         Row(
             modifier = Modifier

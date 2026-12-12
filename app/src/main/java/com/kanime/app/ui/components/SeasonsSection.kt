@@ -1,5 +1,6 @@
 package com.kanime.app.ui.components
 
+import androidx.compose.foundation.border
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -197,10 +198,7 @@ private fun FranchisePosterCard(
         KanimeWindowWidthSizeClass.Medium -> 120.dp
         KanimeWindowWidthSizeClass.Expanded -> 132.dp
     }
-    val shape = MaterialTheme.shapes.medium
-    val containerShape = remember {
-        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
-    }
+    val shape = KanimeCardDefaults.shape(extra = (-2).dp)
     val selected = entry.isCurrent
 
     val labelColor by animateColorAsState(
@@ -216,12 +214,11 @@ private fun FranchisePosterCard(
     Column(
         modifier = Modifier
             .width(posterWidth)
-            .clip(containerShape)
+            .kanimePressable(onClick = onClick, role = Role.Button, pressedScale = 0.95f)
             .semantics(mergeDescendants = true) {
                 contentDescription = "${entry.label}, ${entry.title}"
                 this.selected = selected
-            }
-            .clickable(role = Role.Button, onClick = onClick),
+            },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -231,6 +228,11 @@ private fun FranchisePosterCard(
                 .clip(shape)
                 .christmasCardFrame(shape, ChristmasCardStyle.Poster)
                 .background(colorScheme.surfaceContainerHigh)
+                .border(
+                    width = if (selected) 2.dp else 0.8.dp,
+                    color = if (selected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    shape = shape
+                )
         ) {
             AsyncImage(
                 model = request,
