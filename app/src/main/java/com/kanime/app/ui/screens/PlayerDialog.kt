@@ -25,6 +25,7 @@ import com.kanime.app.ui.player.KanimePortraitPlayerScreen
 import com.kanime.app.ui.player.KanimePlayerUiState
 import com.kanime.app.ui.player.LandscapePillOption
 import com.kanime.app.ui.player.PlayerEpisodeUiItem
+import com.kanime.app.data.api.WatchHistoryStore
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
@@ -227,6 +228,7 @@ import com.kanime.app.ui.components.EpisodeSpoilers
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.theme.DevicePerformanceTier
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -785,6 +787,7 @@ fun PlayerSessionHost(
     watchTogetherController: WatchTogetherController? = null,
     onWatchTogetherSwitchEpisode: ((animeId: String, episodeNumber: Int, positionMs: Long) -> Unit)? = null,
     snackbarHostState: SnackbarHostState? = null,
+    onOpenHistory: (() -> Unit)? = null,
     content: @Composable (InlinePlayerSlots?) -> Unit
 ) {
     val context = LocalContext.current
@@ -2815,7 +2818,7 @@ fun PlayerSessionHost(
                     }
                     LaunchedEffect(exoPlayer, effectiveExoSpeed, playbackSpeed) {
                         exoPlayer.playbackParameters = PlaybackParameters(effectiveExoSpeed)
-                        liveRenderState.playbackSpeed = playbackSpeed
+                        liveRenderState.playbackSpeed = effectiveExoSpeed
                     }
 
                     LaunchedEffect(exoPlayer) {
@@ -3628,6 +3631,12 @@ fun PlayerSessionHost(
 
                                 KanimePortraitPlayerScreen(
                                     state = portraitUiState,
+                                    onOpenHistory = onOpenHistory,
+                                    onEpisodeCompletionChange = { number, completed ->
+                                        val target = if (number == episode.episodeNumber) episode
+                                            else anime.episodeList.firstOrNull { it.episodeNumber == number }
+                                        target?.let { WatchHistoryStore.setEpisodeCompleted(anime, it, completed) }
+                                    },
                                     videoSurface = {
                                         sharedVideoSurface()
                                     },
@@ -3784,7 +3793,7 @@ fun PlayerSessionHost(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = stringResource(R.string.action_back),
-                                            tint = MaterialTheme.colorScheme.onSurface
+                                            tint = IconTint.GREEN.color
                                         )
                                     }
                                 }
@@ -3829,18 +3838,33 @@ fun PlayerSessionHost(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             KanimeTonalButton(onClick = { retryPlaybackStream() }) {
-                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Icon(
+                                                    Icons.Default.Refresh,
+                                                    contentDescription = null,
+                                                    tint = IconTint.TEAL.color,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Retry")
                                             }
                                             KanimeFilledButton(onClick = { showSourceSheet = true }) {
-                                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Icon(
+                                                    Icons.Default.SwapHoriz,
+                                                    contentDescription = null,
+                                                    tint = IconTint.onPrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text("Switch Source")
                                             }
                                             if (availableServers.isNotEmpty()) {
                                                 KanimeOutlinedButton(onClick = { showStreamsSheet = true }) {
-                                                    Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Icon(
+                                                        Icons.Default.Dns,
+                                                        contentDescription = null,
+                                                        tint = IconTint.BLUE.color,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text("Servers")
                                                 }
@@ -3876,7 +3900,7 @@ fun PlayerSessionHost(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = stringResource(R.string.action_back),
-                                            tint = MaterialTheme.colorScheme.onSurface
+                                            tint = IconTint.GREEN.color
                                         )
                                     }
                                 }
@@ -4375,7 +4399,7 @@ fun PlayerSessionHost(
                         Icon(
                             Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = IconTint.AMBER.color,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -5151,7 +5175,12 @@ fun PlayerSessionHost(
                             onClick = { splitCompareEnabled = false },
                             modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close compare", modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Close compare",
+                                tint = IconTint.CORAL.color,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -5610,6 +5639,7 @@ private fun BoxScope.AutoSkipUndoOverlay(
                 Icon(
                     imageVector = Icons.Default.Replay,
                     contentDescription = null,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier.size(if (compact) 16.dp else 18.dp)
                 )
                 Text(
@@ -5657,7 +5687,7 @@ private fun BoxScope.SkipSegmentOverlay(
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = current.label,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = IconTint.GREEN.color,
                     modifier = Modifier.size(if (compact) 18.dp else 22.dp)
                 )
                 Text(
@@ -5700,7 +5730,7 @@ private fun BoxScope.DoubleTapSeekOverlay(
                 Icon(
                     imageVector = if (side == "left") Icons.Default.FastRewind else Icons.Default.FastForward,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = IconTint.AMBER.color,
                     modifier = Modifier.size(if (compact) 22.dp else 26.dp)
                 )
                 Text(
@@ -5885,7 +5915,7 @@ private fun ActionPill(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isActive) IconTint.GREEN.color else IconTint.BLUE.color,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -6000,6 +6030,7 @@ private fun PlayerHudPreview() {
                     Icon(
                         imageVector = Icons.Default.Pause,
                         contentDescription = "Pause",
+                        tint = IconTint.GREEN.color,
                         modifier = Modifier.size(34.dp)
                     )
                 }

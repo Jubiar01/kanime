@@ -1,6 +1,7 @@
 package com.kanime.app.ui.components
 
 import android.content.res.Configuration
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,7 +71,6 @@ import com.kanime.app.ui.theme.ChristmasCardStyle
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
-import com.kanime.app.ui.theme.LocalChristmasTheme
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.christmasCardFrame
@@ -118,11 +118,6 @@ fun AnimeCard(
         colorScheme.inverseSurface.copy(alpha = 0.84f)
     }
     val pillFg = if (isDark) colorScheme.onSurface else colorScheme.inverseOnSurface
-    val starTint = when {
-        LocalChristmasTheme.current -> Color(0xFFFFD06E)
-        isDark -> colorScheme.tertiary
-        else -> colorScheme.inversePrimary
-    }
 
     val scoreCd = formattedScore?.let { stringResource(R.string.card_cd_score, it) }
     val episodesCd = if (anime.episodes > 0) stringResource(R.string.card_cd_episodes, anime.episodes) else null
@@ -232,7 +227,7 @@ fun AnimeCard(
                     Icon(
                         imageVector = Icons.Default.Star,
                         contentDescription = null,
-                        tint = starTint,
+                        tint = IconTint.AMBER.on(pillBg),
                         modifier = Modifier.size(12.dp)
                     )
                     Text(

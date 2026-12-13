@@ -145,6 +145,7 @@ import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeDateFormatter
 import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeCard
+import com.kanime.app.ui.components.EpisodeActionsSheet
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.EpisodeDownloadProgressIndicator
@@ -162,6 +163,7 @@ import com.kanime.app.ui.components.rememberSharedShimmerPhase
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.player.InlinePlayerSlots
 import com.kanime.app.ui.theme.ChristmasCardStyle
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowHeightSizeClass
@@ -585,6 +587,11 @@ fun DetailScreen(
         WatchHistoryStore.progressByEpisode(allEpisodeProgress, anime.id)
     }
     val lastWatchedEpisodeNumber = uiState.watchHistory.firstOrNull { it.anime.id == anime.id }?.episodeNumber
+    if (lastWatchedEpisodeNumber == null && episodeProgress.values.any { it.completedWithoutPosition }) {
+        LaunchedEffect(anime.id, displayEpisodes) {
+            WatchHistoryStore.recoverMissingHistory(anime, displayEpisodes)
+        }
+    }
     val resumeTarget = remember(displayEpisodes, episodeProgress, lastWatchedEpisodeNumber) {
         computeResumeTarget(displayEpisodes, episodeProgress, lastWatchedEpisodeNumber)
     }
@@ -663,6 +670,7 @@ fun DetailScreen(
             }
         },
         onPlayEpisode = { ep -> viewModel.playEpisode(animeForPlayback, ep) },
+        onOpenHistory = viewModel::openWatchHistory,
         onSwitchPlugin = { plugin ->
             if (!plugin.isInstalled) {
                 showFeedback(
@@ -753,6 +761,7 @@ internal fun DetailScreenContent(
     onOpenAnimeByMalId: (Int, String, String?) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onShare: () -> Unit = {},
+    onOpenHistory: (() -> Unit)? = null,
     episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
     resumeTarget: ResumeTarget? = null,
     downloadForEpisode: (Int) -> Download? = { null },
@@ -778,6 +787,7 @@ internal fun DetailScreenContent(
     }
     val topBarBgColor = MaterialTheme.colorScheme.background
     val playingEpisodeNumber = inlinePlayerSlots?.playingEpisodeNumber
+    var selectedEpisode by remember(anime.id) { mutableStateOf<Episode?>(null) }
     val episodePageSize = if (lowPowerDevice) 40 else 60
     val activeEpisodeIndex = remember(displayEpisodes, playingEpisodeNumber, resumeTarget) {
         val targetEp = playingEpisodeNumber ?: resumeTarget?.episode?.episodeNumber
@@ -893,6 +903,7 @@ internal fun DetailScreenContent(
                             isLoadingExtras = isLoadingExtras,
                             extras = extras,
                             onPlayEpisode = onPlayEpisode,
+                            onEpisodeLongClick = { selectedEpisode = it },
                             onSwitchPlugin = onSwitchPlugin,
                             onOpenSourceSheet = { onShowSourceSheet(true) },
                             onOpenCharacter = onOpenCharacter,
@@ -958,7 +969,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = stringResource(R.string.action_back),
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        tint = IconTint.GREEN.color
                                     )
                                 }
                                 Text(
@@ -974,7 +985,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = IconTint.TEAL.color,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -982,7 +993,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                         contentDescription = stringResource(R.string.cd_watchlist),
-                                        tint = if (isInWatchlist) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -990,7 +1001,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.Default.Share,
                                         contentDescription = stringResource(R.string.action_share),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = IconTint.BLUE.color,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -1038,6 +1049,7 @@ internal fun DetailScreenContent(
                                 isLoadingExtras = isLoadingExtras,
                                 extras = extras,
                                 onPlayEpisode = onPlayEpisode,
+                                onEpisodeLongClick = { selectedEpisode = it },
                                 onSwitchPlugin = onSwitchPlugin,
                                 onOpenSourceSheet = { onShowSourceSheet(true) },
                                 onOpenCharacter = onOpenCharacter,
@@ -1113,7 +1125,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = stringResource(R.string.action_back),
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        tint = IconTint.GREEN.color
                                     )
                                 }
                                 Text(
@@ -1129,7 +1141,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = IconTint.TEAL.color,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1137,7 +1149,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                         contentDescription = stringResource(R.string.cd_watchlist),
-                                        tint = if (isInWatchlist) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1145,7 +1157,7 @@ internal fun DetailScreenContent(
                                     Icon(
                                         imageVector = Icons.Default.Share,
                                         contentDescription = stringResource(R.string.action_share),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = IconTint.BLUE.color,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1173,6 +1185,7 @@ internal fun DetailScreenContent(
                         isLoadingExtras = isLoadingExtras,
                         extras = extras,
                         onPlayEpisode = onPlayEpisode,
+                        onEpisodeLongClick = { selectedEpisode = it },
                         onSwitchPlugin = onSwitchPlugin,
                         onOpenSourceSheet = { onShowSourceSheet(true) },
                         onOpenCharacter = onOpenCharacter,
@@ -1254,6 +1267,7 @@ internal fun DetailScreenContent(
                     isLoadingExtras = isLoadingExtras,
                     extras = extras,
                     onPlayEpisode = onPlayEpisode,
+                    onEpisodeLongClick = { selectedEpisode = it },
                     onSwitchPlugin = onSwitchPlugin,
                     onOpenSourceSheet = { onShowSourceSheet(true) },
                     onOpenCharacter = onOpenCharacter,
@@ -1302,22 +1316,44 @@ internal fun DetailScreenContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                     KanimeMediaIconButton(
                         icon = Icons.Default.Refresh,
+                        iconTint = IconTint.TEAL,
                         contentDescription = stringResource(R.string.action_refresh),
                         onClick = onRefresh
                     )
                     KanimeMediaIconButton(
                         icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        iconTint = if (isInWatchlist) IconTint.ROSE else IconTint.INDIGO,
                         contentDescription = stringResource(R.string.cd_watchlist),
                         selected = isInWatchlist,
                         onClick = onToggleWatchlist
                     )
                     KanimeMediaIconButton(
                         icon = Icons.Default.Share,
+                        iconTint = IconTint.BLUE,
                         contentDescription = stringResource(R.string.action_share),
                         onClick = onShare
                     )
                 }
             }
+        }
+
+        selectedEpisode?.let { ep ->
+            val number = ep.episodeNumber
+            val download = downloadForEpisode(number)
+            val canDownload = !isOfflineDownloadsOnly && !isDownloadPending(number) &&
+                (download == null || download.state == Download.STATE_FAILED)
+            EpisodeActionsSheet(
+                animeId = anime.id,
+                animeTitle = anime.title,
+                number = number,
+                title = ep.title,
+                progress = episodeProgress[number],
+                onSetCompleted = { WatchHistoryStore.setEpisodeCompleted(anime, ep, it) },
+                onOpenHistory = onOpenHistory,
+                onDismiss = { selectedEpisode = null },
+                onPlayback = if (playingEpisodeNumber == number) null else ({ onPlayEpisode(ep) }),
+                onDownload = if (canDownload) ({ onDownloadTap(ep, download) }) else null
+            )
         }
 
         KanimeBottomSheet(
@@ -1445,7 +1481,7 @@ private fun DetailMetaChips(
                     Icon(
                         imageVector = Icons.Default.Star,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        tint = IconTint.AMBER.color,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
@@ -1498,7 +1534,7 @@ private fun DetailMetaChips(
             )
         }
 
-        // Compact Source Availability Chip (pure M3 color roles)
+        // Compact Source Availability Chip
         val isUnavailable = sourceAvailability is SourceAvailabilityState.Unavailable ||
             sourceAvailability is SourceAvailabilityState.NoActivePlugin
         val sourceBg = if (isUnavailable) {
@@ -1531,7 +1567,7 @@ private fun DetailMetaChips(
                     Icon(
                         imageVector = if (isUnavailable) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = sourceFg,
+                        tint = if (isUnavailable) MaterialTheme.colorScheme.error else IconTint.GREEN.color,
                         modifier = Modifier.size(13.dp)
                     )
                 }
@@ -1543,7 +1579,7 @@ private fun DetailMetaChips(
                 Icon(
                     imageVector = Icons.Default.ExpandMore,
                     contentDescription = stringResource(R.string.detail_choose_source),
-                    tint = sourceFg,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -1900,7 +1936,7 @@ private fun DetailSourceSelectorBar(
                         Icon(
                             imageVector = Icons.Default.Extension,
                             contentDescription = null,
-                            tint = accentFg,
+                            tint = IconTint.TEAL.color,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1939,7 +1975,7 @@ private fun DetailSourceSelectorBar(
                     Icon(
                         imageVector = Icons.Default.SwapHoriz,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        tint = IconTint.INDIGO.color,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
@@ -1983,7 +2019,7 @@ private fun OfflineDownloadsBannerBar(
                     Icon(
                         imageVector = Icons.Default.DownloadDone,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = IconTint.GREEN.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -2034,6 +2070,7 @@ private fun LazyListScope.detailTabItems(
     isLoadingExtras: Boolean,
     extras: AnimeExtras,
     onPlayEpisode: (Episode) -> Unit,
+    onEpisodeLongClick: (Episode) -> Unit,
     onSwitchPlugin: (AnimeSourcePlugin) -> Unit,
     onOpenSourceSheet: () -> Unit,
     onOpenCharacter: (Int) -> Unit,
@@ -2165,6 +2202,7 @@ private fun LazyListScope.detailTabItems(
                             episode = episode,
                             animeId = anime.id,
                             onClick = { onPlayEpisode(episode) },
+                            onLongClick = { onEpisodeLongClick(episode) },
                             progress = episodeProgress[episode.episodeNumber],
                             isPlaying = playingEpisodeNumber == episode.episodeNumber,
                             download = episodeDownload,
@@ -2221,6 +2259,7 @@ private fun LazyListScope.detailTabItems(
                                 episode = episode,
                                 animeId = anime.id,
                                 onClick = { onPlayEpisode(episode) },
+                                onLongClick = { onEpisodeLongClick(episode) },
                                 progress = episodeProgress[episode.episodeNumber],
                                 isPlaying = playingEpisodeNumber == episode.episodeNumber,
                                 download = episodeDownload,
@@ -2295,6 +2334,7 @@ private fun LazyListScope.detailTabItems(
                                 episode = episode,
                                 animeId = anime.id,
                                 onClick = { onPlayEpisode(episode) },
+                                onLongClick = { onEpisodeLongClick(episode) },
                                 progress = episodeProgress[episode.episodeNumber],
                                 isPlaying = playingEpisodeNumber == episode.episodeNumber,
                                 download = episodeDownload,
@@ -2602,7 +2642,7 @@ private fun DetailInfoSection(
                 Icon(
                     imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = IconTint.INDIGO.color
                 )
             }
 
@@ -2689,7 +2729,7 @@ private fun SourcePickerSheetBody(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -2720,7 +2760,7 @@ private fun SourcePickerSheetBody(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = stringResource(R.string.action_clear),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = IconTint.CORAL.color,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -2785,7 +2825,7 @@ private fun SourcePickerSheetBody(
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = IconTint.GREEN.color,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -3161,7 +3201,7 @@ private fun CharacterDetailsSheetBody(
                                         Icon(
                                             imageVector = Icons.Default.ChevronRight,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = IconTint.GREEN.color
                                         )
                                     }
                                 }
@@ -3212,7 +3252,7 @@ private fun ThemeSongCard(
                     Icon(
                         imageVector = Icons.Default.MusicNote,
                         contentDescription = "Listen",
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = IconTint.VIOLET.color
                     )
                 }
             }
@@ -3274,6 +3314,7 @@ private fun VideoCard(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.action_play),
+                        tint = IconTint.CORAL.color,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -3469,7 +3510,8 @@ internal data class ResumeTarget(
 /**
  * Picks the episode the Play button should open, from what the viewer watched last:
  *  - half-watched episode -> "Continue Ep N"
- *  - finished episode -> the next one ("Play Ep N+1")
+ *  - finished episode -> the next unwatched one
+ *  - manually marked episodes without recent playback -> the first unwatched one
  *  - started but barely -> that same episode ("Play Ep N")
  * Returns null when nothing was watched yet (button keeps its default "Play Ep 1").
  */
@@ -3478,14 +3520,18 @@ internal fun computeResumeTarget(
     progress: Map<Int, EpisodeProgress>,
     lastEpisodeNumber: Int?
 ): ResumeTarget? {
-    if (episodes.isEmpty() || lastEpisodeNumber == null) return null
+    if (lastEpisodeNumber == null) {
+        if (episodes.none { progress[it.episodeNumber]?.isWatched == true }) return null
+        return episodes.firstOrNull { progress[it.episodeNumber]?.isWatched != true }
+            ?.let { ResumeTarget(it, isContinue = progress[it.episodeNumber]?.isInProgress == true) }
+    }
     val last = episodes.firstOrNull { it.episodeNumber == lastEpisodeNumber } ?: return null
     val p = progress[last.episodeNumber]
     if (p != null && p.isWatched) {
         val next = episodes
-            .filter { it.episodeNumber > last.episodeNumber }
+            .filter { it.episodeNumber > last.episodeNumber && progress[it.episodeNumber]?.isWatched != true }
             .minByOrNull { it.episodeNumber }
-        return next?.let { ResumeTarget(it, isContinue = false) }
+        return next?.let { ResumeTarget(it, isContinue = progress[it.episodeNumber]?.isInProgress == true) }
     }
     return ResumeTarget(last, isContinue = p != null && p.positionMs >= 3_000L)
 }

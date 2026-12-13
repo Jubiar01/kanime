@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
@@ -471,6 +472,11 @@ fun KanimeControlChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                tint = when {
+                    !enabled -> resolvedForeground
+                    active -> IconTint.GREEN.on(background)
+                    else -> IconTint.BLUE.on(background)
+                },
                 modifier = Modifier.size(if (compact) 16.dp else 18.dp)
             )
             Spacer(modifier = Modifier.width(if (compact) 5.dp else 7.dp))
@@ -493,7 +499,7 @@ fun KanimeControlChip(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = resolvedForeground.copy(alpha = 0.72f),
+                    tint = if (enabled) IconTint.TEAL.on(background) else resolvedForeground,
                     modifier = Modifier.size(if (compact) 15.dp else 17.dp)
                 )
             }
@@ -552,6 +558,7 @@ fun KanimePillChip(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
+                    tint = if (enabled) IconTint.GREEN.on(background) else LocalContentColor.current,
                     modifier = Modifier.size(if (compact) 13.dp else 15.dp)
                 )
             }
@@ -613,11 +620,11 @@ fun KanimeChoiceChip(
         colors = colors ?: FilterChipDefaults.filterChipColors(
             containerColor = scheme.surfaceContainerHigh,
             labelColor = scheme.onSurface,
-            iconColor = scheme.onSurfaceVariant,
+            iconColor = IconTint.INDIGO.color,
             selectedContainerColor = scheme.primaryContainer,
             selectedLabelColor = scheme.onPrimaryContainer,
-            selectedLeadingIconColor = scheme.onPrimaryContainer,
-            selectedTrailingIconColor = scheme.onPrimaryContainer
+            selectedLeadingIconColor = IconTint.GREEN.color,
+            selectedTrailingIconColor = IconTint.GREEN.color
         ),
         border = border ?: FilterChipDefaults.filterChipBorder(
             enabled = enabled,

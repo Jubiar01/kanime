@@ -99,6 +99,7 @@ import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.rememberSharedShimmerPhase
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
@@ -575,6 +576,7 @@ private fun ExploreSortDropdownChip(
                 Icon(
                     imageVector = Icons.Default.ArrowDropDown,
                     contentDescription = null,
+                    tint = IconTint.INDIGO.color,
                     modifier = Modifier.size(18.dp)
                 )
             },
@@ -614,7 +616,7 @@ private fun ExploreSortDropdownChip(
                             Icon(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = IconTint.GREEN.color,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -668,14 +670,14 @@ private fun ExploreSearchHeader(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.action_back),
-                        tint = colorScheme.onSurface
+                        tint = IconTint.GREEN.color
                     )
                 }
             } else {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier
                         .padding(start = 10.dp, end = 12.dp)
                         .size(20.dp)
@@ -726,7 +728,7 @@ private fun ExploreSearchHeader(
                     Icon(
                         imageVector = Icons.Default.Clear,
                         contentDescription = stringResource(R.string.action_clear),
-                        tint = colorScheme.onSurfaceVariant
+                        tint = IconTint.CORAL.color
                     )
                 }
             }
@@ -882,7 +884,7 @@ private fun SearchSuggestionsPane(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = colorScheme.onPrimaryContainer,
+                            tint = IconTint.TEAL.color,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
@@ -995,7 +997,7 @@ private fun RecentSearchSuggestionRow(
         Icon(
             imageVector = Icons.Default.History,
             contentDescription = null,
-            tint = colorScheme.onSurfaceVariant,
+            tint = IconTint.INDIGO.color,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -1011,7 +1013,7 @@ private fun RecentSearchSuggestionRow(
             Icon(
                 imageVector = Icons.Default.NorthWest,
                 contentDescription = stringResource(R.string.explore_fill_query),
-                tint = colorScheme.onSurfaceVariant,
+                tint = IconTint.BLUE.color,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1019,7 +1021,7 @@ private fun RecentSearchSuggestionRow(
             Icon(
                 imageVector = Icons.Default.Close,
                 contentDescription = stringResource(R.string.explore_remove_recent),
-                tint = colorScheme.onSurfaceVariant,
+                tint = IconTint.CORAL.color,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1151,7 +1153,7 @@ private fun AnimeSearchSuggestionCard(
                             Icon(
                                 imageVector = Icons.Default.Star,
                                 contentDescription = null,
-                                tint = colorScheme.tertiary,
+                                tint = IconTint.AMBER.color,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
@@ -1194,7 +1196,7 @@ private fun AnimeSearchSuggestionCard(
                     Icon(
                         imageVector = Icons.Default.NorthWest,
                         contentDescription = stringResource(R.string.explore_fill_query),
-                        tint = colorScheme.onSurfaceVariant,
+                        tint = IconTint.BLUE.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }

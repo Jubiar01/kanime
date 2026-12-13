@@ -68,6 +68,23 @@ class AnimeShaderQualityGovernorTest {
     }
 
     @Test
+    fun playbackSpeedChangesTheRealFrameBudget() {
+        val clock = FakeClock()
+        var speed = 0.5f
+        val governor = AnimeShaderQualityGovernor(
+            targetFrameRateProvider = { 30f },
+            clockNanos = { clock.nowNanos },
+            playbackSpeedProvider = { speed },
+        )
+        assertEquals(null, feedFrames(governor, clock, 75, 66_667_000L, 33_333L))
+        assertEquals(15.0, governor.lastTargetFps, 0.01)
+        speed = 2f
+        governor.reset()
+        assertEquals(ShaderQualityDecision.STEP_DOWN, feedFrames(governor, clock, 100, 33_333_000L, 33_333L))
+        assertEquals(60.0, governor.lastTargetFps, 0.01)
+    }
+
+    @Test
     fun slowPipelineStepsDownToCheaperTier() {
         val clock = FakeClock()
         val governor = governorAt60fps(clock)

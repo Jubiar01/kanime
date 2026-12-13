@@ -57,6 +57,7 @@ import com.kanime.app.data.api.EpisodeProgress
 import com.kanime.app.data.download.computeDownloadFraction
 import com.kanime.app.data.download.formatDownloadBytes
 import com.kanime.app.data.model.Episode
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -84,6 +85,7 @@ fun EpisodeCard(
     isPlaying: Boolean = false,
     download: Download? = null,
     isDownloadPending: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     val hidden = LocalEpisodeSpoilers.current.hides(animeId, episode.episodeNumber)
@@ -142,6 +144,8 @@ fun EpisodeCard(
     KanimeCard(
         modifier = modifier.fillMaxWidth(),
         onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = stringResource(R.string.episode_actions),
         shape = KanimeCardDefaults.shape(extra = (-2).dp),
         containerColor = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
     ) {
@@ -187,7 +191,7 @@ fun EpisodeCard(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = stringResource(R.string.episode_watched),
-                            tint = colorScheme.onPrimaryContainer,
+                            tint = IconTint.GREEN.color,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -371,7 +375,7 @@ fun EpisodeCard(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.action_play),
-                        tint = if (isPlaying) colorScheme.onPrimary else colorScheme.onSurface,
+                        tint = if (isPlaying) IconTint.onPrimary else IconTint.CORAL.color,
                         modifier = Modifier.size(20.dp)
                     )
                 }

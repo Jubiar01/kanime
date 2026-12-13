@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,16 +48,21 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
+import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.ui.components.EpisodeActionsSheet
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.KanimeSlider
 import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import kotlinx.coroutines.launch
+import androidx.compose.material3.LocalContentColor
 
 data class PlayerEpisodeUiItem(
     val id: String,
@@ -186,6 +192,8 @@ fun KanimePortraitPlayerScreen(
     onEpisodeListClick: () -> Unit = {},
     onNextEpisodeClick: () -> Unit,
     onEpisodeSelect: (PlayerEpisodeUiItem) -> Unit,
+    onEpisodeCompletionChange: (Int, Boolean) -> Unit,
+    onOpenHistory: (() -> Unit)? = null,
     onDoubleTapLeft: () -> Unit = onRewind10,
     onDoubleTapRight: () -> Unit = onForward10,
     onRatingBadgeClick: () -> Unit = {},
@@ -197,6 +205,28 @@ fun KanimePortraitPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    val allProgress by WatchHistoryStore.episodeProgressFlow.collectAsStateWithLifecycle()
+    val progress = remember(allProgress, state.animeId) {
+        WatchHistoryStore.progressByEpisode(allProgress, state.animeId)
+    }
+    var selectedNumber by remember(state.animeId, state.currentEpisode.number) { mutableStateOf<Int?>(null) }
+    selectedNumber?.let { number ->
+        state.episodes.firstOrNull { it.number == number }?.let { selected ->
+            val current = number == state.currentEpisode.number
+            EpisodeActionsSheet(
+                animeId = state.animeId,
+                animeTitle = state.animeTitle,
+                number = number,
+                title = selected.title,
+                progress = progress[number],
+                onSetCompleted = { onEpisodeCompletionChange(number, it) },
+                onOpenHistory = onOpenHistory,
+                onDismiss = { selectedNumber = null },
+                onPlayback = if (current) onPlayPauseToggle else ({ onEpisodeSelect(selected) }),
+                playing = state.isPlaying.takeIf { current }
+            )
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
     val colorScheme = MaterialTheme.colorScheme
@@ -367,7 +397,9 @@ fun KanimePortraitPlayerScreen(
                                 episode = episode,
                                 animeId = state.animeId,
                                 isPlaying = episode.number == state.currentEpisode.number,
+                                watched = progress[episode.number]?.isWatched == true,
                                 metrics = metrics,
+                                onLongClick = { selectedNumber = episode.number },
                                 onClick = { onEpisodeSelect(episode) }
                             )
                         }
@@ -462,7 +494,9 @@ fun KanimePortraitPlayerScreen(
                                 episode = episode,
                                 animeId = state.animeId,
                                 isPlaying = episode.number == state.currentEpisode.number,
+                                watched = progress[episode.number]?.isWatched == true,
                                 metrics = metrics,
+                                onLongClick = { selectedNumber = episode.number },
                                 onClick = { onEpisodeSelect(episode) }
                             )
                         }
@@ -554,7 +588,7 @@ private fun PlayerTopAppBar(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onBackground
+                tint = IconTint.GREEN.color
             )
         }
 
@@ -577,11 +611,7 @@ private fun PlayerTopAppBar(
                     Icon(
                         imageVector = Icons.Rounded.Group,
                         contentDescription = stringResource(R.string.watch_together_title),
-                        tint = if (watchTogetherActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        tint = if (watchTogetherActive) IconTint.GREEN.color else IconTint.ROSE.color
                     )
                 }
             }
@@ -589,21 +619,21 @@ private fun PlayerTopAppBar(
                 Icon(
                     imageVector = Icons.Rounded.Cast,
                     contentDescription = "Cast",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = IconTint.BLUE.color
                 )
             }
             KanimeIconButton(onClick = onSettingsClick) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Settings",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = IconTint.INDIGO.color
                 )
             }
             KanimeIconButton(onClick = onFullscreenClick) {
                 Icon(
                     imageVector = Icons.Rounded.Fullscreen,
                     contentDescription = "Fullscreen",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = IconTint.GREEN.color
                 )
             }
         }
@@ -655,7 +685,7 @@ private fun VideoControlsOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Replay10,
                     contentDescription = "Rewind 10 seconds",
-                    tint = Color.White,
+                    tint = IconTint.AMBER.onVideo,
                     modifier = Modifier.size(seekIconSize)
                 )
             }
@@ -671,6 +701,7 @@ private fun VideoControlsOverlay(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = IconTint.GREEN.color,
                         modifier = Modifier.size(playIconSize)
                     )
                 }
@@ -680,7 +711,7 @@ private fun VideoControlsOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Forward10,
                     contentDescription = "Forward 10 seconds",
-                    tint = Color.White,
+                    tint = IconTint.AMBER.onVideo,
                     modifier = Modifier.size(seekIconSize)
                 )
             }
@@ -796,6 +827,7 @@ private fun EpisodeHeaderSection(
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
+                        tint = IconTint.AMBER.color,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
@@ -902,6 +934,7 @@ private fun PrimaryActionButtonsRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                 contentDescription = null,
+                tint = IconTint.onPrimary,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -921,6 +954,7 @@ private fun PrimaryActionButtonsRow(
             Icon(
                 imageVector = Icons.Rounded.FastForward,
                 contentDescription = null,
+                tint = if (hasNextEpisode) IconTint.AMBER.color else LocalContentColor.current,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -938,7 +972,9 @@ private fun EpisodeRowCard(
     episode: PlayerEpisodeUiItem,
     animeId: String,
     isPlaying: Boolean,
+    watched: Boolean,
     metrics: PlayerResponsiveMetrics,
+    onLongClick: () -> Unit,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -952,7 +988,6 @@ private fun EpisodeRowCard(
     val metaLine = episode.durationLabel.trim()
 
     Surface(
-        onClick = onClick,
         modifier = Modifier.fillMaxWidth().christmasCardFrame(cardShape),
         shape = cardShape,
         color = if (isPlaying) colorScheme.primaryContainer else colorScheme.surfaceContainerLow
@@ -960,6 +995,12 @@ private fun EpisodeRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClickLabel = stringResource(R.string.episode_actions),
+                    onLongClick = onLongClick
+                )
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -978,6 +1019,16 @@ private fun EpisodeRowCard(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (watched) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = stringResource(R.string.episode_watched),
+                        tint = IconTint.GREEN.on(colorScheme.surfaceContainerHigh),
+                        modifier = Modifier.size(32.dp)
+                            .background(colorScheme.surfaceContainerHigh, CircleShape)
+                            .padding(6.dp)
                     )
                 }
             }
@@ -1029,6 +1080,7 @@ private fun EpisodeRowCard(
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = "Play episode ${episode.number}",
+                        tint = if (isPlaying) IconTint.onPrimary else IconTint.CORAL.color,
                         modifier = Modifier.size(if (metrics.isCompactWidth) 18.dp else 20.dp)
                     )
                 }

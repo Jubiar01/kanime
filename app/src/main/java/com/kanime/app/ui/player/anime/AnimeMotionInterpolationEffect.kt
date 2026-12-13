@@ -44,6 +44,10 @@ internal object MotionFrameScheduler {
     const val MAX_FRAMES_PER_PAIR: Int = 4
     const val MAX_INTERP_SPEED: Float = 1.75f
 
+    fun shouldForward(dtMediaUs: Long, speed: Float): Boolean =
+        speed > MAX_INTERP_SPEED ||
+            (dtMediaUs > 0 && dtMediaUs <= HIGH_FPS_THRESHOLD_US * speed.toDouble())
+
     fun planFrames(
         hasPrevious: Boolean,
         prevPtsUs: Long,
@@ -84,8 +88,7 @@ internal object MotionFrameScheduler {
             )
         }
 
-        val dtRealUs = dtMediaUs.toDouble() / speed.toDouble()
-        if (dtRealUs <= HIGH_FPS_THRESHOLD_US.toDouble()) {
+        if (shouldForward(dtMediaUs, speed)) {
             val pts = if (lastEmittedPtsUs != Long.MIN_VALUE && currPtsUs <= lastEmittedPtsUs) {
                 lastEmittedPtsUs + 1L
             } else {
@@ -182,7 +185,7 @@ internal class MotionSafetyGovernor(
         lastObservedFps = 0.0
     }
 
-    fun onOutputEmitted(presentationTimeUs: Long): Boolean {
+    fun onOutputEmitted(presentationTimeUs: Long, playbackSpeed: Float = 1f): Boolean {
         if (bypassed) return true
         val now = clockNanos()
         if (windowStartNanos < 0L) {
@@ -198,6 +201,7 @@ internal class MotionSafetyGovernor(
         val mediaGap = presentationTimeUs - lastEmittedPtsUs
         lastWallNanos = now
         if (mediaGap <= 0L || wallGap > STALL_RESET_NANOS || mediaGap > MAX_MEDIA_GAP_US) {
+            consecutiveSlowWindows = 0
             windowStartNanos = now + WARMUP_NANOS
             firstEmittedPtsUs = presentationTimeUs
             lastEmittedPtsUs = presentationTimeUs
@@ -222,7 +226,7 @@ internal class MotionSafetyGovernor(
         val mediaSec = (presentationTimeUs - firstEmittedPtsUs) / 1_000_000.0
         // Healthy 60fps playback produces frames near real-time (>= 68% of expected stream output rate).
         val expectedOutputFps = if (mediaSec > 0.25) {
-            (outputFramesInWindow.toDouble() / mediaSec).coerceIn(24.0, 65.0)
+            (outputFramesInWindow.toDouble() * playbackSpeed / mediaSec).coerceIn(1.0, 60.0)
         } else {
             MotionFrameScheduler.TARGET_OUTPUT_FPS.toDouble()
         }
@@ -297,10 +301,8 @@ internal class AnimeMotionInterpolationProgram(
         val prevTexLoc: Int,
         val currTexLoc: Int,
         val flowTexLoc: Int,
-        val sceneDiffLoc: Int,
         val alphaLoc: Int,
         val halfTexelLoc: Int,
-        val bypassLoc: Int,
     )
 
     private val quad: FloatBuffer = ByteBuffer
@@ -322,8 +324,15 @@ internal class AnimeMotionInterpolationProgram(
     private var configuredW = -1
     private var configuredH = -1
 
-    private var prevFrameTarget: GlRenderTarget? = null
-    private var currFrameTarget: GlRenderTarget? = null
+    // Original outputs double as the two synthesis inputs. A texture is reusable only
+    // after both the interpolator and the downstream consumer have released it.
+    private var prevFrameTarget: GlTextureInfo? = null
+    private var currFrameTarget: GlTextureInfo? = null
+    private val inFlight = mutableSetOf<GlTextureInfo>()
+    private val forwardedInputs = mutableSetOf<GlTextureInfo>()
+    private var deliveringOutput = false
+    private var prevFeaturesValid = false
+    private var currFeaturesValid = false
     private var prevFeatTarget: GlRenderTarget? = null
     private var currFeatTarget: GlRenderTarget? = null
     private var sceneDiffTarget: GlRenderTarget? = null
@@ -339,7 +348,6 @@ internal class AnimeMotionInterpolationProgram(
 
     private var glSupported = false
     private var glChecked = false
-    private var lastGlObjectsProvider: GlObjectsProvider? = null
 
     private var hasPrevFrame = false
     private var prevPtsUs = Long.MIN_VALUE
@@ -379,42 +387,39 @@ internal class AnimeMotionInterpolationProgram(
         presentationTimeUs: Long,
     ) {
         awaitingInput = false
-        lastGlObjectsProvider = glObjectsProvider
         try {
             if (!glChecked) {
                 glChecked = true
                 glSupported = !useHdr && isGl3WithHalfFloatSupported()
             }
-            ensureConfigured(glObjectsProvider, inputTexture.width, inputTexture.height)
-            compilePassesIfNeeded()
             if (statsWindowStartNs == 0L) {
                 statsWindowStartNs = System.nanoTime()
             }
             statsInputFrames++
 
-            if (!glSupported || governor.bypassed) {
-                val outTex = if (freeOutputs.isNotEmpty()) freeOutputs.removeFirst() else null
-                if (outTex != null) {
-                    copyTextureToFbo(inputTexture.texId, outTex.fboId, outTex.width, outTex.height)
-                    GlUtil.checkGlError()
-                    inputListener.onInputFrameProcessed(inputTexture)
-                    val safePts = if (lastEmittedPtsUs != Long.MIN_VALUE && presentationTimeUs <= lastEmittedPtsUs) {
-                        lastEmittedPtsUs + 1L
-                    } else {
-                        presentationTimeUs
-                    }
-                    lastEmittedPtsUs = safePts
-                    recordOutputTelemetry(interpolated = false)
-                    outputListener.onOutputFrameAvailable(outTex, safePts)
-                } else {
-                    inputListener.onInputFrameProcessed(inputTexture)
-                }
+            val speed = liveRenderState?.playbackSpeed ?: 1f
+            val gap = if (prevPtsUs == Long.MIN_VALUE) 0L else presentationTimeUs - prevPtsUs
+            val nativeRate = prevPtsUs == Long.MIN_VALUE && (liveRenderState?.targetFrameRate ?: 0f) * speed >= 46f
+            if (!glSupported || governor.bypassed || nativeRate || MotionFrameScheduler.shouldForward(gap, speed)) {
+                // Borrow the original until downstream returns it. Do not synthesize across
+                // this interval if playback subsequently slows down or the cadence changes.
+                prevFrameTarget?.let { if (it !in inFlight) freeOutputs.addLast(it) }
+                prevFrameTarget = null
+                hasPrevFrame = false
+                prevFeaturesValid = false
+                prevPtsUs = presentationTimeUs
+                lastEmittedPtsUs = maxOf(presentationTimeUs, lastEmittedPtsUs + 1L)
+                recordOutputTelemetry(interpolated = false)
+                forwardedInputs.add(inputTexture)
+                deliverOutput(inputTexture, lastEmittedPtsUs)
                 maybeSignalReadyForInput()
                 return
             }
 
-            // Copy incoming texture into currFrameTarget immediately so upstream frees at once.
-            val currTarget = checkNotNull(currFrameTarget)
+            ensureConfigured(glObjectsProvider, inputTexture.width, inputTexture.height)
+            compilePassesIfNeeded()
+            val currTarget = freeOutputs.removeFirst()
+            currFrameTarget = currTarget
             copyTextureToFbo(inputTexture.texId, currTarget.fboId, currTarget.width, currTarget.height)
             inputListener.onInputFrameProcessed(inputTexture)
 
@@ -424,18 +429,18 @@ internal class AnimeMotionInterpolationProgram(
                 currPtsUs = presentationTimeUs,
                 nextGridPtsUs = nextGridPtsUs,
                 lastEmittedPtsUs = lastEmittedPtsUs,
-                playbackSpeed = liveRenderState?.playbackSpeed ?: 1.0f,
+                playbackSpeed = speed,
                 bypassed = governor.bypassed,
             )
             nextGridPtsUs = schedule.nextGridPtsUs
 
-            // Only extract features & flow when this frame actually needs an interpolated output.
-            val currFeat = checkNotNull(currFeatTarget)
-            runFeaturePass(currTarget, currFeat)
-
             val needsFlow = hasPrevFrame && schedule.frames.any { !it.isOriginal }
+            currFeaturesValid = needsFlow
             if (needsFlow) {
                 val prevFeat = checkNotNull(prevFeatTarget)
+                val currFeat = checkNotNull(currFeatTarget)
+                if (!prevFeaturesValid) runFeaturePass(checkNotNull(prevFrameTarget), prevFeat)
+                runFeaturePass(currTarget, currFeat)
                 val sceneDiff = checkNotNull(sceneDiffTarget)
                 val flowRaw = checkNotNull(flowRawTarget)
                 val flowSmooth = checkNotNull(flowSmoothTarget)
@@ -472,7 +477,9 @@ internal class AnimeMotionInterpolationProgram(
     private fun rotateCurrentToPrevious(currPtsUs: Long) {
         val oldPrev = prevFrameTarget
         prevFrameTarget = currFrameTarget
-        currFrameTarget = oldPrev
+        currFrameTarget = null
+        if (oldPrev != null && oldPrev !in inFlight) freeOutputs.addLast(oldPrev)
+        prevFeaturesValid = currFeaturesValid
 
         val oldPrevFeat = prevFeatTarget
         prevFeatTarget = currFeatTarget
@@ -484,25 +491,26 @@ internal class AnimeMotionInterpolationProgram(
     }
 
     private fun drainPendingJobs() {
-        while (pendingJobs.isNotEmpty() && freeOutputs.isNotEmpty()) {
+        while (pendingJobs.isNotEmpty()) {
+            // A snapped original is always the last job and already has its own texture.
+            if (!pendingJobs.first().isOriginal && freeOutputs.isEmpty()) break
             val job = pendingJobs.removeFirst()
-            val outTex = freeOutputs.removeFirst()
+            val outTex = if (job.isOriginal) checkNotNull(currFrameTarget) else freeOutputs.removeFirst()
             val interpolated = !job.isOriginal && hasPrevFrame && !governor.bypassed
-            if (!interpolated) {
+            if (!job.isOriginal && !interpolated) {
                 val src = checkNotNull(currFrameTarget)
                 copyTextureToFbo(src.texId, outTex.fboId, outTex.width, outTex.height)
-            } else {
+            } else if (interpolated) {
                 runSynthesizePass(
                     prevTex = checkNotNull(prevFrameTarget),
                     currTex = checkNotNull(currFrameTarget),
                     flowTex = checkNotNull(flowSmoothTarget),
-                    sceneDiffTex = checkNotNull(sceneDiffTarget),
                     alpha = job.alpha,
                     outTex = outTex,
                 )
             }
             lastEmittedPtsUs = job.ptsUs
-            if (governor.onOutputEmitted(job.ptsUs)) {
+            if (!governor.bypassed && governor.onOutputEmitted(job.ptsUs, liveRenderState?.playbackSpeed ?: 1f)) {
                 liveRenderState?.smoothMotionDegraded = true
                 Log.w(
                     TAG,
@@ -510,10 +518,20 @@ internal class AnimeMotionInterpolationProgram(
                 )
             }
             recordOutputTelemetry(interpolated = interpolated)
-            outputListener.onOutputFrameAvailable(outTex, job.ptsUs)
+            deliverOutput(outTex, job.ptsUs)
         }
         if (pendingJobs.isEmpty() && hasPendingSwapAfterDrain) {
             rotateCurrentToPrevious(pendingCurrPtsAfterDrain)
+        }
+    }
+
+    private fun deliverOutput(texture: GlTextureInfo, ptsUs: Long) {
+        inFlight.add(texture)
+        deliveringOutput = true
+        try {
+            outputListener.onOutputFrameAvailable(texture, ptsUs)
+        } finally {
+            deliveringOutput = false
         }
     }
 
@@ -548,16 +566,27 @@ internal class AnimeMotionInterpolationProgram(
     }
 
     private fun maybeSignalReadyForInput() {
-        if (!awaitingInput && !endOfStreamPending && pendingJobs.isEmpty() && freeOutputs.isNotEmpty()) {
+        if (!awaitingInput && !endOfStreamPending && pendingJobs.isEmpty() &&
+            (allOutputs.isEmpty() || freeOutputs.isNotEmpty()) && forwardedInputs.size < OUTPUT_POOL_CAPACITY
+        ) {
             awaitingInput = true
             inputListener.onReadyToAcceptInputFrame()
         }
     }
 
     override fun releaseOutputFrame(outputTexture: GlTextureInfo) {
-        if (outputTexture in allOutputs && outputTexture !in freeOutputs) {
+        if (!inFlight.remove(outputTexture)) return
+        if (forwardedInputs.remove(outputTexture)) {
+            inputListener.onInputFrameProcessed(outputTexture)
+        } else if (outputTexture !in allOutputs) {
+            // Resolution changed while the next stage was still sampling this texture.
+            outputTexture.release()
+        } else if (outputTexture !== currFrameTarget && outputTexture !== prevFrameTarget) {
             freeOutputs.addLast(outputTexture)
         }
+        // A synchronous consumer can return a texture inside onOutputFrameAvailable.
+        // The outer drain must rotate the pair before it advertises more input.
+        if (deliveringOutput) return
         try {
             drainPendingJobs()
             if (endOfStreamPending && pendingJobs.isEmpty()) {
@@ -580,8 +609,20 @@ internal class AnimeMotionInterpolationProgram(
         }
     }
 
+    private fun clearInFlight() {
+        inFlight.forEach {
+            if (it !in forwardedInputs && it !in allOutputs) it.release()
+        }
+        forwardedInputs.clear()
+        inFlight.clear()
+    }
+
     override fun flush() {
         pendingJobs.clear()
+        clearInFlight()
+        prevFrameTarget = null
+        currFrameTarget = null
+        prevFeaturesValid = false
         hasPrevFrame = false
         hasPendingSwapAfterDrain = false
         prevPtsUs = Long.MIN_VALUE
@@ -602,29 +643,12 @@ internal class AnimeMotionInterpolationProgram(
 
     override fun release() {
         pendingJobs.clear()
+        clearInFlight()
         freeOutputs.clear()
         allOutputs.forEach { runCatching { it.release() } }
         allOutputs.clear()
 
-        listOfNotNull(
-            prevFrameTarget,
-            currFrameTarget,
-            prevFeatTarget,
-            currFeatTarget,
-            sceneDiffTarget,
-            flowRawTarget,
-            flowSmoothTarget,
-        ).forEach { target ->
-            runCatching { GlUtil.deleteFbo(target.fboId) }
-            runCatching { GlUtil.deleteTexture(target.texId) }
-        }
-        prevFrameTarget = null
-        currFrameTarget = null
-        prevFeatTarget = null
-        currFeatTarget = null
-        sceneDiffTarget = null
-        flowRawTarget = null
-        flowSmoothTarget = null
+        releaseIntermediateTargets()
 
         listOfNotNull(
             copyPass?.program,
@@ -650,7 +674,7 @@ internal class AnimeMotionInterpolationProgram(
         if (width == configuredW && height == configuredH && allOutputs.isNotEmpty()) return
         releaseIntermediateTargets()
         freeOutputs.clear()
-        allOutputs.forEach { runCatching { it.release() } }
+        allOutputs.forEach { if (it !in inFlight) it.release() }
         allOutputs.clear()
 
         configuredW = width
@@ -668,8 +692,6 @@ internal class AnimeMotionInterpolationProgram(
         }
 
         if (glSupported) {
-            prevFrameTarget = createRenderTarget(width, height, highPrecision = false)
-            currFrameTarget = createRenderTarget(width, height, highPrecision = false)
             prevFeatTarget = createRenderTarget(FEAT_W, FEAT_H, highPrecision = true)
             currFeatTarget = createRenderTarget(FEAT_W, FEAT_H, highPrecision = true)
             sceneDiffTarget = createRenderTarget(1, 1, highPrecision = true)
@@ -681,9 +703,8 @@ internal class AnimeMotionInterpolationProgram(
     }
 
     private fun releaseIntermediateTargets() {
+        prevFeaturesValid = false
         listOfNotNull(
-            prevFrameTarget,
-            currFrameTarget,
             prevFeatTarget,
             currFeatTarget,
             sceneDiffTarget,
@@ -777,10 +798,8 @@ internal class AnimeMotionInterpolationProgram(
                 prevTexLoc = GLES20.glGetUniformLocation(p, "uPrevTex"),
                 currTexLoc = GLES20.glGetUniformLocation(p, "uCurrTex"),
                 flowTexLoc = GLES20.glGetUniformLocation(p, "uFlowTex"),
-                sceneDiffLoc = GLES20.glGetUniformLocation(p, "uSceneDiff"),
                 alphaLoc = GLES20.glGetUniformLocation(p, "uAlpha"),
                 halfTexelLoc = GLES20.glGetUniformLocation(p, "uHalfTexel"),
-                bypassLoc = GLES20.glGetUniformLocation(p, "uBypass"),
             )
         }
     }
@@ -794,7 +813,7 @@ internal class AnimeMotionInterpolationProgram(
         drawQuad(pass.posLoc)
     }
 
-    private fun runFeaturePass(src: GlRenderTarget, dst: GlRenderTarget) {
+    private fun runFeaturePass(src: GlTextureInfo, dst: GlRenderTarget) {
         val pass = checkNotNull(featurePass)
         GlUtil.focusFramebufferUsingCurrentContext(dst.fboId, dst.width, dst.height)
         GLES20.glDisable(GLES20.GL_BLEND)
@@ -849,10 +868,9 @@ internal class AnimeMotionInterpolationProgram(
     }
 
     private fun runSynthesizePass(
-        prevTex: GlRenderTarget,
-        currTex: GlRenderTarget,
+        prevTex: GlTextureInfo,
+        currTex: GlTextureInfo,
         flowTex: GlRenderTarget,
-        sceneDiffTex: GlRenderTarget,
         alpha: Float,
         outTex: GlTextureInfo,
     ) {
@@ -863,14 +881,12 @@ internal class AnimeMotionInterpolationProgram(
         bindTexUnit(0, prevTex.texId, pass.prevTexLoc)
         bindTexUnit(1, currTex.texId, pass.currTexLoc)
         bindTexUnit(2, flowTex.texId, pass.flowTexLoc)
-        bindTexUnit(3, sceneDiffTex.texId, pass.sceneDiffLoc)
         GLES20.glUniform1f(pass.alphaLoc, alpha.coerceIn(0f, 1f))
         GLES20.glUniform2f(
             pass.halfTexelLoc,
             0.5f / outTex.width.coerceAtLeast(1).toFloat(),
             0.5f / outTex.height.coerceAtLeast(1).toFloat(),
         )
-        GLES20.glUniform1f(pass.bypassLoc, 0.0f)
         drawQuad(pass.posLoc)
     }
 
@@ -1084,28 +1100,26 @@ void main() {
 
     vec2 bestD = vec2(0.0);
     float bestScore = evalDisp(vTexCoord, vec2(0.0)) - 0.006;
-
-    for (int iy = -2; iy <= 2; iy++) {
-        for (int ix = -2; ix <= 2; ix++) {
-            if (ix == 0 && iy == 0) continue;
-            vec2 d = vec2(float(ix) * 3.0, float(iy) * 3.0);
-            float sc = evalDisp(vTexCoord, d);
-            if (sc < bestScore) {
-                bestScore = sc;
-                bestD = d;
-            }
-        }
+    // Every subsequent cost is non-negative. Static blocks already have an
+    // unbeatable match, so skip the displacement search and sub-pixel refinement.
+    if (bestScore <= 0.0) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
     }
 
-    vec2 coarseD = bestD;
-    for (int fy = -1; fy <= 1; fy++) {
-        for (int fx = -1; fx <= 1; fx++) {
-            if (fx == 0 && fy == 0) continue;
-            vec2 d = coarseD + vec2(float(fx), float(fy));
-            float sc = evalDisp(vTexCoord, d);
-            if (sc < bestScore) {
-                bestScore = sc;
-                bestD = d;
+    // Three shrinking 3x3 searches cover +/-7 feature texels with 24 candidate
+    // evaluations instead of 32. Keep each level centered on its initial match.
+    for (int radius = 4; radius >= 1; radius /= 2) {
+        vec2 center = bestD;
+        for (int iy = -1; iy <= 1; iy++) {
+            for (int ix = -1; ix <= 1; ix++) {
+                if (ix == 0 && iy == 0) continue;
+                vec2 d = center + vec2(float(ix), float(iy)) * float(radius);
+                float sc = evalDisp(vTexCoord, d);
+                if (sc < bestScore) {
+                    bestScore = sc;
+                    bestD = d;
+                }
             }
         }
     }
@@ -1149,10 +1163,14 @@ void main() {
         return;
     }
 
-    vec4 centerF = texture(uFlowRaw, vTexCoord);
+    // Carry the frame-wide scene decision in the unused blue channel so that
+    // every full-resolution synthesized pixel needs just one flow lookup.
+    if (sceneDiff < 0.002) {
+        fragColor = vec4(0.0, 0.0, -1.0, 1.0);
+        return;
+    }
     float centerY = texture(uCurrFeat, vTexCoord).r;
     vec2 sumFlow = vec2(0.0);
-    float sumErr = 0.0;
     float sumConf = 0.0;
     float wSum = 0.0001;
 
@@ -1166,13 +1184,12 @@ void main() {
             float lumaW = exp(-abs(centerY - nbY) * 18.0);
             float w = spatialW * lumaW * (0.2 + nb.w);
             sumFlow += nb.xy * w;
-            sumErr += nb.z * w;
             sumConf += nb.w * w;
             wSum += w;
         }
     }
 
-    fragColor = vec4(sumFlow / wSum, sumErr / wSum, clamp(sumConf / wSum, 0.0, 1.0));
+    fragColor = vec4(sumFlow / wSum, 0.0, clamp(sumConf / wSum, 0.0, 1.0));
 }
 """
 
@@ -1182,31 +1199,22 @@ in vec2 vTexCoord;
 uniform sampler2D uPrevTex;
 uniform sampler2D uCurrTex;
 uniform sampler2D uFlowTex;
-uniform sampler2D uSceneDiff;
 uniform float uAlpha;
 uniform vec2 uHalfTexel;
-uniform float uBypass;
 out vec4 fragColor;
 
 void main() {
     vec2 uvBoundsMax = vec2(1.0) - uHalfTexel;
     vec2 uvClamped = clamp(vTexCoord, uHalfTexel, uvBoundsMax);
-    if (uBypass > 0.5 || uAlpha >= 0.995) {
+    vec4 flow = texture(uFlowTex, uvClamped);
+    if (flow.z < -0.5 || uAlpha >= 0.995) {
         fragColor = texture(uCurrTex, uvClamped);
         return;
     }
-
-    float sceneDiff = texture(uSceneDiff, vec2(0.5)).r;
-    if (sceneDiff > 0.24) {
+    if (flow.z > 0.5) {
         fragColor = (uAlpha < 0.5) ? texture(uPrevTex, uvClamped) : texture(uCurrTex, uvClamped);
         return;
     }
-    if (sceneDiff < 0.002) {
-        fragColor = texture(uCurrTex, uvClamped);
-        return;
-    }
-
-    vec4 flow = texture(uFlowTex, uvClamped);
     vec2 v = flow.xy;
     float conf = flow.w;
 

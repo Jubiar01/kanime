@@ -75,6 +75,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -125,6 +126,7 @@ import com.kanime.app.data.watchtogether.voice.WatchTogetherRttBucket
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePhase
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceState
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
 import kotlinx.coroutines.delay
@@ -398,7 +400,7 @@ private fun LobbyWatchTogetherPanel(
                 Icon(
                     imageVector = if (showServerField) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.INDIGO.color,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -472,6 +474,7 @@ private fun LobbyWatchTogetherPanel(
                 Icon(
                     imageVector = Icons.Rounded.Group,
                     contentDescription = null,
+                    tint = IconTint.onPrimary,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -574,7 +577,7 @@ private fun ActiveWatchTogetherPanel(
                         ) {
                             if (room.isHost) {
                                 WatchTogetherCrownIcon(
-                                    color = colorScheme.onPrimaryContainer,
+                                    color = IconTint.AMBER.color,
                                     size = 13.dp,
                                 )
                             }
@@ -620,6 +623,7 @@ private fun ActiveWatchTogetherPanel(
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
                             contentDescription = null,
+                            tint = IconTint.BLUE.color,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -633,6 +637,7 @@ private fun ActiveWatchTogetherPanel(
                         Icon(
                             imageVector = Icons.Default.Share,
                             contentDescription = null,
+                            tint = IconTint.onPrimary,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -670,6 +675,7 @@ private fun ActiveWatchTogetherPanel(
                         Icon(
                             imageVector = Icons.Rounded.ChatBubble,
                             contentDescription = stringResource(R.string.watch_together_chat_toggle),
+                            tint = IconTint.TEAL.color,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -751,7 +757,7 @@ private fun ActiveWatchTogetherPanel(
                     Icon(
                         imageVector = Icons.Rounded.DoNotDisturbOn,
                         contentDescription = null,
-                        tint = colorScheme.onSecondaryContainer,
+                        tint = IconTint.CORAL.color,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
@@ -954,7 +960,7 @@ private fun WatchTogetherMemberChip(
                     )
                     if (isHost) {
                         WatchTogetherCrownIcon(
-                            color = colorScheme.primary,
+                            color = IconTint.AMBER.color,
                             size = 13.dp,
                         )
                     }
@@ -1026,7 +1032,7 @@ private fun EpisodeRequestSection(
                     Icon(
                         imageVector = Icons.Rounded.NotificationImportant,
                         contentDescription = null,
-                        tint = colorScheme.onTertiaryContainer,
+                        tint = IconTint.AMBER.color,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
@@ -1066,6 +1072,7 @@ private fun EpisodeRequestSection(
                 Icon(
                     imageVector = Icons.Rounded.NotificationImportant,
                     contentDescription = null,
+                    tint = if (pendingEpisodeRequest == null) IconTint.AMBER.color else LocalContentColor.current,
                     modifier = Modifier.size(15.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1120,7 +1127,7 @@ private fun VoiceControlsSection(
                 Icon(
                     imageVector = Icons.Rounded.DoNotDisturbOn,
                     contentDescription = stringResource(R.string.watch_together_dnd_enable),
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.CORAL.color,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -1135,6 +1142,7 @@ private fun VoiceControlsSection(
                 Icon(
                     imageVector = Icons.Rounded.Headphones,
                     contentDescription = null,
+                    tint = IconTint.VIOLET.color,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1173,6 +1181,7 @@ private fun VoiceControlsSection(
                             contentDescription = stringResource(
                                 if (voice.micMuted) R.string.watch_together_mic_unmute else R.string.watch_together_mic_mute,
                             ),
+                            tint = if (voice.micMuted) colorScheme.error else IconTint.GREEN.color,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1187,6 +1196,7 @@ private fun VoiceControlsSection(
                         contentDescription = stringResource(
                             if (voice.speakerOn) R.string.watch_together_speaker_off else R.string.watch_together_speaker_on,
                         ),
+                        tint = if (voice.speakerOn) IconTint.BLUE.color else IconTint.CORAL.color,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1210,7 +1220,7 @@ private fun VoiceControlsSection(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = stringResource(R.string.watch_together_ptt),
-                            tint = if (voice.pttActive) colorScheme.primary else colorScheme.onSurfaceVariant,
+                            tint = if (voice.pttActive) IconTint.GREEN.color else IconTint.TEAL.color,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1368,6 +1378,7 @@ internal fun WatchTogetherChatPanel(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = stringResource(R.string.watch_together_chat_send),
+                        tint = IconTint.onPrimary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -1559,6 +1570,7 @@ internal fun BoxScope.WatchTogetherVideoOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Group,
                     contentDescription = stringResource(R.string.watch_together_show_hud),
+                    tint = IconTint.ROSE.onVideo,
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
@@ -1606,7 +1618,7 @@ private fun WatchTogetherPresencePill(
                 Icon(
                     imageVector = Icons.Rounded.WifiOff,
                     contentDescription = stringResource(R.string.watch_together_reconnecting),
-                    tint = Color(0xFFFBBF24),
+                    tint = IconTint.AMBER.onVideo,
                     modifier = Modifier.size(13.dp),
                 )
             } else {
@@ -1685,7 +1697,7 @@ private fun WatchTogetherPresencePill(
                 Icon(
                     imageVector = Icons.Rounded.VisibilityOff,
                     contentDescription = stringResource(R.string.watch_together_hide_hud),
-                    tint = Color.White.copy(alpha = 0.72f),
+                    tint = IconTint.BLUE.onVideo.copy(alpha = 0.82f),
                     modifier = Modifier.size(12.dp),
                 )
             }
@@ -1717,7 +1729,7 @@ private fun WatchTogetherReactionBar(
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.AddReaction,
                     contentDescription = stringResource(R.string.watch_together_react),
-                    tint = Color.White,
+                    tint = if (expanded) IconTint.CORAL.onVideo else IconTint.AMBER.onVideo,
                     modifier = Modifier.size(if (compact) 18.dp else 20.dp),
                 )
             }

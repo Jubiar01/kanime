@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalChristmasTheme
 import com.kanime.app.ui.components.heroBannerIsImmersive
 import com.kanime.app.ui.components.heroBannerExtendsUnderStatusBar
@@ -436,7 +437,7 @@ private fun HomeOfflineBanner(
             Icon(
                 imageVector = Icons.Default.WifiOff,
                 contentDescription = null,
-                tint = colorScheme.onSurfaceVariant,
+                tint = IconTint.CORAL.color,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -564,6 +565,7 @@ private fun ContinueWatchingCard(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = stringResource(R.string.action_resume),
+                            tint = IconTint.CORAL.color,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -600,6 +602,7 @@ private fun ContinueWatchingCard(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = stringResource(R.string.cd_remove_history),
+                        tint = IconTint.CORAL.color,
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -666,7 +669,7 @@ private fun ContinueWatchingCard(
                 Icon(
                     imageVector = Icons.Outlined.Info,
                     contentDescription = stringResource(R.string.action_details),
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.BLUE.color,
                     modifier = Modifier.size(18.dp)
                 )
             }

@@ -1,22 +1,23 @@
 package com.kanime.app.ui.screens
 
-import com.kanime.app.ui.components.KanimeCard
-import com.kanime.app.ui.components.KanimeFilledButton
-import com.kanime.app.ui.components.KanimeTextButton
-import com.kanime.app.ui.components.KanimeTonalButton
 import android.content.res.Configuration
 import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,9 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
@@ -34,18 +37,20 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadForOffline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Share
@@ -64,13 +69,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -86,17 +95,25 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
-import android.widget.Toast
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.crash.CrashHandler
 import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.plugin.PluginManager
+import com.kanime.app.ui.components.KanimeCard
+import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeTextButton
+import com.kanime.app.ui.components.KanimeTonalButton
 import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalLowPowerDevice
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.OnboardingPreferences
 import com.kanime.app.ui.theme.PillShape
@@ -104,7 +121,6 @@ import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
-import com.kanime.app.ui.theme.christmasCardFrame
 import kotlinx.coroutines.launch
 
 @Composable
@@ -273,630 +289,164 @@ internal fun SettingsScreenContent(
     onDownloadWifiOnlyChange: (Boolean) -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
+    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val horizontalPad = windowSize.horizontalPadding
+    val twoPane = windowSize.useTwoPaneDetail
 
-    var showAdvanced by remember { mutableStateOf(false) }
+    var pageOrdinal by rememberSaveable { mutableIntStateOf(-1) }
+    val page = SettingsPage.entries.getOrNull(pageOrdinal)
     var showTmdbDialog by remember { mutableStateOf(false) }
     var tmdbInput by remember(tmdbApiKey) { mutableStateOf(tmdbApiKey) }
     var cacheCleared by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = !twoPane && page != null) { pageOrdinal = -1 }
+
+    val values = SettingsValues(
+        themeMode = themeMode,
+        dynamicColor = dynamicColor,
+        supportsDynamicColor = supportsDynamicColor,
+        christmasTheme = christmasTheme,
+        spoilerFree = spoilerFree,
+        activePluginCount = activePluginCount,
+        pluginUpdateCount = pluginUpdateCount,
+        pluginFolderName = pluginFolderName,
+        autoPlayNext = autoPlayNext,
+        autoSkipIntroOutro = autoSkipIntroOutro,
+        matchDisplayFrameRate = matchDisplayFrameRate,
+        smoothMotion60Fps = smoothMotion60Fps,
+        rememberAnimePrefs = rememberAnimePrefs,
+        downloadWifiOnly = downloadWifiOnly,
+        episodeAlertsEnabled = episodeAlertsEnabled,
+        animeUpscaleEnabled = animeUpscaleEnabled,
+        animeUpscaleQuality = animeUpscaleQuality,
+        lineSharpeningEnabled = lineSharpeningEnabled,
+        animeSharpenStrength = animeSharpenStrength,
+        animeDebandEnabled = animeDebandEnabled,
+        animeTarget4kEnabled = animeTarget4kEnabled,
+        tmdbApiKey = tmdbApiKey,
+        cacheCleared = cacheCleared
+    )
+    val actions = SettingsActions(
+        onThemeModeChange = onThemeModeChange,
+        onDynamicColorChange = onDynamicColorChange,
+        onChristmasThemeChange = onChristmasThemeChange,
+        onSpoilerFreeChange = onSpoilerFreeChange,
+        onOpenPlugins = onOpenPlugins,
+        onChoosePluginFolder = onChoosePluginFolder,
+        onEditTmdbKey = {
+            tmdbInput = tmdbApiKey
+            showTmdbDialog = true
+        },
+        onAutoPlayNextChange = onAutoPlayNextChange,
+        onAutoSkipIntroOutroChange = onAutoSkipIntroOutroChange,
+        onMatchDisplayFrameRateChange = onMatchDisplayFrameRateChange,
+        onSmoothMotion60FpsChange = onSmoothMotion60FpsChange,
+        onRememberAnimePrefsChange = onRememberAnimePrefsChange,
+        onDownloadWifiOnlyChange = onDownloadWifiOnlyChange,
+        onEpisodeAlertsChange = onEpisodeAlertsChange,
+        onUpscaleEnabledChange = onUpscaleEnabledChange,
+        onUpscaleQualityChange = onUpscaleQualityChange,
+        onLineSharpeningChange = onLineSharpeningChange,
+        onSharpenStrengthChange = onSharpenStrengthChange,
+        onDebandChange = onDebandChange,
+        onTarget4kChange = onTarget4kChange,
+        onOpenSetup = onOpenSetup,
+        onClearCache = {
+            onClearCache()
+            cacheCleared = true
+        }
+    )
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = KanimeSpacing.maxReadingWidth)
-                .fillMaxSize()
-                .padding(horizontal = horizontalPad),
-            contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
-            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
-        ) {
-            if (showHeaderTitle) {
-                item(key = "title") {
-                    Text(
-                        text = stringResource(R.string.settings_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.semantics { heading() }
+        if (twoPane) {
+            val current = page ?: SettingsPage.APPEARANCE
+            val listWidth = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Expanded) 380.dp else 320.dp
+            Row(
+                modifier = Modifier
+                    .widthIn(max = KanimeSpacing.maxContentWidth)
+                    .fillMaxSize()
+                    .padding(horizontal = horizontalPad),
+                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xl)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(listWidth)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = topContentPadding, bottom = bottomContentPadding),
+                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+                ) {
+                    if (showHeaderTitle) {
+                        SettingsScreenTitle()
+                    }
+                    SettingsHub(
+                        selected = current,
+                        pluginUpdateCount = pluginUpdateCount,
+                        onSelect = { pageOrdinal = it.ordinal }
                     )
                 }
-            }
-
-            item(key = "appearance") {
-                SettingsGroup(title = stringResource(R.string.settings_appearance)) {
+                key(current) {
                     Column(
-                        modifier = Modifier.padding(KanimeSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = topContentPadding, bottom = bottomContentPadding),
+                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
                     ) {
-                        Text(
-                            text = stringResource(R.string.settings_theme),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
-                            KanimeFilterChip(
-                                label = stringResource(R.string.settings_theme_system),
-                                selected = themeMode == ThemeMode.SYSTEM,
-                                onClick = { onThemeModeChange(ThemeMode.SYSTEM) }
-                            )
-                            KanimeFilterChip(
-                                label = stringResource(R.string.settings_theme_light),
-                                selected = themeMode == ThemeMode.LIGHT,
-                                onClick = { onThemeModeChange(ThemeMode.LIGHT) }
-                            )
-                            KanimeFilterChip(
-                                label = stringResource(R.string.settings_theme_dark),
-                                selected = themeMode == ThemeMode.DARK,
-                                onClick = { onThemeModeChange(ThemeMode.DARK) }
-                            )
-                        }
-
-                        if (supportsDynamicColor) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            SettingsSwitchRow(
-                                icon = Icons.Default.Palette,
-                                title = stringResource(R.string.settings_dynamic_color),
-                                checked = dynamicColor,
-                                onCheckedChange = onDynamicColorChange
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        SettingsSwitchRow(
-                            icon = Icons.Default.AcUnit,
-                            title = stringResource(R.string.settings_christmas),
-                            checked = christmasTheme,
-                            onCheckedChange = onChristmasThemeChange
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_christmas_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = KanimeSpacing.minTouchTarget)
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        SettingsSwitchRow(
-                            icon = Icons.Default.VisibilityOff,
-                            title = stringResource(R.string.settings_spoiler_free),
-                            checked = spoilerFree,
-                            onCheckedChange = onSpoilerFreeChange
-                        )
+                        SettingsPageTitle(text = stringResource(current.titleRes))
+                        SettingsPageBody(page = current, values = values, actions = actions)
                     }
                 }
             }
-
-            item(key = "sources_playback") {
-                SettingsGroup(title = stringResource(R.string.settings_sources)) {
-                    Column(
-                        modifier = Modifier.padding(KanimeSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                    ) {
+        } else {
+            Crossfade(
+                targetState = page,
+                animationSpec = tween(if (reducedMotion) 0 else 200),
+                modifier = Modifier
+                    .widthIn(max = KanimeSpacing.maxReadingWidth)
+                    .fillMaxSize(),
+                label = "SettingsPage"
+            ) { target ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = horizontalPad,
+                            end = horizontalPad,
+                            top = topContentPadding,
+                            bottom = bottomContentPadding
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+                ) {
+                    if (target == null) {
+                        if (showHeaderTitle) {
+                            SettingsScreenTitle()
+                        }
+                        SettingsHub(
+                            selected = null,
+                            pluginUpdateCount = pluginUpdateCount,
+                            onSelect = { pageOrdinal = it.ordinal }
+                        )
+                    } else {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(role = Role.Button, onClick = onOpenPlugins),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
+                            KanimeIconButton(onClick = { pageOrdinal = -1 }) {
                                 Icon(
-                                    imageVector = Icons.Default.Extension,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                Text(
-                                    text = stringResource(R.string.settings_plugins),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.settings_back),
+                                    tint = IconTint.GREEN.color
                                 )
                             }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (pluginUpdateCount > 0) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                                        shape = PillShape
-                                    ) {
-                                        Text(
-                                            text = pluralStringResource(
-                                                R.plurals.plugins_updates_count,
-                                                pluginUpdateCount,
-                                                pluginUpdateCount
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    color = if (activePluginCount > 0) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    shape = PillShape
-                                ) {
-                                    Text(
-                                        text = if (activePluginCount > 0) {
-                                            stringResource(R.string.settings_plugins_active, activePluginCount)
-                                        } else {
-                                            stringResource(R.string.settings_plugins_inactive)
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (activePluginCount > 0) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            SettingsPageTitle(text = stringResource(target.titleRes))
                         }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(role = Role.Button, onClick = onChoosePluginFolder),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                Column {
-                                    Text(
-                                        text = stringResource(R.string.settings_plugin_folder),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    if (!pluginFolderName.isNullOrBlank()) {
-                                        Text(
-                                            text = pluginFolderName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.PlayCircleOutline,
-                            title = stringResource(R.string.settings_autoplay),
-                            checked = autoPlayNext,
-                            onCheckedChange = onAutoPlayNextChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.FastForward,
-                            title = stringResource(R.string.settings_auto_skip),
-                            checked = autoSkipIntroOutro,
-                            onCheckedChange = onAutoSkipIntroOutroChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.Speed,
-                            title = stringResource(R.string.settings_match_frame_rate),
-                            checked = matchDisplayFrameRate,
-                            onCheckedChange = onMatchDisplayFrameRateChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.SlowMotionVideo,
-                            title = stringResource(R.string.settings_smooth_60fps),
-                            checked = smoothMotion60Fps,
-                            onCheckedChange = onSmoothMotion60FpsChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.History,
-                            title = stringResource(R.string.settings_remember_anime_prefs),
-                            checked = rememberAnimePrefs,
-                            onCheckedChange = onRememberAnimePrefsChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.DownloadForOffline,
-                            title = stringResource(R.string.settings_downloads_wifi_only),
-                            checked = downloadWifiOnly,
-                            onCheckedChange = onDownloadWifiOnlyChange
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_downloads_wifi_only_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        SettingsSwitchRow(
-                            icon = Icons.Default.NotificationsActive,
-                            title = stringResource(R.string.settings_episode_alerts),
-                            checked = episodeAlertsEnabled,
-                            onCheckedChange = onEpisodeAlertsChange
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable(role = Role.Button, onClick = onOpenSetup),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.RocketLaunch,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                Text(
-                                    text = stringResource(R.string.settings_setup),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            item(key = "diagnostics") {
-                val context = LocalContext.current
-                var reportsVersion by remember { mutableIntStateOf(0) }
-                val crashReports = remember(reportsVersion) { CrashHandler.reportFiles(context) }
-                val latestReport = crashReports.firstOrNull()
-
-                SettingsGroup(title = stringResource(R.string.settings_diagnostics)) {
-                    Column(
-                        modifier = Modifier.padding(KanimeSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.BugReport,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                            Column {
-                                Text(
-                                    text = if (latestReport != null) {
-                                        stringResource(R.string.crash_latest, CrashHandler.reportTimestamp(latestReport))
-                                    } else {
-                                        stringResource(R.string.crash_none)
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                if (latestReport != null) {
-                                    Text(
-                                        text = CrashHandler.reportSummary(latestReport),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        if (latestReport != null) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                                KanimeTextButton(onClick = {
-                                    if (CrashHandler.copyToClipboard(context, latestReport)) {
-                                        Toast.makeText(context, context.getString(R.string.crash_copied_toast), Toast.LENGTH_SHORT).show()
-                                    }
-                                }) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.crash_copy))
-                                }
-                                KanimeTextButton(onClick = {
-                                    runCatching { context.startActivity(CrashHandler.shareIntent(context, latestReport)) }
-                                }) {
-                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.crash_share))
-                                }
-                                KanimeTextButton(onClick = {
-                                    CrashHandler.deleteReports(context)
-                                    reportsVersion += 1
-                                }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.crash_clear), color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        KanimeTextButton(onClick = {
-                            CrashHandler.writeTestReport(context)
-                            reportsVersion += 1
-                            Toast.makeText(context, context.getString(R.string.crash_test_written), Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.crash_test_write))
-                        }
-                    }
-                }
-            }
-
-            item(key = "advanced") {
-                KanimeCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(KanimeSpacing.lg)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = KanimeSpacing.minTouchTarget)
-                                .clickable { showAdvanced = !showAdvanced },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                Text(
-                                    text = stringResource(R.string.settings_advanced),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Icon(
-                                imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        AnimatedVisibility(visible = showAdvanced) {
-                            Column(
-                                modifier = Modifier.padding(top = KanimeSpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                            ) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                                SettingsSwitchRow(
-                                    icon = Icons.Default.AutoAwesome,
-                                    title = stringResource(R.string.settings_upscaler),
-                                    checked = animeUpscaleEnabled,
-                                    onCheckedChange = onUpscaleEnabledChange
-                                )
-
-                                if (animeUpscaleEnabled || lineSharpeningEnabled) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                                    ) {
-                                        AnimeUpscaleQuality.entries.forEach { preset ->
-                                            KanimeFilterChip(
-                                                label = preset.label,
-                                                selected = animeUpscaleQuality == preset,
-                                                onClick = { onUpscaleQualityChange(preset) }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                SettingsSwitchRow(
-                                    icon = Icons.Default.Brush,
-                                    title = stringResource(R.string.settings_sharpening),
-                                    checked = lineSharpeningEnabled,
-                                    onCheckedChange = onLineSharpeningChange
-                                )
-
-                                if (lineSharpeningEnabled) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                                    ) {
-                                        AnimeSharpenStrength.entries.forEach { level ->
-                                            KanimeFilterChip(
-                                                label = level.label,
-                                                selected = animeSharpenStrength == level,
-                                                onClick = { onSharpenStrengthChange(level) }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (animeUpscaleEnabled || lineSharpeningEnabled) {
-                                    SettingsSwitchRow(
-                                        icon = Icons.Default.AutoAwesome,
-                                        title = stringResource(R.string.settings_deband),
-                                        checked = animeDebandEnabled,
-                                        onCheckedChange = onDebandChange
-                                    )
-                                }
-
-                                if (animeUpscaleEnabled) {
-                                    SettingsSwitchRow(
-                                        icon = Icons.Default.HighQuality,
-                                        title = stringResource(R.string.settings_target_4k),
-                                        checked = animeTarget4kEnabled,
-                                        onCheckedChange = onTarget4kChange
-                                    )
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = KanimeSpacing.minTouchTarget),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Image,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                        Column {
-                                            Text(
-                                                text = stringResource(R.string.settings_tmdb_key),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = stringResource(
-                                                    if (tmdbApiKey.isNotBlank()) R.string.settings_tmdb_active else R.string.settings_tmdb_unset
-                                                ),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    KanimeTonalButton(
-                                        onClick = {
-                                            tmdbInput = tmdbApiKey
-                                            showTmdbDialog = true
-                                        },
-                                        shape = PillShape
-                                    ) {
-                                        Text(stringResource(if (tmdbApiKey.isNotBlank()) R.string.action_edit else R.string.action_set))
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = KanimeSpacing.minTouchTarget),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Cached,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(KanimeSpacing.md))
-                                        Column {
-                                            Text(
-                                                text = stringResource(R.string.settings_cache),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            if (cacheCleared) {
-                                                Text(
-                                                    text = stringResource(R.string.settings_cache_cleared),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                    KanimeTonalButton(
-                                        onClick = {
-                                            onClearCache()
-                                            cacheCleared = true
-                                        },
-                                        shape = PillShape
-                                    ) {
-                                        Text(stringResource(R.string.action_clear))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "about") {
-                SettingsGroup(title = stringResource(R.string.settings_about)) {
-                    Column(
-                        modifier = Modifier.padding(KanimeSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AboutRow(stringResource(R.string.settings_version), "1.0.0")
+                        SettingsPageBody(page = target, values = values, actions = actions)
                     }
                 }
             }
@@ -942,83 +492,712 @@ internal fun SettingsScreenContent(
     }
 }
 
-@Composable
-private fun SettingsGroup(
-    title: String,
-    content: @Composable () -> Unit
+private enum class SettingsPage(
+    val icon: ImageVector,
+    val iconTint: IconTint,
+    val titleRes: Int,
+    val subtitleRes: Int
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .semantics { heading() }
+    APPEARANCE(Icons.Default.Palette, IconTint.VIOLET, R.string.settings_appearance, R.string.settings_appearance_desc),
+    CONTENT(Icons.Default.Explore, IconTint.TEAL, R.string.settings_content_discovery, R.string.settings_content_discovery_desc),
+    PLAYBACK(Icons.Default.PlayArrow, IconTint.CORAL, R.string.settings_playback, R.string.settings_playback_desc),
+    ENHANCEMENT(Icons.Default.AutoAwesome, IconTint.AMBER, R.string.settings_enhancement, R.string.settings_enhancement_desc),
+    DOWNLOADS(Icons.Default.DownloadForOffline, IconTint.GREEN, R.string.settings_downloads_alerts, R.string.settings_downloads_alerts_desc),
+    ADVANCED(Icons.Default.Tune, IconTint.INDIGO, R.string.settings_advanced, R.string.settings_advanced_desc),
+    ABOUT(Icons.Default.Info, IconTint.BLUE, R.string.settings_about, R.string.settings_about_desc)
+}
+
+private val SettingsGroups = listOf(
+    listOf(SettingsPage.APPEARANCE, SettingsPage.CONTENT),
+    listOf(SettingsPage.PLAYBACK, SettingsPage.ENHANCEMENT),
+    listOf(SettingsPage.DOWNLOADS, SettingsPage.ADVANCED, SettingsPage.ABOUT)
+)
+
+private class SettingsValues(
+    val themeMode: ThemeMode,
+    val dynamicColor: Boolean,
+    val supportsDynamicColor: Boolean,
+    val christmasTheme: Boolean,
+    val spoilerFree: Boolean,
+    val activePluginCount: Int,
+    val pluginUpdateCount: Int,
+    val pluginFolderName: String?,
+    val autoPlayNext: Boolean,
+    val autoSkipIntroOutro: Boolean,
+    val matchDisplayFrameRate: Boolean,
+    val smoothMotion60Fps: Boolean,
+    val rememberAnimePrefs: Boolean,
+    val downloadWifiOnly: Boolean,
+    val episodeAlertsEnabled: Boolean,
+    val animeUpscaleEnabled: Boolean,
+    val animeUpscaleQuality: AnimeUpscaleQuality,
+    val lineSharpeningEnabled: Boolean,
+    val animeSharpenStrength: AnimeSharpenStrength,
+    val animeDebandEnabled: Boolean,
+    val animeTarget4kEnabled: Boolean,
+    val tmdbApiKey: String,
+    val cacheCleared: Boolean
+)
+
+private class SettingsActions(
+    val onThemeModeChange: (ThemeMode) -> Unit,
+    val onDynamicColorChange: (Boolean) -> Unit,
+    val onChristmasThemeChange: (Boolean) -> Unit,
+    val onSpoilerFreeChange: (Boolean) -> Unit,
+    val onOpenPlugins: () -> Unit,
+    val onChoosePluginFolder: () -> Unit,
+    val onEditTmdbKey: () -> Unit,
+    val onAutoPlayNextChange: (Boolean) -> Unit,
+    val onAutoSkipIntroOutroChange: (Boolean) -> Unit,
+    val onMatchDisplayFrameRateChange: (Boolean) -> Unit,
+    val onSmoothMotion60FpsChange: (Boolean) -> Unit,
+    val onRememberAnimePrefsChange: (Boolean) -> Unit,
+    val onDownloadWifiOnlyChange: (Boolean) -> Unit,
+    val onEpisodeAlertsChange: (Boolean) -> Unit,
+    val onUpscaleEnabledChange: (Boolean) -> Unit,
+    val onUpscaleQualityChange: (AnimeUpscaleQuality) -> Unit,
+    val onLineSharpeningChange: (Boolean) -> Unit,
+    val onSharpenStrengthChange: (AnimeSharpenStrength) -> Unit,
+    val onDebandChange: (Boolean) -> Unit,
+    val onTarget4kChange: (Boolean) -> Unit,
+    val onOpenSetup: () -> Unit,
+    val onClearCache: () -> Unit
+)
+
+private val SettingsTileShape = RoundedCornerShape(14.dp)
+private val SettingsDividerInset = 76.dp
+
+@Composable
+private fun SettingsScreenTitle() {
+    Text(
+        text = stringResource(R.string.settings_title),
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.semantics { heading() }
+    )
+}
+
+@Composable
+private fun SettingsPageTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.semantics { heading() }
+    )
+}
+
+@Composable
+private fun SettingsSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .padding(horizontal = KanimeSpacing.sm)
+            .semantics { heading() }
+    )
+}
+
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    KanimeCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = SettingsDividerInset),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    )
+}
+
+@Composable
+private fun SettingsIconTile(icon: ImageVector, iconTint: IconTint, selected: Boolean) {
+    val colorScheme = MaterialTheme.colorScheme
+    val container = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerHighest
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(SettingsTileShape)
+            .background(container),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint.on(container),
+            modifier = Modifier.size(22.dp)
         )
-        KanimeCard(modifier = Modifier.fillMaxWidth()) {
-            content()
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    iconTint: IconTint,
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    subtitleColor: Color = Color.Unspecified,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
+    selected: Boolean = false,
+    role: Role = Role.Button,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .background(if (selected) colorScheme.primaryContainer.copy(alpha = 0.28f) else Color.Transparent)
+        .then(if (onClick != null) Modifier.clickable(role = role, onClick = onClick) else Modifier)
+        .heightIn(min = 72.dp)
+        .padding(horizontal = KanimeSpacing.lg, vertical = 14.dp)
+    Row(
+        modifier = rowModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+    ) {
+        SettingsIconTile(icon = icon, iconTint = iconTint, selected = selected)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (subtitleColor == Color.Unspecified) colorScheme.onSurfaceVariant else subtitleColor,
+                    maxLines = subtitleMaxLines,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
+        trailing?.invoke()
     }
 }
 
 @Composable
 private fun SettingsSwitchRow(
     icon: ImageVector,
+    iconTint: IconTint,
     title: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null
 ) {
+    SettingsRow(
+        icon = icon,
+        iconTint = iconTint,
+        title = title,
+        subtitle = subtitle,
+        role = Role.Switch,
+        onClick = { onCheckedChange(!checked) },
+        trailing = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null
+            )
+        }
+    )
+}
+
+@Composable
+private fun SettingsChevron() {
+    Icon(
+        imageVector = Icons.Default.ChevronRight,
+        contentDescription = null,
+        tint = IconTint.GREEN.color
+    )
+}
+
+@Composable
+private fun SettingsChipRow(content: @Composable () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = KanimeSpacing.minTouchTarget)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) },
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .horizontalScroll(rememberScrollState())
+            .padding(start = SettingsDividerInset, end = KanimeSpacing.lg, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(KanimeSpacing.md))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        Spacer(modifier = Modifier.width(KanimeSpacing.sm))
-        Switch(
-            checked = checked,
-            onCheckedChange = null
+        content()
+    }
+}
+
+@Composable
+private fun SettingsCountPill(text: String, container: Color, content: Color) {
+    Surface(color = container, shape = PillShape) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = content,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }
 
 @Composable
-private fun AboutRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+private fun SettingsHub(
+    selected: SettingsPage?,
+    pluginUpdateCount: Int,
+    onSelect: (SettingsPage) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
+        SettingsGroups.forEach { group ->
+            SettingsCard {
+                group.forEachIndexed { index, item ->
+                    if (index > 0) SettingsDivider()
+                    SettingsRow(
+                        icon = item.icon,
+                        iconTint = item.iconTint,
+                        title = stringResource(item.titleRes),
+                        subtitle = stringResource(item.subtitleRes),
+                        selected = item == selected,
+                        onClick = { onSelect(item) },
+                        trailing = if (item == SettingsPage.CONTENT && pluginUpdateCount > 0) {
+                            {
+                                SettingsCountPill(
+                                    text = pluralStringResource(
+                                        R.plurals.plugins_updates_count,
+                                        pluginUpdateCount,
+                                        pluginUpdateCount
+                                    ),
+                                    container = MaterialTheme.colorScheme.tertiaryContainer,
+                                    content = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPageBody(
+    page: SettingsPage,
+    values: SettingsValues,
+    actions: SettingsActions
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)) {
+        when (page) {
+            SettingsPage.APPEARANCE -> AppearancePage(values, actions)
+            SettingsPage.CONTENT -> ContentPage(values, actions)
+            SettingsPage.PLAYBACK -> PlaybackPage(values, actions)
+            SettingsPage.ENHANCEMENT -> EnhancementPage(values, actions)
+            SettingsPage.DOWNLOADS -> DownloadsPage(values, actions)
+            SettingsPage.ADVANCED -> AdvancedPage(values, actions)
+            SettingsPage.ABOUT -> AboutPage()
+        }
+    }
+}
+
+@Composable
+private fun AppearancePage(values: SettingsValues, actions: SettingsActions) {
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.DarkMode,
+            iconTint = IconTint.INDIGO,
+            title = stringResource(R.string.settings_theme)
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface
+        SettingsChipRow {
+            KanimeFilterChip(
+                label = stringResource(R.string.settings_theme_system),
+                selected = values.themeMode == ThemeMode.SYSTEM,
+                onClick = { actions.onThemeModeChange(ThemeMode.SYSTEM) }
+            )
+            KanimeFilterChip(
+                label = stringResource(R.string.settings_theme_light),
+                selected = values.themeMode == ThemeMode.LIGHT,
+                onClick = { actions.onThemeModeChange(ThemeMode.LIGHT) }
+            )
+            KanimeFilterChip(
+                label = stringResource(R.string.settings_theme_dark),
+                selected = values.themeMode == ThemeMode.DARK,
+                onClick = { actions.onThemeModeChange(ThemeMode.DARK) }
+            )
+        }
+        if (values.supportsDynamicColor) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                icon = Icons.Default.Palette,
+                iconTint = IconTint.VIOLET,
+                title = stringResource(R.string.settings_dynamic_color),
+                subtitle = stringResource(R.string.settings_dynamic_color_desc),
+                checked = values.dynamicColor,
+                onCheckedChange = actions.onDynamicColorChange
+            )
+        }
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.AcUnit,
+            iconTint = IconTint.BLUE,
+            title = stringResource(R.string.settings_christmas),
+            subtitle = stringResource(R.string.settings_christmas_desc),
+            checked = values.christmasTheme,
+            onCheckedChange = actions.onChristmasThemeChange
+        )
+    }
+}
+
+@Composable
+private fun ContentPage(values: SettingsValues, actions: SettingsActions) {
+    SettingsSectionTitle(stringResource(R.string.settings_sources))
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.Extension,
+            iconTint = IconTint.TEAL,
+            title = stringResource(R.string.settings_plugins),
+            onClick = actions.onOpenPlugins,
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (values.pluginUpdateCount > 0) {
+                        SettingsCountPill(
+                            text = pluralStringResource(
+                                R.plurals.plugins_updates_count,
+                                values.pluginUpdateCount,
+                                values.pluginUpdateCount
+                            ),
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    if (values.activePluginCount > 0) {
+                        SettingsCountPill(
+                            text = stringResource(R.string.settings_plugins_active, values.activePluginCount),
+                            container = MaterialTheme.colorScheme.primaryContainer,
+                            content = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        SettingsCountPill(
+                            text = stringResource(R.string.settings_plugins_inactive),
+                            container = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            content = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    SettingsChevron()
+                }
+            }
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.FolderOpen,
+            iconTint = IconTint.AMBER,
+            title = stringResource(R.string.settings_plugin_folder),
+            subtitle = values.pluginFolderName?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.settings_plugin_folder_default),
+            onClick = actions.onChoosePluginFolder,
+            trailing = { SettingsChevron() }
+        )
+    }
+
+    SettingsSectionTitle(stringResource(R.string.settings_discovery))
+    SettingsCard {
+        SettingsSwitchRow(
+            icon = Icons.Default.VisibilityOff,
+            iconTint = IconTint.VIOLET,
+            title = stringResource(R.string.settings_spoiler_free),
+            subtitle = stringResource(R.string.settings_spoiler_free_hint),
+            checked = values.spoilerFree,
+            onCheckedChange = actions.onSpoilerFreeChange
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.Image,
+            iconTint = IconTint.BLUE,
+            title = stringResource(R.string.settings_tmdb_key),
+            subtitle = stringResource(
+                if (values.tmdbApiKey.isNotBlank()) R.string.settings_tmdb_active else R.string.settings_tmdb_unset
+            ),
+            trailing = {
+                KanimeTonalButton(
+                    onClick = actions.onEditTmdbKey,
+                    shape = PillShape
+                ) {
+                    Text(stringResource(if (values.tmdbApiKey.isNotBlank()) R.string.action_edit else R.string.action_set))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlaybackPage(values: SettingsValues, actions: SettingsActions) {
+    SettingsCard {
+        SettingsSwitchRow(
+            icon = Icons.Default.PlayCircleOutline,
+            iconTint = IconTint.CORAL,
+            title = stringResource(R.string.settings_autoplay),
+            checked = values.autoPlayNext,
+            onCheckedChange = actions.onAutoPlayNextChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.FastForward,
+            iconTint = IconTint.AMBER,
+            title = stringResource(R.string.settings_auto_skip),
+            checked = values.autoSkipIntroOutro,
+            onCheckedChange = actions.onAutoSkipIntroOutroChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.Speed,
+            iconTint = IconTint.TEAL,
+            title = stringResource(R.string.settings_match_frame_rate),
+            checked = values.matchDisplayFrameRate,
+            onCheckedChange = actions.onMatchDisplayFrameRateChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.SlowMotionVideo,
+            iconTint = IconTint.BLUE,
+            title = stringResource(R.string.settings_smooth_60fps),
+            checked = values.smoothMotion60Fps,
+            onCheckedChange = actions.onSmoothMotion60FpsChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.History,
+            iconTint = IconTint.INDIGO,
+            title = stringResource(R.string.settings_remember_anime_prefs),
+            checked = values.rememberAnimePrefs,
+            onCheckedChange = actions.onRememberAnimePrefsChange
+        )
+    }
+}
+
+@Composable
+private fun EnhancementPage(values: SettingsValues, actions: SettingsActions) {
+    val showQuality = values.animeUpscaleEnabled || values.lineSharpeningEnabled
+    SettingsCard {
+        SettingsSwitchRow(
+            icon = Icons.Default.AutoAwesome,
+            iconTint = IconTint.AMBER,
+            title = stringResource(R.string.settings_upscaler),
+            checked = values.animeUpscaleEnabled,
+            onCheckedChange = actions.onUpscaleEnabledChange
+        )
+        if (showQuality) {
+            SettingsChipRow {
+                AnimeUpscaleQuality.entries.forEach { preset ->
+                    KanimeFilterChip(
+                        label = preset.label,
+                        selected = values.animeUpscaleQuality == preset,
+                        onClick = { actions.onUpscaleQualityChange(preset) }
+                    )
+                }
+            }
+        }
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.Brush,
+            iconTint = IconTint.ROSE,
+            title = stringResource(R.string.settings_sharpening),
+            checked = values.lineSharpeningEnabled,
+            onCheckedChange = actions.onLineSharpeningChange
+        )
+        if (values.lineSharpeningEnabled) {
+            SettingsChipRow {
+                AnimeSharpenStrength.entries.forEach { level ->
+                    KanimeFilterChip(
+                        label = level.label,
+                        selected = values.animeSharpenStrength == level,
+                        onClick = { actions.onSharpenStrengthChange(level) }
+                    )
+                }
+            }
+        }
+        if (showQuality) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                icon = Icons.Default.AutoAwesome,
+                iconTint = IconTint.VIOLET,
+                title = stringResource(R.string.settings_deband),
+                checked = values.animeDebandEnabled,
+                onCheckedChange = actions.onDebandChange
+            )
+        }
+        if (values.animeUpscaleEnabled) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                icon = Icons.Default.HighQuality,
+                iconTint = IconTint.TEAL,
+                title = stringResource(R.string.settings_target_4k),
+                checked = values.animeTarget4kEnabled,
+                onCheckedChange = actions.onTarget4kChange
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadsPage(values: SettingsValues, actions: SettingsActions) {
+    SettingsCard {
+        SettingsSwitchRow(
+            icon = Icons.Default.DownloadForOffline,
+            iconTint = IconTint.GREEN,
+            title = stringResource(R.string.settings_downloads_wifi_only),
+            subtitle = stringResource(R.string.settings_downloads_wifi_only_desc),
+            checked = values.downloadWifiOnly,
+            onCheckedChange = actions.onDownloadWifiOnlyChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.NotificationsActive,
+            iconTint = IconTint.AMBER,
+            title = stringResource(R.string.settings_episode_alerts),
+            subtitle = stringResource(R.string.settings_episode_alerts_hint),
+            checked = values.episodeAlertsEnabled,
+            onCheckedChange = actions.onEpisodeAlertsChange
+        )
+    }
+}
+
+@Composable
+private fun AdvancedPage(values: SettingsValues, actions: SettingsActions) {
+    val context = LocalContext.current
+    var reportsVersion by remember { mutableIntStateOf(0) }
+    val crashReports = remember(reportsVersion) { CrashHandler.reportFiles(context) }
+    val latestReport = crashReports.firstOrNull()
+
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.Cached,
+            iconTint = IconTint.TEAL,
+            title = stringResource(R.string.settings_cache),
+            subtitle = stringResource(
+                if (values.cacheCleared) R.string.settings_cache_cleared else R.string.settings_cache_desc
+            ),
+            subtitleColor = if (values.cacheCleared) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            trailing = {
+                KanimeTonalButton(
+                    onClick = actions.onClearCache,
+                    shape = PillShape
+                ) {
+                    Text(stringResource(R.string.action_clear))
+                }
+            }
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.RocketLaunch,
+            iconTint = IconTint.VIOLET,
+            title = stringResource(R.string.settings_setup),
+            subtitle = stringResource(R.string.settings_setup_desc),
+            onClick = actions.onOpenSetup,
+            trailing = { SettingsChevron() }
+        )
+    }
+
+    SettingsSectionTitle(stringResource(R.string.settings_diagnostics))
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.BugReport,
+            iconTint = IconTint.CORAL,
+            title = if (latestReport != null) {
+                stringResource(R.string.crash_latest, CrashHandler.reportTimestamp(latestReport))
+            } else {
+                stringResource(R.string.crash_none)
+            },
+            subtitle = latestReport?.let { CrashHandler.reportSummary(it) },
+            subtitleMaxLines = 3
+        )
+        if (latestReport != null) {
+            SettingsDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = KanimeSpacing.md, vertical = KanimeSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+            ) {
+                KanimeTextButton(onClick = {
+                    if (CrashHandler.copyToClipboard(context, latestReport)) {
+                        Toast.makeText(context, context.getString(R.string.crash_copied_toast), Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        tint = IconTint.BLUE.on(MaterialTheme.colorScheme.surfaceContainerLow),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.crash_copy))
+                }
+                KanimeTextButton(onClick = {
+                    runCatching { context.startActivity(CrashHandler.shareIntent(context, latestReport)) }
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = IconTint.TEAL.on(MaterialTheme.colorScheme.surfaceContainerLow),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.crash_share))
+                }
+                KanimeTextButton(onClick = {
+                    CrashHandler.deleteReports(context)
+                    reportsVersion += 1
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.crash_clear), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.BugReport,
+            iconTint = IconTint.INDIGO,
+            title = stringResource(R.string.crash_test_write),
+            onClick = {
+                CrashHandler.writeTestReport(context)
+                reportsVersion += 1
+                Toast.makeText(context, context.getString(R.string.crash_test_written), Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun AboutPage() {
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.Info,
+            iconTint = IconTint.BLUE,
+            title = stringResource(R.string.settings_version),
+            trailing = {
+                Text(
+                    text = "1.0.0",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         )
     }
 }

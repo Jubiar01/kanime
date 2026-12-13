@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownChip
 import com.kanime.app.ui.components.chipRowScroll
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
@@ -315,7 +316,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.player_close),
-                                    tint = Color.White,
+                                    tint = IconTint.CORAL.onVideo,
                                     size = 40.dp,
                                     iconSize = 20.dp,
                                     onClick = onCloseClick
@@ -334,7 +335,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.PictureInPictureAlt,
                                     contentDescription = stringResource(R.string.player_pip),
-                                    tint = Color.White,
+                                    tint = IconTint.BLUE.onVideo,
                                     size = 40.dp,
                                     iconSize = 19.dp,
                                     onClick = onPipClick
@@ -342,7 +343,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.Settings,
                                     contentDescription = stringResource(R.string.settings_title),
-                                    tint = Color.White,
+                                    tint = IconTint.INDIGO.onVideo,
                                     size = 40.dp,
                                     iconSize = 20.dp,
                                     onClick = onSettingsClick
@@ -359,7 +360,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.Replay10,
                                     contentDescription = stringResource(R.string.player_rewind),
-                                    tint = Color.White,
+                                    tint = IconTint.AMBER.onVideo,
                                     size = 44.dp,
                                     iconSize = 26.dp,
                                     onClick = onRewind10
@@ -378,6 +379,7 @@ fun InlinePlayerViewport(
                                             contentDescription = stringResource(
                                                 if (state.isPlaying) R.string.action_pause else R.string.action_play
                                             ),
+                                            tint = IconTint.GREEN.onVideo,
                                             modifier = Modifier.size(30.dp)
                                         )
                                     }
@@ -386,7 +388,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.Forward10,
                                     contentDescription = stringResource(R.string.player_forward),
-                                    tint = Color.White,
+                                    tint = IconTint.AMBER.onVideo,
                                     size = 44.dp,
                                     iconSize = 26.dp,
                                     onClick = onForward10
@@ -413,7 +415,7 @@ fun InlinePlayerViewport(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.Fullscreen,
                                     contentDescription = stringResource(R.string.player_fullscreen),
-                                    tint = Color.White,
+                                    tint = IconTint.GREEN.onVideo,
                                     size = 40.dp,
                                     iconSize = 22.dp,
                                     onClick = onFullscreenClick
@@ -446,7 +448,7 @@ private fun InlineTopChromeRow(
         PlayerIconButton(
             icon = Icons.Rounded.Close,
             contentDescription = stringResource(R.string.player_close),
-            tint = Color.White,
+            tint = IconTint.CORAL.onVideo,
             size = 40.dp,
             iconSize = 20.dp,
             onClick = onCloseClick
@@ -455,7 +457,7 @@ private fun InlineTopChromeRow(
             PlayerIconButton(
                 icon = Icons.Rounded.Fullscreen,
                 contentDescription = stringResource(R.string.player_fullscreen),
-                tint = Color.White,
+                tint = IconTint.GREEN.onVideo,
                 size = 40.dp,
                 iconSize = 22.dp,
                 onClick = onFullscreenClick
@@ -487,6 +489,7 @@ private fun InlineErrorActionChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                tint = if (primary) IconTint.onPrimary else IconTint.TEAL.color,
                 modifier = Modifier.size(15.dp)
             )
             Text(
@@ -646,7 +649,11 @@ private fun InlineControlPill(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = contentColor,
+            tint = when {
+                !enabled -> contentColor
+                active -> IconTint.GREEN.color
+                else -> IconTint.BLUE.color
+            },
             modifier = Modifier.size(16.dp)
         )
         Text(

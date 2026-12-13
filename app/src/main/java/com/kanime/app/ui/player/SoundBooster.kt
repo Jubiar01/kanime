@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -38,6 +39,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.kanime.app.R
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.christmasCardFrame
 
 internal enum class SoundBoostLevel(val decibels: Int) {
@@ -239,7 +241,7 @@ internal fun NightModeAudioRow(
                 Icon(
                     imageVector = Icons.Default.NightsStay,
                     contentDescription = null,
-                    tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (enabled) IconTint.GREEN.color else IconTint.INDIGO.color,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -314,7 +316,12 @@ internal fun AudioDelayControls(
                     enabled = offsetMs > -500,
                     modifier = Modifier.size(34.dp)
                 ) {
-                    Icon(Icons.Default.Remove, contentDescription = "Audio -50ms", modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Remove,
+                        contentDescription = "Audio -50ms",
+                        tint = if (offsetMs > -500) IconTint.CORAL.color else LocalContentColor.current,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
                 if (offsetMs != 0) {
                     KanimeTextButton(onClick = { onOffsetChange(0) }) {
@@ -326,7 +333,12 @@ internal fun AudioDelayControls(
                     enabled = offsetMs < 500,
                     modifier = Modifier.size(34.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Audio +50ms", modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Audio +50ms",
+                        tint = if (offsetMs < 500) IconTint.GREEN.color else LocalContentColor.current,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }

@@ -135,6 +135,7 @@ import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.screens.formatShortSubtitleLabel
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.christmasCardFrame
 import java.util.Locale
@@ -673,7 +674,7 @@ internal fun PlayerStreamsSheetContent(
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowUp,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = IconTint.INDIGO.color,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -940,7 +941,12 @@ internal fun PlayerSubtitlesSheetContent(
                                             .weight(1f)
                                             .height(38.dp)
                                     ) {
-                                        Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Icon(
+                                            Icons.Default.TouchApp,
+                                            contentDescription = null,
+                                            tint = IconTint.onPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = stringResource(R.string.player_subtitle_sync_line),
@@ -964,7 +970,12 @@ internal fun PlayerSubtitlesSheetContent(
                                                 color = colorScheme.primary
                                             )
                                         } else {
-                                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Icon(
+                                                Icons.Default.AutoFixHigh,
+                                                contentDescription = null,
+                                                tint = IconTint.AMBER.color,
+                                                modifier = Modifier.size(17.dp)
+                                            )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
@@ -1334,7 +1345,7 @@ internal fun PlayerSubtitlesSheetContent(
                                                 Icon(
                                                     imageVector = Icons.Default.Check,
                                                     contentDescription = col.label,
-                                                    tint = Color.Black,
+                                                    tint = IconTint.GREEN.on(Color(col.argb)),
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1571,7 +1582,7 @@ internal fun DolbyPassthroughRow(
                 Icon(
                     imageVector = Icons.Default.SurroundSound,
                     contentDescription = null,
-                    tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (enabled) IconTint.GREEN.color else IconTint.VIOLET.color,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -1670,7 +1681,7 @@ internal fun PlayerSourceSheetContent(
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -1701,7 +1712,7 @@ internal fun PlayerSourceSheetContent(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.action_clear),
-                            tint = colorScheme.onSurfaceVariant,
+                            tint = IconTint.CORAL.color,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1744,7 +1755,7 @@ internal fun PlayerSourceSheetContent(
                     Icon(
                         imageVector = Icons.Default.ExtensionOff,
                         contentDescription = null,
-                        tint = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        tint = IconTint.TEAL.color.copy(alpha = 0.6f),
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
@@ -1810,9 +1821,9 @@ internal fun PlayerSourceSheetContent(
                                             imageVector = if (canUse) Icons.Default.Extension else Icons.Default.ExtensionOff,
                                             contentDescription = null,
                                             tint = when {
-                                                isSelected && canUse -> colorScheme.primary
-                                                canUse -> colorScheme.onSecondaryContainer
-                                                else -> colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                isSelected && canUse -> IconTint.GREEN.color
+                                                canUse -> IconTint.TEAL.color
+                                                else -> IconTint.TEAL.color.copy(alpha = 0.6f)
                                             },
                                             modifier = Modifier.size(20.dp)
                                         )
@@ -1863,7 +1874,7 @@ internal fun PlayerSourceSheetContent(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Selected",
-                                    tint = colorScheme.primary,
+                                    tint = IconTint.GREEN.color,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -1946,7 +1957,8 @@ internal fun PlayerSpeedSheetContent(
                     },
                     enabled = playbackSpeed > 0.51f,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = colorScheme.surfaceContainerHighest
+                        containerColor = colorScheme.surfaceContainerHighest,
+                        contentColor = IconTint.CORAL.color
                     ),
                     modifier = Modifier.size(44.dp)
                 ) {
@@ -1974,7 +1986,8 @@ internal fun PlayerSpeedSheetContent(
                     },
                     enabled = playbackSpeed < 1.99f,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = colorScheme.surfaceContainerHighest
+                        containerColor = colorScheme.surfaceContainerHighest,
+                        contentColor = IconTint.GREEN.color
                     ),
                     modifier = Modifier.size(44.dp)
                 ) {
@@ -2517,7 +2530,7 @@ private fun SheetOptionSelectCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (selected) colorScheme.primary else colorScheme.onSurfaceVariant,
+                        tint = if (selected) IconTint.GREEN.color else IconTint.BLUE.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -2562,7 +2575,7 @@ private fun SheetOptionSelectCard(
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = "Selected",
-                    tint = colorScheme.primary,
+                    tint = IconTint.GREEN.color,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -2607,7 +2620,7 @@ private fun PlayerSheetSwitchRow(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = colorScheme.primary,
+                            tint = IconTint.TEAL.color,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -2679,7 +2692,7 @@ private fun PlayerSheetNavRow(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (highlighted) colorScheme.primary else colorScheme.onSurfaceVariant,
+                            tint = if (highlighted) IconTint.GREEN.color else IconTint.INDIGO.color,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -2708,7 +2721,7 @@ private fun PlayerSheetNavRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = colorScheme.onSurfaceVariant,
+                tint = IconTint.GREEN.color,
                 modifier = Modifier.size(20.dp)
             )
         }

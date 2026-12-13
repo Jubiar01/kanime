@@ -60,6 +60,7 @@ import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
 import com.kanime.app.ui.theme.ChristmasSeekGradientStart
 import com.kanime.app.ui.theme.ChristmasSeekThumbCore
 import com.kanime.app.ui.theme.ChristmasSeekThumbRing
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalChristmasTheme
 import java.util.Locale
 import kotlin.math.abs
@@ -114,8 +115,8 @@ fun PlayerIconButton(
     val targetTint = when {
         !enabled -> scheme.onSurface.copy(alpha = 0.32f)
         tint != null -> tint
-        active -> scheme.primary
-        else -> scheme.onSurface
+        active -> IconTint.GREEN.onVideo
+        else -> IconTint.BLUE.onVideo
     }
     val targetBg = if (active && enabled) scheme.primary.copy(alpha = 0.22f) else Color.Transparent
     val resolvedTint by animateColorAsState(targetTint, label = "PlayerIconTint")

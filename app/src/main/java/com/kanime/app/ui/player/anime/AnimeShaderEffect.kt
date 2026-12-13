@@ -105,6 +105,7 @@ internal class AnimeShaderEffect(
     private val debandEnabled: Boolean = true,
     private val target4kEnabled: Boolean = false,
     private val colorGradingEnabled: Boolean = false,
+    private val smoothMotion: Boolean = false,
     private val liveRenderState: AnimeLiveRenderState? = null,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
@@ -120,6 +121,7 @@ internal class AnimeShaderEffect(
             sharpenStrength = sharpenStrength,
             debandEnabled = debandEnabled,
             target4kEnabled = target4kEnabled,
+            smoothMotion = smoothMotion,
             liveRenderState = liveRenderState,
             displayLongSide = displayLongSide,
             displayShortSide = displayShortSide,
@@ -194,6 +196,7 @@ internal class AnimeShaderProgram(
     private val sharpenStrength: AnimeSharpenStrength,
     private val debandEnabled: Boolean,
     private val target4kEnabled: Boolean,
+    private val smoothMotion: Boolean,
     private val liveRenderState: AnimeLiveRenderState?,
     private val displayLongSide: Int,
     private val displayShortSide: Int,
@@ -222,6 +225,14 @@ internal class AnimeShaderProgram(
     )
 
     private class Target(val texId: Int, val fboId: Int, val size: MpvTextureSize)
+
+    // A null source is the decoder texture supplied to drawFrame. All other bindings
+    // are constant until configure() or a tier change, including reused FBO slots.
+    private class DrawStep(val pass: CompiledPass, val sources: Array<Target?>, val target: Target?)
+    private var steps = emptyList<DrawStep>()
+    private var finalMain: Target? = null
+    private val outputFbo = IntArray(1)
+    private val copySource = arrayOfNulls<Target>(1)
 
     private val quad: FloatBuffer = ByteBuffer
         .allocateDirect(QUAD.size * 4)
@@ -261,6 +272,7 @@ internal class AnimeShaderProgram(
     private var pendingFence: Long = 0L
     private val governor = AnimeShaderQualityGovernor(
         targetFrameRateProvider = { liveRenderState?.targetFrameRate ?: 0f },
+        playbackSpeedProvider = { liveRenderState?.playbackSpeed ?: 1f },
         stepDownWindowsRequired = if (requestedQuality == AnimeUpscaleQuality.AUTO) 1 else 2,
     )
 
@@ -289,6 +301,8 @@ internal class AnimeShaderProgram(
                     inputHeight = inputHeight,
                     debandEnabled = debandEnabled,
                     target4kEnabled = target4kEnabled,
+                    smoothMotion = smoothMotion,
+                    sourceFps = liveRenderState?.targetFrameRate ?: 0f,
                 )
                 if (candidates.isNotEmpty()) {
                     // A governor-settled tier is only reused for AUTO quality. When the user
@@ -300,7 +314,7 @@ internal class AnimeShaderProgram(
                     } else {
                         0
                     }
-                    activateTier(index = startIndex)
+                    activateTier(index = startIndex, configuring = true)
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Anime shader setup failed, passing frames through", error)
@@ -329,7 +343,7 @@ internal class AnimeShaderProgram(
         return Size(fixedOutputSize.width, fixedOutputSize.height)
     }
 
-    private fun activateTier(index: Int) {
+    private fun activateTier(index: Int, configuring: Boolean = false) {
         val candidate = candidates[index]
         releaseTargets()
         val rawPlan = AnimeShaderEffect.planFor(
@@ -341,16 +355,16 @@ internal class AnimeShaderProgram(
             minUpscaleLongSide = candidate.maxTargetLongSide,
             minUpscaleShortSide = candidate.maxTargetShortSide,
         )
-        // Re-plan at the active tier's output size instead of rendering a 4K intermediate
-        // after quality has stepped down.
-        fixedOutputSize = rawPlan.outputSize
+        // Media3 allocates its output pool only at configure(). A cheaper tier may render
+        // smaller intermediates, but must still fill the entire existing output texture.
+        if (configuring) fixedOutputSize = rawPlan.outputSize
         val finalPlan = rawPlan
         finalPlan.passes.forEach { planned ->
             if (planned.pass !in compiled) {
                 compiled[planned.pass] = compile(ANIME_PASS_VERTEX_SHADER, animePassFragmentShader(planned), planned.binds)
             }
         }
-        val slotPlan = planTargetSlots(finalPlan.passes, finalPlan.outputSize)
+        val slotPlan = planTargetSlots(finalPlan.passes, fixedOutputSize)
         val slotByIndex = mutableMapOf<Int, Target>()
         slotPlan.forEach { spec ->
             if (spec == null) {
@@ -365,6 +379,14 @@ internal class AnimeShaderProgram(
                 passTargets += target
             }
         }
+        val targets = mutableMapOf<String, Target?>(MAIN to null)
+        steps = finalPlan.passes.mapIndexed { i, planned ->
+            val sources = Array(planned.binds.size) { targets.getValue(planned.binds[it]) }
+            val target = passTargets[i]
+            targets[planned.target] = target
+            DrawStep(compiled.getValue(planned.pass), sources, target)
+        }
+        finalMain = targets[MAIN]
         activeTierIndex = index
         preferredTierIndex = index
         plan = finalPlan
@@ -388,6 +410,7 @@ internal class AnimeShaderProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
             var gpuMissedPreviousFrame = false
             if (pendingFence != 0L) {
                 val waitResult = GLES30.glClientWaitSync(pendingFence, 0, 0L)
@@ -416,44 +439,33 @@ internal class AnimeShaderProgram(
                 return
             }
 
-            val outputFbo = IntArray(1)
-            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
             GLES20.glDisable(GLES20.GL_BLEND)
-            val textures = mutableMapOf(MAIN to (inputTexId to inputSize))
 
             val profile = liveRenderState?.colorProfile ?: AnimeColorProfile.NATURAL
             val splitRatio = liveRenderState?.splitCompareRatio ?: -1f
             val needsComposite = profile != AnimeColorProfile.NATURAL || splitRatio in 0f..1f
-            var finalPassDestTexId: Int? = null
-
-            plan.passes.forEachIndexed { index, planned ->
-                val target = passTargets[index]
+            var enhancedTexId = finalMain?.texId ?: inputTexId
+            var wroteOutput = false
+            for (index in steps.indices) {
+                val step = steps[index]
+                val target = step.target
                 if (target == null) {
                     if (needsComposite) {
-                        val staging = ensureCompositeStagingTarget(planned.size)
+                        val staging = ensureCompositeStagingTarget(fixedOutputSize)
                         GlUtil.focusFramebufferUsingCurrentContext(staging.fboId, staging.size.width, staging.size.height)
-                        finalPassDestTexId = staging.texId
+                        enhancedTexId = staging.texId
                     } else {
-                        GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], planned.size.width, planned.size.height)
-                        finalPassDestTexId = -1
+                        GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], fixedOutputSize.width, fixedOutputSize.height)
+                        wroteOutput = true
                     }
                 } else {
-                    GlUtil.focusFramebufferUsingCurrentContext(target.fboId, planned.size.width, planned.size.height)
+                    GlUtil.focusFramebufferUsingCurrentContext(target.fboId, target.size.width, target.size.height)
                 }
-                draw(compiled.getValue(planned.pass), planned.binds.map { textures.getValue(it) })
-                if (target != null) {
-                    textures[planned.target] = target.texId to target.size
-                }
+                draw(step.pass, step.sources, inputTexId)
             }
 
             if (needsComposite) {
-                val destTexId = finalPassDestTexId
-                val enhancedTexId = if (destTexId != null && destTexId > 0) {
-                    destTexId
-                } else {
-                    textures.getValue(MAIN).first
-                }
-                val outSize = plan.outputSize
+                val outSize = fixedOutputSize
                 GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], outSize.width, outSize.height)
                 drawColorComposite(
                     pass = checkNotNull(colorCompositePass),
@@ -463,12 +475,11 @@ internal class AnimeShaderProgram(
                     profile = profile,
                     splitRatio = splitRatio,
                 )
-            } else if (finalPassDestTexId == null) {
-                val main = textures.getValue(MAIN)
-                val output = plan.outputSize
+            } else if (!wroteOutput) {
+                val output = fixedOutputSize
                 GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], output.width, output.height)
-                val useBicubic = if (main.second == output) 0f to 0f else 1f to 1f
-                draw(checkNotNull(copyPass), listOf(main), useBicubic)
+                copySource[0] = finalMain
+                draw(checkNotNull(copyPass), copySource, inputTexId, bicubic = (finalMain?.size ?: inputSize) != output)
             }
 
             if (!disabled && candidates.isNotEmpty()) {
@@ -482,7 +493,7 @@ internal class AnimeShaderProgram(
 
     /**
      * Steps down one quality tier, or gives up entirely when there is nothing cheaper left.
-     * Compilation happens on the GL thread, so failures keep the current (already working) tier.
+     * A failed activation must pass through because the previous targets were released.
      */
     private fun stepDownTier() {
         val nextIndex = activeTierIndex + 1
@@ -501,8 +512,8 @@ internal class AnimeShaderProgram(
             activateTier(index = nextIndex)
             publishActiveStatus()
         } catch (error: Exception) {
-            Log.w(TAG, "Adaptive step-down failed, keeping current tier", error)
-            governor.reset()
+            Log.w(TAG, "Adaptive step-down failed, passing through", error)
+            enterPassthrough()
         }
     }
 
@@ -523,15 +534,12 @@ internal class AnimeShaderProgram(
         clearPendingFence()
         releaseTargets()
         plan = MpvShaderPlan(emptyList(), inputSize)
-        fixedOutputSize = inputSize
         governor.reset()
         publishActiveStatus()
     }
 
     /** Draws the decoded frame without any Anime4K passes; color grading still applies if set. */
     private fun drawPassthrough(inputTexId: Int) {
-        val outputFbo = IntArray(1)
-        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, outputFbo, 0)
         GLES20.glDisable(GLES20.GL_BLEND)
         val output = fixedOutputSize
         GlUtil.focusFramebufferUsingCurrentContext(outputFbo[0], output.width, output.height)
@@ -550,8 +558,7 @@ internal class AnimeShaderProgram(
                 splitRatio = splitRatio,
             )
         } else {
-            val useBicubic = if (inputSize == output) 0f to 0f else 1f to 1f
-            draw(checkNotNull(copyPass), listOf(inputTexId to inputSize), useBicubic)
+            draw(checkNotNull(copyPass), copySource, inputTexId)
         }
     }
 
@@ -580,6 +587,9 @@ internal class AnimeShaderProgram(
     }
 
     private fun releaseTargets() {
+        steps = emptyList()
+        finalMain = null
+        copySource[0] = null
         pooledTargets.forEach { target ->
             GlUtil.deleteFbo(target.fboId)
             GlUtil.deleteTexture(target.texId)
@@ -680,15 +690,18 @@ internal class AnimeShaderProgram(
 
     private fun draw(
         pass: CompiledPass,
-        inputs: List<Pair<Int, MpvTextureSize>>,
-        tapOffset: Pair<Float, Float> = 0f to 0f,
+        inputs: Array<Target?>,
+        inputTexId: Int,
+        bicubic: Boolean = false,
     ) {
         GLES20.glUseProgram(pass.program)
         if (pass.tapOffsetLocation >= 0) {
-            GLES20.glUniform2f(pass.tapOffsetLocation, tapOffset.first, tapOffset.second)
+            GLES20.glUniform2f(pass.tapOffsetLocation, if (bicubic) 1f else 0f, 0f)
         }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
-        inputs.forEachIndexed { unit, (texId, size) ->
+        inputs.forEachIndexed { unit, target ->
+            val size = target?.size ?: inputSize
+            val texId = target?.texId ?: inputTexId
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
             GLES20.glUniform1i(pass.samplerLocations[unit], unit)

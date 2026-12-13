@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.theme.GeistFontFamily
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
 
@@ -370,6 +371,7 @@ fun KanimeLandscapePlayerScreen(
                 if (state.isControlsLocked) {
                     LandscapeCircleButton(
                         icon = Icons.Rounded.Lock,
+                        iconTint = IconTint.AMBER,
                         contentDescription = "Unlock controls",
                         onClick = onToggleLock,
                         size = 48.dp,
@@ -556,6 +558,7 @@ private fun LandscapeTopBar(
 
             LandscapeCircleButton(
                 icon = Icons.Rounded.AutoAwesome,
+                iconTint = IconTint.AMBER,
                 contentDescription = "Anime4K Enhancement",
                 onClick = onEnhanceIconClick,
                 size = metrics.iconCircleSize,
@@ -565,6 +568,7 @@ private fun LandscapeTopBar(
 
             LandscapeCircleButton(
                 icon = Icons.AutoMirrored.Rounded.FeaturedVideo,
+                iconTint = IconTint.BLUE,
                 contentDescription = "Picture & Aspect Ratio",
                 onClick = onPictureSheetClick,
                 size = metrics.iconCircleSize,
@@ -574,6 +578,7 @@ private fun LandscapeTopBar(
 
             LandscapeCircleButton(
                 icon = Icons.Rounded.CropFree,
+                iconTint = IconTint.TEAL,
                 contentDescription = "Cycle Aspect Ratio",
                 onClick = onCycleAspectRatioClick,
                 size = metrics.iconCircleSize,
@@ -583,6 +588,7 @@ private fun LandscapeTopBar(
             if (onWatchTogetherClick != null) {
                 LandscapeCircleButton(
                     icon = Icons.Rounded.Group,
+                    iconTint = IconTint.ROSE,
                     contentDescription = stringResource(R.string.watch_together_title),
                     onClick = onWatchTogetherClick,
                     size = metrics.iconCircleSize,
@@ -711,6 +717,7 @@ private fun LandscapeCountdownPill(
             Icon(
                 imageVector = Icons.Rounded.Schedule,
                 contentDescription = null,
+                tint = IconTint.AMBER.color,
                 modifier = Modifier.size(if (compact) 11.dp else 13.dp)
             )
             Text(
@@ -750,7 +757,7 @@ private fun LandscapeCenterTransport(
             Icon(
                 imageVector = Icons.Rounded.SkipPrevious,
                 contentDescription = "Previous episode",
-                tint = Color.White.copy(alpha = if (hasPreviousEpisode) 0.92f else 0.34f),
+                tint = IconTint.TEAL.onVideo.copy(alpha = if (hasPreviousEpisode) 0.92f else 0.34f),
                 modifier = Modifier.size(sideIconSize)
             )
         }
@@ -759,7 +766,7 @@ private fun LandscapeCenterTransport(
             Icon(
                 imageVector = Icons.Rounded.Replay10,
                 contentDescription = "Rewind 10 seconds",
-                tint = Color.White,
+                tint = IconTint.AMBER.onVideo,
                 modifier = Modifier.size(sideIconSize)
             )
         }
@@ -780,6 +787,7 @@ private fun LandscapeCenterTransport(
                     Icon(
                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playing) "Pause" else "Play",
+                        tint = IconTint.GREEN.color,
                         modifier = Modifier.size(if (metrics.isCompact) 30.dp else 38.dp)
                     )
                 }
@@ -790,7 +798,7 @@ private fun LandscapeCenterTransport(
             Icon(
                 imageVector = Icons.Rounded.Forward10,
                 contentDescription = "Forward 10 seconds",
-                tint = Color.White,
+                tint = IconTint.AMBER.onVideo,
                 modifier = Modifier.size(sideIconSize)
             )
         }
@@ -802,7 +810,7 @@ private fun LandscapeCenterTransport(
             Icon(
                 imageVector = Icons.Rounded.SkipNext,
                 contentDescription = "Next episode",
-                tint = Color.White.copy(alpha = if (hasNextEpisode) 0.92f else 0.34f),
+                tint = IconTint.TEAL.onVideo.copy(alpha = if (hasNextEpisode) 0.92f else 0.34f),
                 modifier = Modifier.size(sideIconSize)
             )
         }
@@ -863,7 +871,7 @@ private fun PlaybackSettingsModal(
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = null,
-                        tint = LandscapeHudTokens.Accent,
+                        tint = IconTint.INDIGO.color,
                         modifier = Modifier.size(if (metrics.isCompact) 22.dp else 24.dp)
                     )
                     Spacer(modifier = Modifier.width(12.dp))
@@ -881,6 +889,7 @@ private fun PlaybackSettingsModal(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LandscapeCircleButton(
                         icon = Icons.Rounded.LockOpen,
+                        iconTint = IconTint.AMBER,
                         contentDescription = "Lock screen controls",
                         onClick = onLockControls,
                         size = 34.dp,
@@ -888,6 +897,7 @@ private fun PlaybackSettingsModal(
                     )
                     LandscapeCircleButton(
                         icon = Icons.Rounded.Close,
+                        iconTint = IconTint.CORAL,
                         contentDescription = "Close playback settings",
                         onClick = onDismiss,
                         size = 34.dp,
@@ -997,7 +1007,7 @@ private fun PlaybackSettingsModal(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = LandscapeHudTokens.Accent,
+                            tint = IconTint.AMBER.color,
                             modifier = Modifier.size(if (metrics.isCompact) 20.dp else 22.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -1045,7 +1055,7 @@ private fun PlaybackSettingsModal(
                             Icon(
                                 imageVector = Icons.Rounded.Group,
                                 contentDescription = null,
-                                tint = if (watchTogetherActive) LandscapeHudTokens.Accent else LandscapeHudTokens.TextPrimary,
+                                tint = if (watchTogetherActive) IconTint.GREEN.color else IconTint.ROSE.color,
                                 modifier = Modifier.size(if (metrics.isCompact) 20.dp else 22.dp)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1071,7 +1081,7 @@ private fun PlaybackSettingsModal(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = LandscapeHudTokens.TextMuted,
+                            tint = IconTint.GREEN.color,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1107,7 +1117,7 @@ private fun SettingsOptionRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = LandscapeHudTokens.TextPrimary,
+                    tint = IconTint.BLUE.color,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -1147,7 +1157,7 @@ private fun SettingsOptionRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = LandscapeHudTokens.TextPrimary,
+                    tint = IconTint.BLUE.color,
                     modifier = Modifier.size(if (compact) 20.dp else 22.dp)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -1387,7 +1397,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "Playback Settings",
-                        tint = if (state.showPlaybackSettings) LandscapeHudTokens.Accent else LandscapeHudTokens.TextPrimary,
+                        tint = if (state.showPlaybackSettings) IconTint.GREEN.color else IconTint.INDIGO.color,
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1477,7 +1487,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.PictureInPictureAlt,
                         contentDescription = "Picture-in-Picture",
-                        tint = LandscapeHudTokens.TextPrimary,
+                        tint = IconTint.BLUE.color,
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1489,7 +1499,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.ScreenRotation,
                         contentDescription = "Rotate screen",
-                        tint = LandscapeHudTokens.TextPrimary,
+                        tint = IconTint.TEAL.color,
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1501,7 +1511,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.FullscreenExit,
                         contentDescription = "Exit Fullscreen",
-                        tint = LandscapeHudTokens.TextPrimary,
+                        tint = IconTint.GREEN.color,
                         modifier = Modifier.size(metrics.iconSize + 2.dp)
                     )
                 }
@@ -1569,6 +1579,7 @@ private fun LandscapeCircleButton(
     size: Dp,
     iconSize: Dp,
     highlighted: Boolean = false,
+    iconTint: IconTint = IconTint.GREEN,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1582,6 +1593,7 @@ private fun LandscapeCircleButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
+                tint = if (highlighted) IconTint.GREEN.color else iconTint.color,
                 modifier = Modifier.size(iconSize)
             )
         }
@@ -1605,7 +1617,7 @@ private fun LandscapeGestureIndicator(
             Icon(
                 imageVector = if (isBrightness) Icons.Rounded.BrightnessMedium else Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
-                tint = LandscapeHudTokens.Accent,
+                tint = if (isBrightness) IconTint.AMBER.color else IconTint.BLUE.color,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))

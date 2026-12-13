@@ -177,16 +177,16 @@ internal object AnikotoEmbedHelper {
             }
 
         val subs = mutableListOf<AnikotoSubtitle>()
-        var resolvedUrl: String? = null
         var usedKeys: MegaPlayScriptKeys? = localDefaultKeys
         val scheme = runCatching { URI(embedUrl).scheme }.getOrNull().takeIf { !it.isNullOrBlank() } ?: "https"
         val baseHostUrl = "$scheme://$host"
         val sParam = S_PARAM_REGEX.find(embedUrl)?.groupValues?.get(1)?.let { URLEncoder.encode(it, "UTF-8") }
         val health = fetchCdnHealth(baseHostUrl, referer, httpGet)
 
-        if (!id.isNullOrBlank()) {
+        fun fetchSource(cdn: String?): String? {
+            if (id.isNullOrBlank()) return null
             val encodedId = URLEncoder.encode(id, "UTF-8")
-            val querySuffix = if (sParam != null) "?id=$encodedId&s=$sParam" else "?id=$encodedId"
+            val querySuffix = if (cdn != null) "?id=$encodedId&s=$cdn" else "?id=$encodedId"
             val endpoints = listOf(
                 "$baseHostUrl/stream/getSources$querySuffix",
                 "$baseHostUrl/stream/getSourcesNew$querySuffix"
@@ -198,19 +198,21 @@ internal object AnikotoEmbedHelper {
                     if (dataStr.isBlank()) continue
                     val data = JSONObject(dataStr)
 
-                    val trackSubs = extractSubtitlesFromTracks(data.optJSONArray("tracks"))
-                    if (trackSubs.isNotEmpty()) {
-                        subs.clear()
-                        subs.addAll(trackSubs)
+                    if (cdn == sParam) {
+                        val trackSubs = extractSubtitlesFromTracks(data.optJSONArray("tracks"))
+                        if (trackSubs.isNotEmpty()) {
+                            subs.clear()
+                            subs.addAll(trackSubs)
+                        }
                     }
 
-                    resolvedUrl = data.optJSONObject("sources")?.optString("file")?.takeIf { it.isNotBlank() }
+                    var resolvedUrl = data.optJSONObject("sources")?.optString("file")?.takeIf { it.isNotBlank() }
                         ?: selectBestSourceFile(data.optJSONArray("sources"))
 
                     if (resolvedUrl.isNullOrBlank() && data.has("enc")) {
                         val encPayload = data.optString("enc")
                         if (encPayload.isNotBlank()) {
-                            var keys = localDefaultKeys ?: resolveKeysForEmbed(embedUrl, html, referer, httpGet)
+                            var keys = usedKeys ?: resolveKeysForEmbed(embedUrl, html, referer, httpGet)
                             if (keys != null) {
                                 val decrypted = AnikotoStreamCrypto.decryptAesCbcString(
                                     encPayload,
@@ -238,14 +240,15 @@ internal object AnikotoEmbedHelper {
                         }
                     }
 
-                    if (!resolvedUrl.isNullOrBlank()) break
+                    if (!resolvedUrl.isNullOrBlank()) return resolvedUrl
                 } catch (e: Exception) {
                     Log.w(TAG, "MegaPlay getSources error on $endpoint: ${e.message}")
                 }
             }
+            return null
         }
 
-        val baseStreamUrl = resolvedUrl
+        val baseStreamUrl = fetchSource(sParam)
         if (baseStreamUrl.isNullOrBlank()) {
             return AnikotoStream(
                 embedUrl = embedUrl,
@@ -277,6 +280,24 @@ internal object AnikotoEmbedHelper {
             usedKeys = resolveKeysForEmbed(embedUrl, html, referer, httpGet)
         }
 
+        val cdnSecrets = listOfNotNull(
+            usedKeys?.cdnTokenSecret,
+            localDefaultKeys?.cdnTokenSecret,
+            if (usedKeys?.cdnTokenSecret.isNullOrBlank()) {
+                runCatching { resolveKeysForEmbed(embedUrl, html, referer, httpGet) }.getOrNull()?.cdnTokenSecret
+            } else {
+                null
+            }
+        ).filter { it.isNotBlank() }.distinct()
+
+        // Both Vidstream embeds expose the same file on MegaPlay's alternate CDN.
+        // Resolve it only on failure, using this file ID (including its audio choice).
+        val mirror = if (serverName.startsWith("Vidstream", ignoreCase = true) &&
+            host.equals("megaplay.buzz", ignoreCase = true) && sParam == null
+        ) {
+            VidstreamMirror(finalStreamUrl, { fetchSource("bcdn") }, { httpGet(it, referer, false) })
+        } else null
+
         return buildPlayableStream(
             embedUrl = embedUrl,
             streamUrl = finalStreamUrl,
@@ -285,7 +306,9 @@ internal object AnikotoEmbedHelper {
             serverName = serverName,
             encKey = usedKeys?.sourceEncKey,
             encIv = usedKeys?.sourceEncIv,
-            fallbackHost = fallbackHost
+            fallbackHost = fallbackHost,
+            cdnTokenSecrets = cdnSecrets,
+            mirror = mirror
         )
     }
 
@@ -297,9 +320,17 @@ internal object AnikotoEmbedHelper {
         serverName: String,
         encKey: String? = null,
         encIv: String? = null,
-        fallbackHost: String? = null
+        fallbackHost: String? = null,
+        altReferers: List<String> = emptyList(),
+        cdnTokenSecrets: List<String> = emptyList(),
+        mirror: VidstreamMirror? = null
     ): AnikotoStream {
         val streamType = AnikotoStreamCrypto.inferStreamType(streamUrl)
+        Log.w(
+            TAG,
+            "stream ready server=$serverName type=$streamType url=${streamUrl.substringBefore('?')} " +
+                "hasToken=${streamUrl.contains("token=")} secrets=${cdnTokenSecrets.size} referer=$referer"
+        )
         val finalUrl = if (streamType == "hls") {
             try {
                 AnikotoProxyServer.registerMasterPlaylist(
@@ -307,7 +338,10 @@ internal object AnikotoEmbedHelper {
                     referer = referer ?: "",
                     encKey = encKey,
                     encIv = encIv,
-                    fallbackHost = fallbackHost
+                    fallbackHost = fallbackHost,
+                    altReferers = altReferers,
+                    cdnTokenSecrets = cdnTokenSecrets,
+                    mirror = mirror
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "Proxy registration failed, returning raw URL: ${e.message}")

@@ -182,6 +182,19 @@ object AnikotoStreamCrypto {
         }
     }
 
+    fun refreshMegaPlayToken(
+        value: String,
+        signingKey: String?,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): String {
+        if (signingKey.isNullOrBlank() || !CDN_PATH_REGEX.containsMatchIn(value)) return value
+        val base = value.substringBefore('?')
+        val query = if (value.contains('?')) value.substringAfter('?') else ""
+        val kept = query.split('&').filter { it.isNotEmpty() && !it.startsWith("token=") }
+        val stripped = if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+        return signMegaPlayUrl(stripped, signingKey, nowEpochSec)
+    }
+
     fun inferStreamType(streamUrl: String): String {
         val cleanPath = streamUrl.substringBefore('?').substringBefore('#').lowercase()
         if (cleanPath.endsWith(".m3u8")) return "hls"

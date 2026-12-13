@@ -109,6 +109,15 @@
     <string name="settings_spoiler_free_hint">Hide titles, thumbnails, and summaries until you finish an episode or tap Reveal.</string>
     <string name="episode_minutes_left">%1$dm left</string>
     <string name="episode_watched">Watched</string>
+    <string name="episode_actions">Episode options</string>
+    <string name="episode_mark_completed">Mark as completed</string>
+    <string name="episode_completed_in_history">Episode %1$d marked as completed in Library</string>
+    <string name="action_view_history">View history</string>
+    <string name="history_completed_episodes">Completed · Ep %1$s</string>
+    <string name="episode_mark_unwatched">Mark as unwatched</string>
+    <string name="episode_clear_progress">Clear progress</string>
+    <string name="episode_copy_info">Copy episode info</string>
+    <string name="episode_info_copied">Episode info copied</string>
     <string name="detail_continue_ep">Continue Ep %1$d</string>
     <string name="detail_play_ep">Play Ep %1$d</string>
     <string name="badge_filler">Filler</string>
@@ -237,6 +246,19 @@
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>
+    <string name="settings_back">Back</string>
+    <string name="settings_appearance_desc">Theme, dynamic color, and festive mode</string>
+    <string name="settings_content_discovery">Content &amp; Discovery</string>
+    <string name="settings_content_discovery_desc">Plugins, spoiler-free mode, and TMDB</string>
+    <string name="settings_discovery">Discovery</string>
+    <string name="settings_playback_desc">Auto-play, skipping, frame rate, and motion</string>
+    <string name="settings_enhancement">Video enhancement</string>
+    <string name="settings_enhancement_desc">Anime4K upscaler, sharpening, and deband</string>
+    <string name="settings_downloads_alerts">Downloads &amp; alerts</string>
+    <string name="settings_downloads_alerts_desc">Wi-Fi only downloads and new episode alerts</string>
+    <string name="settings_advanced_desc">Cache, setup, and diagnostics</string>
+    <string name="settings_about_desc">App info and version</string>
+    <string name="settings_cache_desc">Clear cached catalog data</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>

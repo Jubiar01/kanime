@@ -81,6 +81,7 @@ import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.theme.ChristmasCardStyle
 import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -543,7 +544,7 @@ fun HeroBanner(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(HeroGlass)
+                    .background(Color.Black.copy(alpha = 0.62f))
                     .border(1.dp, HeroGlassBorder, CircleShape)
                     .clickable(role = Role.Button, onClick = onToggleWatchlist),
                 contentAlignment = Alignment.Center
@@ -551,7 +552,7 @@ fun HeroBanner(
                 Icon(
                     imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                     contentDescription = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save),
-                    tint = if (isInWatchlist) accent else Color.White,
+                    tint = if (isInWatchlist) IconTint.AMBER.onVideo else IconTint.TEAL.onVideo,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -672,7 +673,7 @@ fun HeroBanner(
                                 Icon(
                                     imageVector = Icons.Default.Star,
                                     contentDescription = null,
-                                    tint = Color.Black,
+                                    tint = IconTint.AMBER.on(HeroGold),
                                     modifier = Modifier
                                         .padding(horizontal = 5.dp, vertical = 2.dp)
                                         .size(14.dp)

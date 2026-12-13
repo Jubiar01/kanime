@@ -22,7 +22,7 @@ class KanikotoContentProvider : ContentProvider() {
                     }
                 } catch (_: Exception) {
                     null
-                } ?: "1.0.6"
+                } ?: "1.0.11"
                 bundle.putBoolean("active", true)
                 bundle.putString("id", "kanikoto")
                 bundle.putString("name", "KAnikoto Extractor")

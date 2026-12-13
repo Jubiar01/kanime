@@ -73,6 +73,7 @@ import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.ShimmerBox
 import com.kanime.app.ui.notify.rememberEpisodeAlertsToggle
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -504,7 +505,7 @@ private fun ScheduleItemCard(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = stringResource(R.string.schedule_aired),
-                            tint = colorScheme.primary,
+                            tint = IconTint.GREEN.color,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -516,7 +517,7 @@ private fun ScheduleItemCard(
                     Icon(
                         imageVector = Icons.Default.CalendarToday,
                         contentDescription = null,
-                        tint = colorScheme.onSurfaceVariant,
+                        tint = IconTint.AMBER.color,
                         modifier = Modifier
                             .padding(top = 2.dp)
                             .size(13.dp)
@@ -555,7 +556,7 @@ private fun ScheduleItemCard(
                 Icon(
                     imageVector = Icons.Default.Bookmark,
                     contentDescription = null,
-                    tint = colorScheme.primary,
+                    tint = IconTint.ROSE.color,
                     modifier = Modifier.size(20.dp)
                 )
             }

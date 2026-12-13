@@ -116,6 +116,7 @@ import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.KanimeTopAppBar
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -905,7 +906,7 @@ internal fun PluginsScreenContent(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = IconTint.GREEN.color
                         )
                     }
                 },
@@ -943,7 +944,7 @@ internal fun PluginsScreenContent(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = stringResource(R.string.plugins_check_updates),
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = IconTint.TEAL.color
                             )
                         }
                     }
@@ -951,7 +952,7 @@ internal fun PluginsScreenContent(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = stringResource(R.string.plugins_add_json),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = IconTint.GREEN.color
                         )
                     }
                 }
@@ -1001,13 +1002,15 @@ internal fun PluginsScreenContent(
                                 label = stringResource(R.string.plugins_filter_video),
                                 selected = filter == PluginFilter.Video,
                                 onClick = { filterOrdinal = PluginFilter.Video.ordinal },
-                                leadingIcon = Icons.Default.PlayCircle
+                                leadingIcon = Icons.Default.PlayCircle,
+                                iconTint = IconTint.CORAL
                             )
                             KanimeFilterChip(
                                 label = stringResource(R.string.plugins_filter_subtitles),
                                 selected = filter == PluginFilter.Subtitles,
                                 onClick = { filterOrdinal = PluginFilter.Subtitles.ordinal },
-                                leadingIcon = Icons.Default.Subtitles
+                                leadingIcon = Icons.Default.Subtitles,
+                                iconTint = IconTint.VIOLET
                             )
                         }
                     }
@@ -1078,8 +1081,7 @@ private fun PluginsOverview(
                         Icon(
                             imageVector = Icons.Default.Extension,
                             contentDescription = null,
-                            tint = if (activeCount > 0) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (activeCount > 0) IconTint.TEAL.color else IconTint.INDIGO.color
                         )
                     }
                 }
@@ -1153,7 +1155,7 @@ private fun PluginsEmptyState(onAddJsonClick: () -> Unit) {
         Icon(
             imageVector = Icons.Default.Extension,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            tint = IconTint.TEAL.color.copy(alpha = 0.6f),
             modifier = Modifier.size(40.dp)
         )
         Text(
@@ -1259,7 +1261,11 @@ private fun PluginCard(
                                 else -> Icons.Default.Extension
                             },
                             contentDescription = null,
-                            tint = if (isLive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = when {
+                                isLive -> IconTint.onPrimary
+                                plugin.isSubtitlePlugin -> IconTint.VIOLET.color
+                                else -> IconTint.TEAL.color
+                            }
                         )
                     }
                 }
@@ -1299,6 +1305,11 @@ private fun PluginCard(
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onToggle(it)
                         },
+                        colors = SwitchDefaults.colors(
+                            checkedIconColor = IconTint.GREEN.color,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedIconColor = IconTint.CORAL.on(MaterialTheme.colorScheme.onSurfaceVariant)
+                        ),
                         thumbContent = {
                             Icon(
                                 imageVector = if (isLive) Icons.Default.Check else Icons.Default.Close,
@@ -1311,7 +1322,7 @@ private fun PluginCard(
                 Icon(
                     imageVector = Icons.Default.ExpandMore,
                     contentDescription = stringResource(if (expanded) R.string.plugins_collapse else R.string.plugins_expand),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = IconTint.INDIGO.color,
                     modifier = Modifier
                         .size(24.dp)
                         .rotate(chevronRotation)
@@ -1331,7 +1342,12 @@ private fun PluginCard(
                             enabled = !anyDownloading,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = IconTint.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.action_update))
                         }
@@ -1341,7 +1357,12 @@ private fun PluginCard(
                             shape = PillShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.InstallMobile,
+                                contentDescription = null,
+                                tint = IconTint.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.action_install))
                         }
@@ -1352,7 +1373,12 @@ private fun PluginCard(
                             shape = PillShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                tint = IconTint.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(if (isDownloading) R.string.plugins_downloading else R.string.action_download))
                         }
@@ -1439,7 +1465,7 @@ private fun PluginCard(
                             Icon(
                                 imageVector = if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                                 contentDescription = null,
-                                tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                tint = if (ok) IconTint.GREEN.color else MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -1467,14 +1493,24 @@ private fun PluginCard(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 } else {
-                                    Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        Icons.Default.NetworkCheck,
+                                        contentDescription = null,
+                                        tint = IconTint.TEAL.color,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(if (isTesting) R.string.plugins_testing else R.string.plugins_test_connection))
                             }
                             if (plugin.isVideoPlugin) {
                                 KanimeTonalButton(onClick = onConfigure, shape = PillShape) {
-                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        Icons.Default.Tune,
+                                        contentDescription = null,
+                                        tint = IconTint.INDIGO.color,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.plugins_configure))
                                 }

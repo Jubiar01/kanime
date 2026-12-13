@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.offline.Download
 import com.kanime.app.R
 import com.kanime.app.data.download.computeDownloadFraction
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
@@ -164,7 +165,7 @@ internal fun EpisodeDownloadProgressIndicatorContent(
                 Icon(
                     imageVector = Icons.Default.Download,
                     contentDescription = stringResource(R.string.detail_download_episode),
-                    tint = colorScheme.primary,
+                    tint = IconTint.GREEN.color,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -173,7 +174,7 @@ internal fun EpisodeDownloadProgressIndicatorContent(
                 Icon(
                     imageVector = Icons.Default.DownloadDone,
                     contentDescription = stringResource(R.string.detail_download_episode),
-                    tint = colorScheme.onPrimaryContainer,
+                    tint = IconTint.GREEN.color,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -201,7 +202,7 @@ internal fun EpisodeDownloadProgressIndicatorContent(
                 Icon(
                     imageVector = Icons.Default.DownloadForOffline,
                     contentDescription = stringResource(R.string.detail_download_episode),
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.TEAL.color,
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -210,7 +211,7 @@ internal fun EpisodeDownloadProgressIndicatorContent(
                 Icon(
                     imageVector = Icons.Default.Download,
                     contentDescription = stringResource(R.string.detail_download_episode),
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = IconTint.BLUE.color,
                     modifier = Modifier.size(19.dp),
                 )
             }

@@ -22,9 +22,12 @@ import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Build
 import android.util.Log
+import androidx.media3.common.GlTextureInfo
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.GlEffect
+import androidx.media3.effect.DefaultGlObjectsProvider
+import androidx.media3.effect.GlShaderProgram
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
@@ -44,6 +47,161 @@ import kotlin.math.sqrt
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class Anime4kDeviceComparisonTest {
+
+    /** Timings include all generated frames, with one GPU sync per decoded frame. */
+    @Test
+    fun benchmarkAutoAndMotion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val egl = createHeadlessEgl3Context()
+        try {
+            val image = createSimulatedStreamingAnimeFrame(1280, 720)
+            val shifted = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+            Canvas(shifted).drawBitmap(image, 10f, 0f, null)
+            val inputs = listOf(image, shifted).map {
+                GlTextureInfo(uploadBitmapTexture(it), -1, -1, it.width, it.height)
+            }
+            image.recycle()
+            shifted.recycle()
+            try {
+                for ((auto, motion, fps) in listOf(
+                    Triple(true, false, 24), Triple(false, true, 24),
+                    Triple(true, true, 24), Triple(false, true, 60)
+                )) {
+                    timePipeline(context, inputs, auto, motion, fps)
+                }
+            } finally {
+                inputs.forEach { GlUtil.deleteTexture(it.texId) }
+            }
+        } finally {
+            destroyEgl(egl)
+        }
+    }
+
+    private fun timePipeline(context: Context, inputs: List<GlTextureInfo>, auto: Boolean, motion: Boolean, fps: Int) {
+        val provider = DefaultGlObjectsProvider()
+        val state = AnimeLiveRenderState().apply { targetFrameRate = fps.toFloat() }
+        var tier = "off"
+        val programs = AnimeShaders.exoVideoEffects(
+            context, upscaleEnabled = auto, lineSharpenEnabled = auto,
+            smoothMotion60FpsEnabled = motion, liveRenderState = state,
+            statusTracker = AnimeShaderStatusTracker { tier = it?.tierLabel ?: "none" }
+        ).map { (it as GlEffect).toGlShaderProgram(context, false) }
+        val outputs = mutableListOf<GlTextureInfo>()
+        var lastPts = Long.MIN_VALUE
+        var count = 0
+        var returnedInputs = 0
+        try {
+            programs.forEachIndexed { index, program ->
+                program.setErrorListener({ it.run() }) { throw AssertionError(it) }
+                program.setInputListener(object : GlShaderProgram.InputListener {
+                    override fun onInputFrameProcessed(inputTexture: GlTextureInfo) {
+                        if (index == 0) returnedInputs++
+                        if (index > 0) programs[index - 1].releaseOutputFrame(inputTexture)
+                    }
+                })
+                program.setOutputListener(object : GlShaderProgram.OutputListener {
+                    override fun onOutputFrameAvailable(outputTexture: GlTextureInfo, presentationTimeUs: Long) {
+                        if (index < programs.lastIndex) {
+                            programs[index + 1].queueInputFrame(provider, outputTexture, presentationTimeUs)
+                        } else {
+                            check(presentationTimeUs > lastPts)
+                            lastPts = presentationTimeUs
+                            outputs.add(outputTexture)
+                            count++
+                        }
+                    }
+                })
+            }
+            val samples = mutableListOf<Double>()
+            repeat(40) { i ->
+                val start = System.nanoTime()
+                programs.first().queueInputFrame(provider, inputs[i % inputs.size], i * 1_000_000L / fps)
+                GLES20.glFinish()
+                if (i >= 8) samples.add((System.nanoTime() - start) / 1e6)
+                GlUtil.checkGlError()
+                check(outputs.isNotEmpty())
+                if (motion && fps == 60) {
+                    check(outputs.single() === inputs[i % inputs.size])
+                    check(returnedInputs == i)
+                }
+                outputs.forEach { programs.last().releaseOutputFrame(it) }
+                outputs.clear()
+                check(returnedInputs == i + 1)
+            }
+            samples.sort()
+            Log.i("KAnimeGpuBench", "auto=$auto motion=$motion fps=$fps tier=$tier outputs=$count medianMs=${samples[16]} p90Ms=${samples[28]}")
+            check(if (motion && fps == 24) count in 97..99 else count == 40)
+            if (auto) check(tier != "off" && tier != "none")
+        } finally {
+            programs.asReversed().forEach { it.release() }
+        }
+    }
+
+    @Test
+    fun motionKeepsPendingFramesValidAcrossCutsAndResolutionChanges() {
+        val egl = createHeadlessEgl3Context()
+        val program = AnimeMotionInterpolationProgram(false, AnimeLiveRenderState())
+        val provider = DefaultGlObjectsProvider()
+        val inputs = mutableListOf<GlTextureInfo>()
+        val pending = ArrayDeque<GlTextureInfo>()
+        var ready = false
+        try {
+            fun solid(color: Int, width: Int): GlTextureInfo {
+                val bitmap = Bitmap.createBitmap(width, 64, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(color)
+                val input = GlTextureInfo(uploadBitmapTexture(bitmap), -1, -1, width, 64)
+                bitmap.recycle()
+                inputs.add(input)
+                return input
+            }
+            val black = solid(Color.BLACK, 128)
+            val white = solid(Color.WHITE, 128)
+            val smaller = solid(Color.BLACK, 64)
+            program.setInputListener(object : GlShaderProgram.InputListener {
+                override fun onReadyToAcceptInputFrame() { ready = true }
+            })
+            program.setOutputListener(object : GlShaderProgram.OutputListener {
+                override fun onOutputFrameAvailable(outputTexture: GlTextureInfo, presentationTimeUs: Long) {
+                    check(pending.none { it.texId == outputTexture.texId })
+                    pending.addLast(outputTexture)
+                }
+            })
+            program.setErrorListener({ it.run() }) { throw AssertionError(it) }
+            fun submit(frame: GlTextureInfo, pts: Long) {
+                check(ready)
+                ready = false
+                program.queueInputFrame(provider, frame, pts)
+            }
+            fun consume(expected: Int) {
+                val frame = pending.removeFirst()
+                GlUtil.focusFramebufferUsingCurrentContext(frame.fboId, frame.width, frame.height)
+                val pixel = ByteBuffer.allocateDirect(4)
+                GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel)
+                GlUtil.checkGlError()
+                check((pixel.get(0).toInt() and 255) == expected)
+                program.releaseOutputFrame(frame)
+            }
+            submit(black, 0)
+            submit(white, 41_667)
+            submit(white, 83_334)
+            check(!ready)
+            // A cut chooses the closer original on either side of the halfway point.
+            consume(0)
+            consume(0)
+            check(ready)
+            submit(smaller, 125_001)
+            repeat(4) { consume(255) }
+            consume(0)
+            check(pending.isEmpty())
+            program.flush()
+            submit(white, 0)
+            consume(255)
+        } finally {
+            program.release()
+            inputs.forEach { GlUtil.deleteTexture(it.texId) }
+            destroyEgl(egl)
+        }
+    }
 
     private data class ModeSpec(
         val id: String,

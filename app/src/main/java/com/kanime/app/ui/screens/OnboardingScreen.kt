@@ -101,6 +101,7 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -418,7 +419,7 @@ internal fun OnboardingContent(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = IconTint.GREEN.color
                         )
                     }
                 } else {
@@ -639,6 +640,7 @@ private fun StepIconHero(icon: ImageVector) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                tint = IconTint.GREEN.color,
                 modifier = Modifier.size(36.dp)
             )
         }
@@ -809,7 +811,7 @@ private fun PermissionsStepBody(
                     Icon(
                         imageVector = Icons.Default.InstallMobile,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = IconTint.TEAL.color,
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
@@ -877,7 +879,7 @@ private fun PermissionsStepBody(
                     Icon(
                         imageVector = Icons.Default.FolderOpen,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = IconTint.AMBER.color,
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -1060,7 +1062,7 @@ private fun PluginStepBody(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = stringResource(R.string.plugins_check_updates),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = IconTint.TEAL.color
                             )
                         }
                     }
@@ -1137,7 +1139,7 @@ private fun PluginStepBody(
                                         Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            tint = IconTint.GREEN.color,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(

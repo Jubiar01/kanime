@@ -41,6 +41,7 @@ internal class AnimeShaderQualityGovernor(
      * model the user deliberately picked while it may still settle into a sustainable pace.
      */
     private val stepDownWindowsRequired: Int = 1,
+    private val playbackSpeedProvider: () -> Float = { 1f },
 ) {
 
     private var lastFrameNanos = 0L
@@ -123,7 +124,7 @@ internal class AnimeShaderQualityGovernor(
         if (elapsedNanos < WINDOW_NANOS) return ShaderQualityDecision.KEEP
 
         val observedFps = windowFrames * NANOS_PER_SECOND / elapsedNanos.toDouble()
-        val expectedFps = resolveExpectedFps()
+        val expectedFps = resolveExpectedFps() * playbackSpeedProvider().coerceIn(0.25f, 3f)
         val fpsTooLow = expectedFps > 1.0 && observedFps < expectedFps * MIN_FPS_RATIO
         val gpuTooSlow = windowGpuMisses >= max(2, (windowFrames * GPU_MISS_RATIO).toInt())
         val slow = fpsTooLow || gpuTooSlow

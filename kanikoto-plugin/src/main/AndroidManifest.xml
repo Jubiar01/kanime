@@ -33,7 +33,7 @@
                 android:value="Anikoto" />
             <meta-data
                 android:name="kanime.plugin.version"
-                android:value="1.0.1" />
+                android:value="1.0.11" />
             <meta-data
                 android:name="kanime.plugin.lang"
                 android:value="EN" />

@@ -313,6 +313,7 @@ class KanimeAdaptiveUiTest {
         compose.onNodeWithText("Settings").assertDoesNotExist()
         compose.onNodeWithText("MAL · AniList · TMDB").assertDoesNotExist()
         compose.onNodeWithText("Anime4K v4").assertDoesNotExist()
+        compose.onNodeWithText("Appearance").performClick()
         compose.onNodeWithText("Dynamic color").performClick()
         assertTrue(dynamicColor)
     }
@@ -471,7 +472,8 @@ class KanimeAdaptiveUiTest {
                         onSubtitlesClick = {},
                         onSpeedClick = {},
                         onNextEpisodeClick = {},
-                        onEpisodeSelect = {}
+                        onEpisodeSelect = {},
+                        onEpisodeCompletionChange = { _, _ -> }
                     )
                 }
             }

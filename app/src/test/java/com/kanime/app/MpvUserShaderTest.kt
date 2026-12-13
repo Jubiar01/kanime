@@ -175,6 +175,19 @@ class MpvUserShaderTest {
     }
 
     @Test
+    fun autoReservesGpuTimeForInterpolationAndHighFrameRates() {
+        fun first(gpu: GpuTier, width: Int, motion: Boolean, fps: Float, quality: AnimeUpscaleQuality = AnimeUpscaleQuality.AUTO) =
+            AnimeShaders.resolveTierLadder(quality, gpu, width >= 1600, width, motion, fps).first()
+
+        assertEquals(EffectiveShaderTier.FAST, first(GpuTier.MEDIUM, 1280, false, 24f))
+        assertEquals(EffectiveShaderTier.FAST, first(GpuTier.MEDIUM, 1920, true, 24f))
+        assertEquals(EffectiveShaderTier.ULTRA_LIGHT, first(GpuTier.LOW, 1280, true, 24f))
+        assertEquals(EffectiveShaderTier.FAST, first(GpuTier.HIGH, 1920, false, 60f))
+        assertEquals(EffectiveShaderTier.HIGH, first(GpuTier.HIGH, 1280, true, 24f))
+        assertEquals(EffectiveShaderTier.KANIME_CNN, first(GpuTier.MEDIUM, 1280, true, 60f, AnimeUpscaleQuality.KANIME_CNN))
+    }
+
+    @Test
     fun statusTrackerIgnoresStaleClears() {
         val updates = mutableListOf<AnimeEnhancementStatus?>()
         val tracker = AnimeShaderStatusTracker { updates += it }

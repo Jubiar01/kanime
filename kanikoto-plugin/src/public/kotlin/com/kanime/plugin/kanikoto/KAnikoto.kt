@@ -4,6 +4,7 @@ import android.util.Log
 import com.kanime.plugin.kanikoto.models.*
 import com.kanime.plugin.kanikoto.proxy.AnikotoEmbedHelper
 import com.kanime.plugin.kanikoto.proxy.AnikotoStreamCrypto
+import com.kanime.plugin.kanikoto.proxy.AnikotoVidstreamResolver
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -430,10 +431,10 @@ object KAnikoto {
             val encodedLinkId = URLEncoder.encode(linkId, "UTF-8")
             val res = httpGet("$baseUrl/ajax/server?get=$encodedLinkId$svParam", epReferer, isAjax = true)
             val json = JSONObject(res)
-            val embedUrl = json.optJSONObject("result")?.optString("url") ?: return null
+            val rawEmbedUrl = json.optJSONObject("result")?.optString("url") ?: return null
+            val embedUrl = AnikotoVidstreamResolver.normalizeEmbedUrl(rawEmbedUrl, baseUrl) ?: return null
 
-            val lower = serverName.lowercase()
-            if (lower.contains("vidstream") || lower.contains("vidplay") || lower.contains("vid-")) {
+            if (AnikotoVidstreamResolver.isVidstreamLike(serverName, embedUrl)) {
                 val vidStream = resolveVidstream(embedUrl, epReferer)
                 if (vidStream != null) return vidStream.copy(serverName = serverName)
             }
@@ -458,8 +459,7 @@ object KAnikoto {
                 serverName = serverName
             )
         }
-        val lower = url.lowercase()
-        if (lower.contains("vidstream") || lower.contains("vidplay") || lower.contains("vid-")) {
+        if (AnikotoVidstreamResolver.isVidstreamLike("", url)) {
             val vidStream = resolveVidstream(url, referer)
             if (vidStream != null && !vidStream.m3u8.isNullOrBlank()) {
                 return vidStream.copy(serverName = serverName)
@@ -528,28 +528,17 @@ object KAnikoto {
 
     private fun resolveVidstream(embedUrl: String, referer: String): AnikotoStream? {
         return try {
-            val html = httpGet(embedUrl, referer)
-            val epId = Regex("""data-ep-id=["'](\d+)["']""").find(html)?.groupValues?.get(1) ?: return null
-            val epType = Regex("""type:\s*'(\w+)'""").find(html)?.groupValues?.get(1) ?: return null
-            val domain2 = Regex("""domain2_url:\s*'([^']+)'""").find(html)?.groupValues?.get(1)?.trim() ?: return null
-
-            val saveUrl = "$domain2/save_data.php?id=$epId-$epType"
-            val saveJsonStr = httpGet(saveUrl, referer)
-            val json = JSONObject(saveJsonStr)
-            val data = json.optJSONObject("data") ?: return null
-
-            val sources = data.optJSONArray("sources")
-            val m3u8 = selectBestSourceFile(sources) ?: return null
-
-            val subs = extractSubtitlesFromTracks(data.optJSONArray("tracks"))
-            AnikotoEmbedHelper.buildPlayableStream(
+            AnikotoVidstreamResolver.resolve(
                 embedUrl = embedUrl,
-                streamUrl = m3u8,
-                referer = "$domain2/",
-                subtitles = subs,
-                serverName = "Vidstream"
+                referer = referer,
+                serverName = "Vidstream",
+                localKeys = null,
+                httpGet = { url, ref, ajax -> httpGet(url, ref, ajax) },
+                selectBestSourceFile = ::selectBestSourceFile,
+                extractSubtitlesFromTracks = ::extractSubtitlesFromTracks
             )
         } catch (e: Exception) {
+            Log.w(TAG, "resolveVidstream failed: ${e.message}")
             null
         }
     }
@@ -559,29 +548,44 @@ object KAnikoto {
             val host = URI(embedUrl).host.orEmpty()
             val referer = "${URI(embedUrl).scheme}://$host/"
             val html = httpGet(embedUrl, referer)
+            val lowerHost = host.lowercase()
+            val iframeFallback = AnikotoStream(embedUrl = embedUrl, m3u8 = null, referer = referer, serverName = serverName, type = "iframe")
 
-            if (host.contains("megaplay.buzz") || host.contains("vidwish.live") || host.contains("vidtube.site")) {
-                doMegaplay(embedUrl, host, html, referer, serverName)
-            } else if (host.contains("megacloud.blog")) {
-                doMegacloud(embedUrl, html, referer, serverName)
+            var primary: AnikotoStream? = null
+            if (lowerHost.contains("megaplay") || lowerHost.contains("vidwish") || lowerHost.contains("vidtube")) {
+                primary = runCatching { doMegaplay(embedUrl, host, html, referer, serverName) }.getOrNull()
+            } else if (lowerHost.contains("megacloud")) {
+                primary = runCatching { doMegacloud(embedUrl, html, referer, serverName) }.getOrNull()
             } else {
-                // Follow iframe redirect
                 val iframeMatch = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
                 if (iframeMatch != null) {
                     val nextUrl = iframeMatch.groupValues[1]
                     val nextFull = if (nextUrl.startsWith("http")) nextUrl else URI(embedUrl).resolve(nextUrl).toString()
-                    val nextHost = URI(nextFull).host.orEmpty()
+                    val nextHost = URI(nextFull).host.orEmpty().lowercase()
                     val nextRef = "${URI(nextFull).scheme}://$nextHost/"
                     val nextHtml = httpGet(nextFull, nextRef)
                     if (nextHost.contains("megaplay") || nextHost.contains("vidwish") || nextHost.contains("vidtube")) {
-                        return doMegaplay(nextFull, nextHost, nextHtml, nextRef, serverName)
+                        primary = runCatching { doMegaplay(nextFull, nextHost, nextHtml, nextRef, serverName) }.getOrNull()
                     } else if (nextHost.contains("megacloud")) {
-                        return doMegacloud(nextFull, nextHtml, nextRef, serverName)
+                        primary = runCatching { doMegacloud(nextFull, nextHtml, nextRef, serverName) }.getOrNull()
                     }
                 }
-                // Return iframe embed fallback if no m3u8 extractor matched
-                AnikotoStream(embedUrl = embedUrl, m3u8 = null, referer = referer, serverName = serverName, type = "iframe")
             }
+
+            if (primary != null && !primary.m3u8.isNullOrBlank()) return primary
+
+            val generic = AnikotoVidstreamResolver.resolve(
+                embedUrl = embedUrl,
+                referer = referer,
+                serverName = serverName,
+                localKeys = null,
+                httpGet = { url, ref, ajax -> httpGet(url, ref, ajax) },
+                selectBestSourceFile = ::selectBestSourceFile,
+                extractSubtitlesFromTracks = ::extractSubtitlesFromTracks
+            )
+            if (generic != null) return generic.copy(serverName = serverName)
+
+            primary ?: iframeFallback
         } catch (e: Exception) {
             null
         }

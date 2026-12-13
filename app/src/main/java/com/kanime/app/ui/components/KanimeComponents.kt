@@ -1,5 +1,6 @@
 package com.kanime.app.ui.components
 
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.LocalChristmasTheme
 import android.content.res.Configuration
@@ -79,6 +80,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
@@ -151,6 +153,11 @@ fun KanimeButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                tint = when {
+                    !enabled -> LocalContentColor.current
+                    style == KanimeButtonStyle.Primary -> IconTint.onPrimary
+                    else -> IconTint.TEAL.color
+                },
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -194,17 +201,18 @@ fun KanimeMediaIconButton(
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     enabled: Boolean = true,
-    size: Dp = 44.dp
+    size: Dp = 44.dp,
+    iconTint: IconTint = IconTint.GREEN
 ) {
     val colors = if (selected) {
         IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            contentColor = iconTint.color
         )
     } else {
         IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-            contentColor = MaterialTheme.colorScheme.onSurface
+            contentColor = iconTint.color
         )
     }
 
@@ -228,7 +236,8 @@ fun KanimeFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingIcon: ImageVector? = null
+    leadingIcon: ImageVector? = null,
+    iconTint: IconTint = IconTint.TEAL
 ) {
     KanimeChoiceChip(
         selected = selected,
@@ -245,6 +254,7 @@ fun KanimeFilterChip(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
+                    tint = iconTint.color,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -280,7 +290,8 @@ data class KanimeNavItem(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val badgeCount: Int = 0,
-    val isBadgeError: Boolean = false
+    val isBadgeError: Boolean = false,
+    val iconTint: IconTint = IconTint.GREEN
 )
 
 /**
@@ -461,7 +472,7 @@ private fun RowScope.KanimeNavBarItem(
                 Icon(
                     imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                     contentDescription = null,
-                    tint = contentColor,
+                    tint = item.iconTint.color,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -551,10 +562,10 @@ fun KanimeNavigationRail(
                             )
                         },
                         colors = NavigationRailItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedIconColor = item.iconTint.color,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedIconColor = item.iconTint.color,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
@@ -644,7 +655,7 @@ fun KanimeBottomSheetHeader(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = IconTint.TEAL.color,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -689,7 +700,7 @@ fun KanimeBottomSheetHeader(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.action_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = IconTint.CORAL.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -840,7 +851,7 @@ fun EmptyStateView(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = IconTint.BLUE.color,
                     modifier = Modifier.size(28.dp)
                 )
             }

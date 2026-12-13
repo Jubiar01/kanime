@@ -116,6 +116,24 @@ class AnimeMotionInterpolationTest {
     }
 
     @Test
+    fun safetyGovernorDetectsMissedOutputBudgetAtAcceleratedPlayback() {
+        var now = 0L
+        val gov = MotionSafetyGovernor(clockNanos = { now })
+        // 1.5x playback advances 25ms of media per 60Hz output interval.
+        repeat(240) { i ->
+            now += 30_000_000L
+            gov.onOutputEmitted(i * 25_000L, playbackSpeed = 1.5f)
+        }
+        assertTrue(gov.bypassed)
+        gov.reset()
+        repeat(360) { i ->
+            now += 16_666_667L
+            gov.onOutputEmitted(i * 25_000L, playbackSpeed = 1.5f)
+        }
+        assertFalse(gov.bypassed)
+    }
+
+    @Test
     fun safetyGovernorBypassesAfterConsecutiveSlowWindows() {
         var nowNs = 0L
         val gov = MotionSafetyGovernor(clockNanos = { nowNs }, slowWindowsRequired = 2)

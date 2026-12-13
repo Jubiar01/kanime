@@ -710,6 +710,7 @@ class AnimeViewModel : ViewModel() {
             episode = episode,
             positionMs = resumeMs,
             durationMs = 0L,
+            isPlaybackStart = true,
         )
         _uiState.update { current ->
             val preserveFullscreen = current.playingEpisode?.first?.id == anime.id && current.isPlayerFullscreen
@@ -810,6 +811,7 @@ class AnimeViewModel : ViewModel() {
             episode = matchedEpisode,
             positionMs = resumeMs,
             durationMs = 0L,
+            isPlaybackStart = true,
         )
         _uiState.update { current ->
             val preserveFullscreen = current.playingEpisode?.first?.id == animeId && current.isPlayerFullscreen

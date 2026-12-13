@@ -255,11 +255,23 @@ internal object AnimeShaders {
         gpuTier: GpuTier,
         highResInput: Boolean,
         inputLongSide: Int = if (highResInput) 1920 else 1280,
+        smoothMotion: Boolean = false,
+        sourceFps: Float = 0f,
     ): List<EffectiveShaderTier> {
         if (inputLongSide >= 3000) {
             return listOf(EffectiveShaderTier.ULTRA_LIGHT)
         }
         val qhdInput = inputLongSide >= 2200
+        // Reserve time for the downstream flow passes, or a high-rate decoder.
+        // Explicitly selected models still lead their original fallback ladders.
+        if (requestedQuality == AnimeUpscaleQuality.AUTO && (smoothMotion || sourceFps >= 45f)) {
+            return when {
+                gpuTier == GpuTier.LOW || qhdInput -> listOf(EffectiveShaderTier.ULTRA_LIGHT)
+                gpuTier == GpuTier.HIGH && !highResInput && sourceFps < 45f ->
+                    listOf(EffectiveShaderTier.HIGH, EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+                else -> listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            }
+        }
         return when (requestedQuality) {
             AnimeUpscaleQuality.AUTO -> when (gpuTier) {
                 GpuTier.HIGH -> if (qhdInput) {
@@ -272,21 +284,14 @@ internal object AnimeShaders {
                         EffectiveShaderTier.ULTRA_LIGHT,
                     )
                 }
-                GpuTier.MEDIUM -> if (qhdInput) {
-                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
-                } else if (highResInput) {
+                GpuTier.MEDIUM -> if (highResInput && !qhdInput) {
                     listOf(
                         EffectiveShaderTier.HIGH,
                         EffectiveShaderTier.FAST,
                         EffectiveShaderTier.ULTRA_LIGHT,
                     )
                 } else {
-                    listOf(
-                        EffectiveShaderTier.KANIME_CNN,
-                        EffectiveShaderTier.HIGH,
-                        EffectiveShaderTier.FAST,
-                        EffectiveShaderTier.ULTRA_LIGHT,
-                    )
+                    listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
                 }
                 GpuTier.LOW -> if (qhdInput) {
                     listOf(EffectiveShaderTier.ULTRA_LIGHT)
@@ -340,10 +345,12 @@ internal object AnimeShaders {
         inputHeight: Int,
         debandEnabled: Boolean = false,
         target4kEnabled: Boolean = false,
+        smoothMotion: Boolean = false,
+        sourceFps: Float = 0f,
     ): List<ShaderTierCandidate> {
         val inputLongSide = max(inputWidth, inputHeight)
         val highResInput = inputLongSide >= 1600
-        val ladder = resolveTierLadder(requestedQuality, gpuTier, highResInput, inputLongSide)
+        val ladder = resolveTierLadder(requestedQuality, gpuTier, highResInput, inputLongSide, smoothMotion, sourceFps)
         val (gpuMaxLong, gpuMaxShort) = DeviceGpuProfiler.maxUpscaleTarget(gpuTier, prefer4k = target4kEnabled)
         val isAuto = requestedQuality == AnimeUpscaleQuality.AUTO
 
@@ -449,6 +456,7 @@ internal object AnimeShaders {
                             debandEnabled = debandEnabled,
                             target4kEnabled = target4kEnabled,
                             colorGradingEnabled = colorGradingEnabled,
+                            smoothMotion = smoothMotion60FpsEnabled,
                             liveRenderState = liveRenderState,
                             displayLongSide = longSide,
                             displayShortSide = shortSide,

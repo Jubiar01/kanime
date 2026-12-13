@@ -134,6 +134,7 @@ import com.kanime.app.ui.screens.ScheduleScreen
 import com.kanime.app.ui.screens.SettingsScreen
 import com.kanime.app.ui.screens.WatchlistScreen
 import com.kanime.app.ui.screens.isNetworkAvailable
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeImageLoader
 import com.kanime.app.ui.theme.KanimeMotion
@@ -520,6 +521,7 @@ fun KAnimeApp(
                 onSetFullscreen = { viewModel.setPlayerFullscreen(it) },
                 onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
                 onSaveProgress = { posMs, durMs -> viewModel.saveWatchProgress(anime, currentEp, posMs, durMs) },
+                onOpenHistory = viewModel::openWatchHistory,
                 onDismiss = { viewModel.closePlayer() },
                 onNextEpisode = if (nextEp != null) {
                     { handlePlayerEpisodeSelection(nextEp) }
@@ -707,14 +709,15 @@ private fun KAnimeShell(
         settingsBadgeCount
     ) {
         listOf(
-            KanimeNavItem(NavTab.HOME.name, homeLabel, Icons.Filled.Home, Icons.Outlined.Home),
-            KanimeNavItem(NavTab.EXPLORE.name, exploreLabel, Icons.Filled.Explore, Icons.Outlined.Explore),
-            KanimeNavItem(NavTab.SCHEDULE.name, scheduleLabel, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
+            KanimeNavItem(NavTab.HOME.name, homeLabel, Icons.Filled.Home, Icons.Outlined.Home, iconTint = IconTint.GREEN),
+            KanimeNavItem(NavTab.EXPLORE.name, exploreLabel, Icons.Filled.Explore, Icons.Outlined.Explore, iconTint = IconTint.TEAL),
+            KanimeNavItem(NavTab.SCHEDULE.name, scheduleLabel, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, iconTint = IconTint.AMBER),
             KanimeNavItem(
                 id = NavTab.WATCHLIST.name,
                 label = libraryLabel,
                 selectedIcon = Icons.Filled.Bookmark,
                 unselectedIcon = Icons.Outlined.BookmarkBorder,
+                iconTint = IconTint.ROSE,
                 badgeCount = libraryBadgeCount,
                 isBadgeError = libraryBadgeIsError
             ),
@@ -723,6 +726,7 @@ private fun KAnimeShell(
                 label = settingsLabel,
                 selectedIcon = Icons.Filled.Settings,
                 unselectedIcon = Icons.Outlined.Settings,
+                iconTint = IconTint.INDIGO,
                 badgeCount = settingsBadgeCount
             )
         )
@@ -770,7 +774,7 @@ private fun KAnimeShell(
                             Icon(
                                 imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                 contentDescription = stringResource(R.string.action_toggle_theme),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (isDarkTheme) IconTint.AMBER.color else IconTint.INDIGO.color,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -858,7 +862,7 @@ private fun KAnimeShell(
                                     Icon(
                                         imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                         contentDescription = stringResource(R.string.action_toggle_theme),
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        tint = if (isDarkTheme) IconTint.AMBER.color else IconTint.INDIGO.color
                                     )
                                 }
                             }

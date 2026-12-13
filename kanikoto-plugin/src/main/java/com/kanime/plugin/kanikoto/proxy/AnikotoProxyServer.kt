@@ -61,6 +61,7 @@ object AnikotoProxyServer {
     private const val MAX_SEGMENT_ENTRIES = 50_000
     private const val MAX_PREFIX_SCAN_BYTES = 4096
     private const val MAX_PRIMARY_ATTEMPTS = 4
+    private const val MAX_ADAPTIVE_COMBOS = 16
     private const val DEAD_FALLBACK_TTL_MS = 5 * 60_000L
     private const val TS_SYNC_BYTE = 0x47.toByte()
     private const val TS_PACKET_SIZE = 188
@@ -80,7 +81,8 @@ object AnikotoProxyServer {
         val encKey: String? = null,
         val encIv: String? = null,
         val fallbackHost: String? = null,
-        val ext: String = "ts"
+        val ext: String = "ts",
+        val mirror: VidstreamMirror? = null
     )
 
     internal data class ContainerProbeResult(
@@ -101,6 +103,9 @@ object AnikotoProxyServer {
     private val targets = ConcurrentHashMap<String, Target>()
     private val targetKeyToId = ConcurrentHashMap<String, String>()
     private val deadFallbackHosts = ConcurrentHashMap<String, Long>()
+    private val refererAlternatives = ConcurrentHashMap<String, List<String>>()
+    private val winningVariant = ConcurrentHashMap<String, Int>()
+    private val cdnSecrets = ConcurrentHashMap<String, List<String>>()
     private val manifestOrder = ConcurrentLinkedQueue<Pair<String, String>>()
     private val subtitleOrder = ConcurrentLinkedQueue<Pair<String, String>>()
     private val segmentOrder = ConcurrentLinkedQueue<Pair<String, String>>()
@@ -193,14 +198,23 @@ object AnikotoProxyServer {
         }
     }
 
-    fun registerMasterPlaylist(
+    internal fun registerMasterPlaylist(
         masterUrl: String,
         referer: String,
         encKey: String? = null,
         encIv: String? = null,
-        fallbackHost: String? = null
+        fallbackHost: String? = null,
+        altReferers: List<String> = emptyList(),
+        cdnTokenSecrets: List<String> = emptyList(),
+        mirror: VidstreamMirror? = null
     ): String {
         val port = ensureStarted()
+        if (referer.isNotBlank() && cdnTokenSecrets.isNotEmpty()) {
+            cdnSecrets[referer] = cdnTokenSecrets.filter { it.isNotBlank() }.distinct()
+        }
+        if (referer.isNotBlank() && altReferers.isNotEmpty()) {
+            refererAlternatives[referer] = altReferers.filter { it.isNotBlank() && it != referer }.distinct()
+        }
         val id = registerTarget(
             Target(
                 kind = TargetKind.MANIFEST,
@@ -209,14 +223,15 @@ object AnikotoProxyServer {
                 encKey = encKey,
                 encIv = encIv,
                 fallbackHost = fallbackHost,
-                ext = "m3u8"
+                ext = "m3u8",
+                mirror = mirror
             )
         )
         return "http://127.0.0.1:$port/m/$id.m3u8"
     }
 
     private fun registerTarget(target: Target): String {
-        val compositeKey = "${target.kind}|${target.url}|${target.referer}|${target.ext}"
+        val compositeKey = "${target.kind}|${target.url}|${target.referer}|${target.ext}|${target.mirror}"
         targetKeyToId[compositeKey]?.let { existingId ->
             if (targets.containsKey(existingId)) {
                 return existingId
@@ -244,6 +259,9 @@ object AnikotoProxyServer {
 
     internal fun clearRegistryForTest() {
         targets.clear()
+        refererAlternatives.clear()
+        winningVariant.clear()
+        cdnSecrets.clear()
         targetKeyToId.clear()
         deadFallbackHosts.clear()
         manifestOrder.clear()
@@ -337,6 +355,99 @@ object AnikotoProxyServer {
             headers["Range"] = rangeHeader
         }
         return headers
+    }
+
+    private fun stripHeaders(headers: Map<String, String>, vararg names: String): Map<String, String> {
+        val drop = names.map { it.lowercase() }.toSet()
+        return headers.filterKeys { it.lowercase() !in drop }
+    }
+
+    private fun headerVariants(
+        url: String,
+        referer: String,
+        accept: String,
+        rangeHeader: String?
+    ): List<Map<String, String>> {
+        val out = LinkedHashSet<Map<String, String>>()
+        out.add(buildUpstreamHeaders(referer, accept, rangeHeader))
+        out.add(stripHeaders(buildUpstreamHeaders(referer, accept, rangeHeader), "Origin"))
+        for (alt in refererAlternatives[referer].orEmpty()) {
+            out.add(buildUpstreamHeaders(alt, accept, rangeHeader))
+            out.add(stripHeaders(buildUpstreamHeaders(alt, accept, rangeHeader), "Origin"))
+        }
+        val selfOrigin = runCatching {
+            val u = URI(url)
+            "${u.scheme}://${u.host}/"
+        }.getOrNull()
+        if (!selfOrigin.isNullOrBlank()) {
+            out.add(buildUpstreamHeaders(selfOrigin, accept, rangeHeader))
+        }
+        out.add(stripHeaders(buildUpstreamHeaders(referer, accept, rangeHeader), "Referer", "Origin"))
+        return out.toList()
+    }
+
+    private fun openAdaptive(
+        activeFetcher: AnikotoProxyFetcher,
+        target: Target,
+        accept: String,
+        rangeHeader: String?,
+        fresh: Boolean
+    ): AnikotoUpstreamResponse {
+        if (target.kind == TargetKind.SEGMENT && target.mirror != null) {
+            val headers = buildUpstreamHeaders(target.referer, accept, rangeHeader)
+            fun openSegment(url: String): AnikotoUpstreamResponse? {
+                val response = try {
+                    activeFetcher.open(url, if (fresh) withFreshConnectionHeader(headers) else headers)
+                } catch (_: IOException) {
+                    return null
+                }
+                if (response.code in 200..299) return response
+                response.close()
+                return null
+            }
+
+            // Keep the original query intact. A different CDN may need a different
+            // filename, so consult its playlist before the generic host retries.
+            val mirror = target.mirror
+            val cached = runCatching { mirror.find(target.url, cachedOnly = true) }.getOrNull()
+            if (cached != null) openSegment(cached)?.let { return it }
+            openSegment(target.url)?.let { return it }
+            if (cached == null) {
+                val alternate = runCatching { mirror.find(target.url, cachedOnly = false) }.getOrNull()
+                if (alternate != null) openSegment(alternate)?.let {
+                    Log.i(TAG, "Recovered Vidstream segment from the alternate playlist")
+                    return it
+                }
+            }
+        }
+        val variants = headerVariants(target.url, target.referer, accept, rangeHeader)
+            .map { if (fresh) withFreshConnectionHeader(it) else it }
+        val signedUrls = cdnSecrets[target.referer].orEmpty()
+            .map { AnikotoStreamCrypto.refreshMegaPlayToken(target.url, it) }
+            .filter { it != target.url }
+            .distinct()
+        val urls = signedUrls + target.url
+        val combos = ArrayList<Pair<String, Map<String, String>>>()
+        for (u in urls) for (h in variants) combos.add(u to h)
+        val host = runCatching { URI(target.url).host.orEmpty() }.getOrDefault("")
+        val key = "$host|${target.referer}|${signedUrls.size}"
+        val start = (winningVariant[key] ?: 0).coerceIn(0, combos.lastIndex)
+        val order = listOf(start) + combos.indices.filter { it != start }.take(MAX_ADAPTIVE_COMBOS - 1)
+        var firstDenied: AnikotoUpstreamResponse? = null
+        for (idx in order) {
+            val (url, headers) = combos[idx]
+            val resp = openWithFallback(activeFetcher, url, headers, target.fallbackHost)
+            if (resp.code != 403 && resp.code != 401) {
+                if (resp.code in 200..299 && winningVariant.put(key, idx) != idx && idx != 0) {
+                    Log.w(TAG, "host $host accepted combo #$idx (signed=${url != target.url}) headers=${headers.keys}")
+                }
+                firstDenied?.close()
+                return resp
+            }
+            if (firstDenied == null) firstDenied = resp else resp.close()
+        }
+        Log.w(TAG, "denied (${firstDenied?.code}) ${target.url.substringBefore('?')} secrets=${signedUrls.size} combos=${order.size}")
+        return firstDenied!!
     }
 
     private fun isUnresolvableHost(error: Throwable?): Boolean {
@@ -459,15 +570,12 @@ object AnikotoProxyServer {
         }
         var resp: AnikotoUpstreamResponse? = null
         try {
-            val baseHeaders = buildUpstreamHeaders(
-                referer = target.referer,
-                accept = "application/vnd.apple.mpegurl,application/x-mpegURL,*/*"
-            )
             var rawBytes: ByteArray? = null
             var lastReadErr: IOException? = null
             for (readAttempt in 0..1) {
-                val headers = if (readAttempt == 0) baseHeaders else withFreshConnectionHeader(baseHeaders)
-                val opened = openWithFallback(activeFetcher, target.url, headers, target.fallbackHost)
+                val opened = openAdaptive(
+                    activeFetcher, target, "application/vnd.apple.mpegurl,application/x-mpegURL,*/*", null, fresh = readAttempt > 0
+                )
                 if (opened.code !in 200..299) {
                     resp = opened
                     sendSimple(output, 502, "Upstream HTTP ${opened.code}")
@@ -511,7 +619,8 @@ object AnikotoProxyServer {
                 encKey = target.encKey,
                 encIv = target.encIv,
                 fallbackHost = target.fallbackHost,
-                proxyPort = port
+                proxyPort = port,
+                mirror = target.mirror
             )
             val bodyBytes = rewritten.toByteArray(Charsets.UTF_8)
             val header = "HTTP/1.1 200 OK\r\n" +
@@ -556,7 +665,8 @@ object AnikotoProxyServer {
         encKey: String?,
         encIv: String?,
         fallbackHost: String?,
-        proxyPort: Int
+        proxyPort: Int,
+        mirror: VidstreamMirror? = null
     ): String {
         val lines = manifest.lines()
         val hasInitMap = lines.any { it.trim().startsWith("#EXT-X-MAP:") }
@@ -606,12 +716,12 @@ object AnikotoProxyServer {
                 val cleanPath = resolved.substringBefore('?').substringBefore('#').lowercase()
                 val proxiedUrl = if (expectVariantUri || cleanPath.endsWith(".m3u8")) {
                     val childId = registerTarget(
-                        Target(TargetKind.MANIFEST, resolved, referer, encKey, encIv, fallbackHost, "m3u8")
+                        Target(TargetKind.MANIFEST, resolved, referer, encKey, encIv, fallbackHost, "m3u8", mirror)
                     )
                     "http://127.0.0.1:$proxyPort/m/$childId.m3u8"
                 } else {
                     val segId = registerTarget(
-                        Target(TargetKind.SEGMENT, resolved, referer, fallbackHost = fallbackHost, ext = segExt)
+                        Target(TargetKind.SEGMENT, resolved, referer, fallbackHost = fallbackHost, ext = segExt, mirror = mirror)
                     )
                     "http://127.0.0.1:$proxyPort/seg/$segId.$segExt"
                 }
@@ -676,9 +786,8 @@ object AnikotoProxyServer {
         var resp: AnikotoUpstreamResponse? = null
         var headersSent = false
         try {
-            val baseHeaders = buildUpstreamHeaders(referer = target.referer, accept = "*/*", rangeHeader = rangeHeader)
             if (!rangeHeader.isNullOrBlank() || headOnly) {
-                resp = openWithFallback(activeFetcher, target.url, baseHeaders, target.fallbackHost)
+                resp = openAdaptive(activeFetcher, target, "*/*", rangeHeader, fresh = false)
                 if (resp.code !in 200..299) {
                     sendSimple(output, resp.code.coerceAtLeast(400), "Upstream HTTP ${resp.code}")
                     return
@@ -737,8 +846,7 @@ object AnikotoProxyServer {
             var openedResp: AnikotoUpstreamResponse? = null
             var prefixErr: IOException? = null
             for (readAttempt in 0..1) {
-                val headers = if (readAttempt == 0) baseHeaders else withFreshConnectionHeader(baseHeaders)
-                val candidate = openWithFallback(activeFetcher, target.url, headers, target.fallbackHost)
+                val candidate = openAdaptive(activeFetcher, target, "*/*", rangeHeader, fresh = readAttempt > 0)
                 if (candidate.code !in 200..299) {
                     resp = candidate
                     sendSimple(output, candidate.code.coerceAtLeast(400), "Upstream HTTP ${candidate.code}")

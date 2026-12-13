@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -123,6 +124,8 @@ fun KanimeCard(
     containerColor: Color = KanimeCardDefaults.containerColor,
     border: BorderStroke? = KanimeCardDefaults.border(),
     role: Role = Role.Button,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     content: @Composable () -> Unit
 ) {
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
@@ -152,15 +155,21 @@ fun KanimeCard(
         border = border
     ) {
         if (onClick != null) {
+            val indication = ripple(color = MaterialTheme.colorScheme.primary)
+            val tapModifier = if (onLongClick == null) {
+                Modifier.clickable(interactionSource, indication, role = role, onClick = onClick)
+            } else {
+                Modifier.combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = indication,
+                    role = role,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = onLongClickLabel,
+                    onClick = onClick
+                )
+            }
             Box(
-                modifier = Modifier
-                    .clip(shape)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = ripple(color = MaterialTheme.colorScheme.primary),
-                        role = role,
-                        onClick = onClick
-                    ),
+                modifier = Modifier.clip(shape).then(tapModifier),
                 propagateMinConstraints = true
             ) {
                 content()

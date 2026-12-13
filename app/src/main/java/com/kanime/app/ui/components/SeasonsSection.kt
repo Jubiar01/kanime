@@ -52,6 +52,7 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.model.AnimeSeasonEntry
 import com.kanime.app.ui.theme.ChristmasCardStyle
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -148,7 +149,7 @@ private fun FranchiseEntriesSection(
                 Icon(
                     imageVector = if (showPosters) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                     contentDescription = if (showPosters) compactContentDescription else postersContentDescription,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = IconTint.INDIGO.color
                 )
             }
         }

@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.kanime.app.R
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -91,7 +92,7 @@ fun EpisodeCountdownChip(
             Icon(
                 imageVector = Icons.Default.Schedule,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                tint = IconTint.AMBER.color,
                 modifier = Modifier.size(13.dp)
             )
             Text(
@@ -378,7 +379,7 @@ private fun UpcomingEpisodeThumbnail(
                 Icon(
                     imageVector = Icons.Default.Schedule,
                     contentDescription = null,
-                    tint = scrimBadgeFg,
+                    tint = IconTint.AMBER.onVideo,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -511,7 +512,7 @@ private fun UpcomingReleaseDateBanner(
             Icon(
                 imageVector = Icons.Default.CalendarToday,
                 contentDescription = null,
-                tint = colorScheme.primary,
+                tint = IconTint.AMBER.color,
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .size(16.dp)
@@ -549,7 +550,7 @@ private fun UpcomingCountdownTimerStrip(
                 Icon(
                     imageVector = Icons.Default.Schedule,
                     contentDescription = null,
-                    tint = colorScheme.onPrimaryContainer,
+                    tint = IconTint.AMBER.color,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))

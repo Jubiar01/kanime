@@ -78,6 +78,7 @@ import coil3.compose.AsyncImage
 import com.kanime.app.R
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.WatchHistoryEntry
+import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.download.DownloadLibraryEntry
 import com.kanime.app.data.download.computeDownloadFraction
@@ -91,6 +92,7 @@ import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.components.LocalKanimeSnackbar
 import com.kanime.app.ui.components.RevealEpisodeButton
+import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
@@ -313,6 +315,7 @@ internal fun WatchlistScreenContent(
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
                                 contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -339,12 +342,14 @@ internal fun WatchlistScreenContent(
                     KanimeFilterChip(
                         label = stringResource(R.string.library_saved),
                         leadingIcon = Icons.Default.Bookmark,
+                        iconTint = IconTint.ROSE,
                         selected = activeTab == LibraryTab.SAVED,
                         onClick = { switchTab(LibraryTab.SAVED) }
                     )
                     KanimeFilterChip(
                         label = stringResource(R.string.library_history),
                         leadingIcon = Icons.Default.History,
+                        iconTint = IconTint.INDIGO,
                         selected = activeTab == LibraryTab.HISTORY,
                         onClick = { switchTab(LibraryTab.HISTORY) }
                     )
@@ -356,6 +361,7 @@ internal fun WatchlistScreenContent(
                     KanimeFilterChip(
                         label = downloadsLabel,
                         leadingIcon = Icons.Default.Download,
+                        iconTint = IconTint.GREEN,
                         selected = activeTab == LibraryTab.DOWNLOADS,
                         onClick = { switchTab(LibraryTab.DOWNLOADS) }
                     )
@@ -374,7 +380,7 @@ internal fun WatchlistScreenContent(
                         Icon(
                             imageVector = Icons.Default.DeleteSweep,
                             contentDescription = stringResource(R.string.action_clear),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -442,6 +448,7 @@ internal fun WatchlistScreenContent(
                                                 Icon(
                                                     imageVector = Icons.Default.Bookmark,
                                                     contentDescription = stringResource(R.string.cd_remove_watchlist),
+                                                    tint = IconTint.ROSE.on(badgeBg),
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
@@ -454,6 +461,13 @@ internal fun WatchlistScreenContent(
                 }
 
                 LibraryTab.HISTORY -> {
+                    val watchedKeys by WatchHistoryStore.watchedEpisodeKeysFlow.collectAsStateWithLifecycle()
+                    val completedBySeries = remember(watchedKeys) {
+                        watchedKeys.groupBy(
+                            keySelector = { it.substringBeforeLast(':') },
+                            valueTransform = { it.substringAfterLast(':').toIntOrNull() }
+                        ).mapValues { (_, numbers) -> episodeRanges(numbers.filterNotNull().sorted()) }
+                    }
                     if (historyItems.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -493,6 +507,7 @@ internal fun WatchlistScreenContent(
                             ) { entry ->
                                 WatchHistoryCard(
                                     entry = entry,
+                                    completedEpisodes = completedBySeries[entry.anime.id].orEmpty(),
                                     onResumeClick = { onResumeHistory(entry) },
                                     onDetailsClick = { onOpenAnime(entry.anime) },
                                     onRemoveClick = { onRemoveHistory(entry.anime.id) }
@@ -561,6 +576,7 @@ internal fun WatchlistScreenContent(
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = null,
+                                        tint = IconTint.TEAL.color,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -812,6 +828,7 @@ private fun DownloadedEpisodeCard(
                                     Icon(
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = stringResource(R.string.action_play),
+                                        tint = IconTint.onPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -935,7 +952,7 @@ private fun DownloadedEpisodeCard(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = stringResource(R.string.cd_delete_download),
-                            tint = colorScheme.onSurfaceVariant,
+                            tint = IconTint.CORAL.color,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -946,7 +963,7 @@ private fun DownloadedEpisodeCard(
                         Icon(
                             imageVector = Icons.Outlined.Info,
                             contentDescription = stringResource(R.string.action_details),
-                            tint = colorScheme.onSurfaceVariant,
+                            tint = IconTint.BLUE.color,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -981,6 +998,7 @@ private fun DownloadedEpisodeCard(
 @Composable
 private fun WatchHistoryCard(
     entry: WatchHistoryEntry,
+    completedEpisodes: String,
     onResumeClick: () -> Unit,
     onDetailsClick: () -> Unit,
     onRemoveClick: () -> Unit
@@ -1029,7 +1047,8 @@ private fun WatchHistoryCard(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
-                                contentDescription = stringResource(R.string.action_resume),
+                                contentDescription = stringResource(if (entry.isNearlyFinished) R.string.action_replay else R.string.action_resume),
+                                tint = IconTint.CORAL.color,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -1052,7 +1071,7 @@ private fun WatchHistoryCard(
                     )
                 }
 
-                if (entry.durationMs > 0L) {
+                if (entry.durationMs > 0L || entry.manuallyCompleted) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -1085,7 +1104,11 @@ private fun WatchHistoryCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                val completion = if (completedEpisodes.isNotBlank()) {
+                    stringResource(R.string.history_completed_episodes, completedEpisodes)
+                } else null
                 val progressLabel = when {
+                    entry.isNearlyFinished && completion != null -> completion
                     entry.isNearlyFinished -> stringResource(R.string.history_completed)
                     entry.positionMs > 0L && entry.durationMs > 0L ->
                         "${formatDurationMs(entry.positionMs)} / ${formatDurationMs(entry.durationMs)}"
@@ -1096,9 +1119,18 @@ private fun WatchHistoryCard(
                     text = "$progressLabel · ${formatRelativeTime(entry.watchedAtMs)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (entry.isNearlyFinished) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!entry.isNearlyFinished && completion != null) {
+                    Text(
+                        text = completion,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Column(
@@ -1112,7 +1144,7 @@ private fun WatchHistoryCard(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = stringResource(R.string.cd_remove_history),
-                        tint = colorScheme.onSurfaceVariant,
+                        tint = IconTint.CORAL.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1123,12 +1155,24 @@ private fun WatchHistoryCard(
                     Icon(
                         imageVector = Icons.Outlined.Info,
                         contentDescription = stringResource(R.string.action_details),
-                        tint = colorScheme.onSurfaceVariant,
+                        tint = IconTint.BLUE.color,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
+    }
+}
+
+private fun episodeRanges(numbers: List<Int>): String = buildString {
+    var i = 0
+    while (i < numbers.size) {
+        if (isNotEmpty()) append(", ")
+        val start = numbers[i]
+        append(start)
+        while (i < numbers.lastIndex && numbers[i + 1] == numbers[i] + 1) i++
+        if (numbers[i] != start) append("–").append(numbers[i])
+        i++
     }
 }
 
