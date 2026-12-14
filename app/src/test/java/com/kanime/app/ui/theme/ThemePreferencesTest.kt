@@ -7,14 +7,26 @@ import org.junit.Test
 class ThemePreferencesTest {
 
     @Test
-    fun dynamicColorDefaultsToEnabledAndThemeModeDefaultsToSystem() {
+    fun freshInstallUsesClassicWithDynamicColorAndSystemBrightness() {
         assertTrue(ThemePreferences.dynamicColorFlow.value)
+        assertEquals(ThemeStyle.CLASSIC, ThemePreferences.themeStyleFlow.value)
         assertEquals(ThemeMode.SYSTEM, ThemePreferences.themeModeFlow.value)
     }
 
     @Test
-    fun christmasThemeDefaultsToOff() {
-        // The festive palette + snowfall must be strictly opt-in from Settings > Appearance.
-        assertTrue(!ThemePreferences.christmasThemeFlow.value)
+    fun themeStylesRoundTripAndUnknownValuesFallBackToClassic() {
+        for (style in ThemeStyle.entries) {
+            assertEquals(style, ThemeStyle.fromId(style.id))
+        }
+        assertEquals(ThemeStyle.CLASSIC, ThemeStyle.fromId("unknown"))
+    }
+
+    @Test
+    fun legacyChristmasIsRespectedUntilAnExplicitStyleIsSaved() {
+        assertEquals(ThemeStyle.CHRISTMAS, ThemeStyle.fromId(null, legacyChristmas = true))
+        assertEquals(ThemeStyle.CLASSIC, ThemeStyle.fromId(null, legacyChristmas = false))
+        assertEquals(ThemeStyle.FROSTED_GLASS, ThemeStyle.fromId("frosted_glass", legacyChristmas = true))
+        assertEquals(ThemeStyle.CLASSIC, ThemeStyle.fromId("default", legacyChristmas = true))
+        assertEquals(ThemeStyle.LIQUID_GLASS, ThemeStyle.fromId("liquid_glass", legacyChristmas = true))
     }
 }

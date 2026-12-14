@@ -1,5 +1,6 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.components.KanimeChoiceGroup
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeOutlinedButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -8,10 +9,7 @@ import com.kanime.app.ui.components.KanimeTonalIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,8 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,13 +32,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -66,7 +62,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NotificationImportant
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiOff
@@ -81,10 +76,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -97,7 +98,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -106,7 +110,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -123,6 +126,7 @@ import com.kanime.app.data.watchtogether.WatchTogetherReactionEvent
 import com.kanime.app.data.watchtogether.WatchTogetherRoomState
 import com.kanime.app.data.watchtogether.WatchTogetherUiState
 import com.kanime.app.data.watchtogether.voice.WatchTogetherRttBucket
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePeerLink
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePhase
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceState
 import com.kanime.app.ui.theme.GeistFontFamily
@@ -130,14 +134,10 @@ import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
 import kotlinx.coroutines.delay
-import java.util.Locale
-import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import kotlin.math.sin
 
-/** Landscape chat side-panel width. */
-private val SIDE_CHAT_WIDTH = 280.dp
-/** Portrait inline chat panel height. */
-private val INLINE_CHAT_HEIGHT = 280.dp
+private val BINARY_OPTIONS = listOf(false, true)
 
 @Composable
 internal fun WatchTogetherSheetContent(
@@ -150,8 +150,9 @@ internal fun WatchTogetherSheetContent(
     onShareCode: (String) -> Unit,
     onClearError: () -> Unit,
     // --- v1.5 callbacks (all optional so callers can opt in per surface) ---
-    onSendChat: (String) -> Unit = {},
+    onSendChat: (String) -> Boolean = { false },
     onSetChatPanelOpen: (Boolean) -> Unit = {},
+    onVoicePanelVisible: (Boolean) -> Unit = {},
     onToggleDnd: () -> Unit = {},
     onConnectAudio: () -> Unit = {},
     onDisconnectAudio: () -> Unit = {},
@@ -162,88 +163,89 @@ internal fun WatchTogetherSheetContent(
     onRequestEpisodeChange: () -> Unit = {},
     onApproveEpisodeRequest: () -> Unit = {},
     onDismissEpisodeRequest: () -> Unit = {},
-    onRequestMicPermission: () -> Unit = {},
 ) {
     val activeRoom = uiState.activeRoom
     if (activeRoom != null) {
-        // Collapsed chat state; collapsing arms the unread badge via the store.
-        var chatOpen by rememberSaveable { mutableStateOf(false) }
-        LaunchedEffect(chatOpen, uiState.dndMode) {
-            onSetChatPanelOpen(chatOpen && !uiState.dndMode)
-        }
-
-        if (isWide && chatOpen && !uiState.dndMode) {
-            // Landscape: chat renders as a side panel next to the room panel.
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    ActiveWatchTogetherPanel(
-                        room = activeRoom,
-                        connectionState = uiState.connectionState,
-                        isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting,
-                        reconnectAttempt = (uiState.phase as? WatchTogetherPhase.Reconnecting)?.attempt ?: 0,
-                        chatOpen = chatOpen,
-                        unreadChatCount = uiState.unreadChatCount,
-                        dndMode = uiState.dndMode,
-                        voice = uiState.voice,
-                        pendingEpisodeRequest = uiState.pendingEpisodeRequest,
-                        chatMessages = uiState.chatMessages,
-                        onSendChat = onSendChat,
-                        onToggleChatOpen = { chatOpen = !chatOpen },
-                        onToggleDnd = onToggleDnd,
-                        onConnectAudio = onConnectAudio,
-                        onDisconnectAudio = onDisconnectAudio,
-                        onToggleMicMuted = onToggleMicMuted,
-                        onSetPttActive = onSetPttActive,
-                        onToggleSpeaker = onToggleSpeaker,
-                        onSetPushToTalk = onSetPushToTalk,
-                        onRequestMicPermission = onRequestMicPermission,
-                        onRequestEpisodeChange = onRequestEpisodeChange,
-                        onApproveEpisodeRequest = onApproveEpisodeRequest,
-                        onDismissEpisodeRequest = onDismissEpisodeRequest,
-                        onCopyCode = { onCopyCode(activeRoom.code) },
-                        onShareCode = { onShareCode(activeRoom.code) },
-                        onLeaveRoom = onLeaveRoom,
-                    )
+        val roomCode = activeRoom.code
+        var chatSelected by rememberSaveable(roomCode) { mutableStateOf(false) }
+        val roomScroll = rememberScrollState()
+        // Keep unsent text in memory only, including while switching between room and chat.
+        val draft = remember(roomCode) { mutableStateOf("") }
+        val panelVisibility by rememberUpdatedState(onSetChatPanelOpen)
+        val voiceVisibility by rememberUpdatedState(onVoicePanelVisible)
+        val reconnecting = uiState.phase is WatchTogetherPhase.Reconnecting ||
+            uiState.connectionState != WatchTogetherConnectionState.CONNECTED
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val split = isWide && maxWidth >= 584.dp && LocalDensity.current.fontScale < 1.3f
+            val showChat = !uiState.dndMode && (split || chatSelected)
+            if (showChat) {
+                DisposableEffect(roomCode) {
+                    panelVisibility(true)
+                    onDispose { panelVisibility(false) }
                 }
-                WatchTogetherChatPanel(
-                    messages = uiState.chatMessages,
-                    inputEnabled = true,
-                    onSend = onSendChat,
-                    modifier = Modifier.width(SIDE_CHAT_WIDTH),
-                )
             }
-        } else {
-            ActiveWatchTogetherPanel(
-                room = activeRoom,
-                connectionState = uiState.connectionState,
-                isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting,
-                reconnectAttempt = (uiState.phase as? WatchTogetherPhase.Reconnecting)?.attempt ?: 0,
-                chatOpen = chatOpen,
-                unreadChatCount = uiState.unreadChatCount,
-                dndMode = uiState.dndMode,
-                voice = uiState.voice,
-                pendingEpisodeRequest = uiState.pendingEpisodeRequest,
-                chatMessages = uiState.chatMessages,
-                onSendChat = onSendChat,
-                onToggleChatOpen = { chatOpen = !chatOpen },
-                onToggleDnd = onToggleDnd,
-                onConnectAudio = onConnectAudio,
-                onDisconnectAudio = onDisconnectAudio,
-                onToggleMicMuted = onToggleMicMuted,
-                onSetPttActive = onSetPttActive,
-                onToggleSpeaker = onToggleSpeaker,
-                onSetPushToTalk = onSetPushToTalk,
-                onRequestMicPermission = onRequestMicPermission,
-                onRequestEpisodeChange = onRequestEpisodeChange,
-                onApproveEpisodeRequest = onApproveEpisodeRequest,
-                onDismissEpisodeRequest = onDismissEpisodeRequest,
-                onCopyCode = { onCopyCode(activeRoom.code) },
-                onShareCode = { onShareCode(activeRoom.code) },
-                onLeaveRoom = onLeaveRoom,
-            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!split && !uiState.dndMode) {
+                    KanimeChoiceGroup(
+                        options = BINARY_OPTIONS,
+                        selectedOption = chatSelected,
+                        onSelect = { chatSelected = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        equalWidths = true,
+                        icon = { if (it) Icons.Rounded.ChatBubble else Icons.Rounded.Group },
+                    ) { chat ->
+                        when {
+                            !chat -> stringResource(R.string.watch_together_room_tab)
+                            uiState.unreadChatCount > 0 -> stringResource(
+                                R.string.watch_together_chat_unread, uiState.unreadChatCount,
+                            )
+                            else -> stringResource(R.string.watch_together_chat_tab)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!showChat || split) {
+                        DisposableEffect(roomCode) {
+                            voiceVisibility(true)
+                            onDispose { voiceVisibility(false) }
+                        }
+                        ActiveWatchTogetherPanel(
+                            modifier = Modifier.weight(1f).verticalScroll(roomScroll),
+                            room = activeRoom,
+                            connectionState = uiState.connectionState,
+                            isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting,
+                            reconnectAttempt = (uiState.phase as? WatchTogetherPhase.Reconnecting)?.attempt ?: 0,
+                            dndMode = uiState.dndMode,
+                            voice = uiState.voice,
+                            voiceParticipantCount = uiState.voiceParticipantCount,
+                            pendingEpisodeRequest = uiState.pendingEpisodeRequest,
+                            onToggleDnd = onToggleDnd,
+                            onConnectAudio = onConnectAudio,
+                            onDisconnectAudio = onDisconnectAudio,
+                            onToggleMicMuted = onToggleMicMuted,
+                            onSetPttActive = onSetPttActive,
+                            onToggleSpeaker = onToggleSpeaker,
+                            onSetPushToTalk = onSetPushToTalk,
+                            onRequestEpisodeChange = onRequestEpisodeChange,
+                            onApproveEpisodeRequest = onApproveEpisodeRequest,
+                            onDismissEpisodeRequest = onDismissEpisodeRequest,
+                            onCopyCode = { onCopyCode(roomCode) },
+                            onShareCode = { onShareCode(roomCode) },
+                            onLeaveRoom = onLeaveRoom,
+                        )
+                    }
+                    if (showChat) {
+                        WatchTogetherChatPanel(
+                            messages = uiState.chatMessages,
+                            inputEnabled = !reconnecting,
+                            draft = draft,
+                            onSend = onSendChat,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     } else {
         LobbyWatchTogetherPanel(
@@ -264,59 +266,45 @@ private fun LobbyWatchTogetherPanel(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val isJoining = uiState.phase is WatchTogetherPhase.Joining
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Create, 1 = Join
+    var joiningExisting by rememberSaveable { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
     var nickname by rememberSaveable(uiState.nickname) { mutableStateOf(uiState.nickname) }
     var joinCode by rememberSaveable(uiState.lastJoinCode) { mutableStateOf(uiState.lastJoinCode) }
     var relayUrl by rememberSaveable(uiState.relayUrl) { mutableStateOf(uiState.relayUrl) }
     var showServerField by rememberSaveable { mutableStateOf(false) }
 
+    val canSubmit = !isJoining && (!joiningExisting || joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH)
+    fun submit() {
+        if (!canSubmit) return
+        focus.clearFocus()
+        if (joiningExisting) onJoinRoom(joinCode, nickname, relayUrl) else onCreateRoom(nickname, relayUrl)
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            color = colorScheme.surfaceContainer,
-            shape = PillShape,
-            border = BorderStroke(0.7.dp, colorScheme.outlineVariant.copy(alpha = 0.25f)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                listOf(
-                    stringResource(R.string.watch_together_create_tab),
-                    stringResource(R.string.watch_together_join_tab),
-                ).forEachIndexed { idx, label ->
-                    val selected = selectedTab == idx
-                    Surface(
-                        onClick = {
-                            selectedTab = idx
-                            onClearError()
-                        },
-                        color = if (selected) colorScheme.primaryContainer else Color.Transparent,
-                        shape = PillShape,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 9.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        }
-                    }
+        KanimeChoiceGroup(
+            options = BINARY_OPTIONS,
+            selectedOption = joiningExisting,
+            onSelect = {
+                if (!isJoining) {
+                    joiningExisting = it
+                    onClearError()
                 }
-            }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            equalWidths = true,
+        ) { join ->
+            stringResource(if (join) R.string.watch_together_join_tab else R.string.watch_together_create_tab)
         }
+        Text(
+            text = stringResource(
+                if (joiningExisting) R.string.watch_together_join_help else R.string.watch_together_create_help,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = colorScheme.onSurfaceVariant,
+        )
 
         OutlinedTextField(
             value = nickname,
@@ -331,13 +319,14 @@ private fun LobbyWatchTogetherPanel(
             enabled = !isJoining,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Words,
-                imeAction = if (selectedTab == 0) ImeAction.Done else ImeAction.Next,
+                imeAction = if (joiningExisting) ImeAction.Next else ImeAction.Done,
             ),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (selectedTab == 1) {
+        if (joiningExisting) {
             OutlinedTextField(
                 value = joinCode,
                 onValueChange = { raw ->
@@ -347,7 +336,15 @@ private fun LobbyWatchTogetherPanel(
                 label = { Text(stringResource(R.string.watch_together_code_label)) },
                 placeholder = { Text(stringResource(R.string.watch_together_code_hint)) },
                 supportingText = {
-                    Text(stringResource(R.string.watch_together_code_supporting))
+                    Text(
+                        stringResource(
+                            if (joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH) {
+                                R.string.watch_together_code_ready
+                            } else {
+                                R.string.watch_together_code_supporting
+                            },
+                        ),
+                    )
                 },
                 singleLine = true,
                 enabled = !isJoining,
@@ -360,13 +357,7 @@ private fun LobbyWatchTogetherPanel(
                     capitalization = KeyboardCapitalization.Characters,
                     imeAction = ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        if (joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH && !isJoining) {
-                            onJoinRoom(joinCode, nickname, relayUrl)
-                        }
-                    },
-                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -376,7 +367,8 @@ private fun LobbyWatchTogetherPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { showServerField = !showServerField }
+                .clickable(enabled = !isJoining) { showServerField = !showServerField }
+                .heightIn(min = 44.dp)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -423,7 +415,11 @@ private fun LobbyWatchTogetherPanel(
                 )
                 if (relayUrl != WatchTogetherClient.DEFAULT_RELAY_URL) {
                     KanimeTextButton(
-                        onClick = { relayUrl = WatchTogetherClient.DEFAULT_RELAY_URL },
+                        onClick = {
+                            relayUrl = WatchTogetherClient.DEFAULT_RELAY_URL
+                            onClearError()
+                        },
+                        enabled = !isJoining,
                         modifier = Modifier.align(Alignment.End),
                     ) {
                         Text(stringResource(R.string.watch_together_relay_reset))
@@ -448,16 +444,9 @@ private fun LobbyWatchTogetherPanel(
             }
         }
 
-        val ctaEnabled = if (selectedTab == 0) !isJoining else (!isJoining && joinCode.length == WatchTogetherProtocol.ROOM_CODE_LENGTH)
         KanimeFilledButton(
-            onClick = {
-                if (selectedTab == 0) {
-                    onCreateRoom(nickname, relayUrl)
-                } else {
-                    onJoinRoom(joinCode, nickname, relayUrl)
-                }
-            },
-            enabled = ctaEnabled,
+            onClick = { submit() },
+            enabled = canSubmit,
             shape = PillShape,
             contentPadding = PaddingValues(vertical = 13.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -479,7 +468,7 @@ private fun LobbyWatchTogetherPanel(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (selectedTab == 0) {
+                    text = if (!joiningExisting) {
                         stringResource(R.string.watch_together_create_cta)
                     } else {
                         stringResource(R.string.watch_together_join_cta)
@@ -499,18 +488,15 @@ private fun LobbyWatchTogetherPanel(
 
 @Composable
 private fun ActiveWatchTogetherPanel(
+    modifier: Modifier,
     room: WatchTogetherRoomState,
     connectionState: WatchTogetherConnectionState,
     isReconnecting: Boolean,
     reconnectAttempt: Int,
-    chatOpen: Boolean,
-    unreadChatCount: Int,
     dndMode: Boolean,
     voice: WatchTogetherVoiceState,
+    voiceParticipantCount: Int,
     pendingEpisodeRequest: WatchTogetherPendingEpisodeRequest?,
-    chatMessages: List<WatchTogetherChatMessage>,
-    onSendChat: (String) -> Unit,
-    onToggleChatOpen: () -> Unit,
     onToggleDnd: () -> Unit,
     onConnectAudio: () -> Unit,
     onDisconnectAudio: () -> Unit,
@@ -518,7 +504,6 @@ private fun ActiveWatchTogetherPanel(
     onSetPttActive: (Boolean) -> Unit,
     onToggleSpeaker: () -> Unit,
     onSetPushToTalk: (Boolean) -> Unit,
-    onRequestMicPermission: () -> Unit,
     onRequestEpisodeChange: () -> Unit,
     onApproveEpisodeRequest: () -> Unit,
     onDismissEpisodeRequest: () -> Unit,
@@ -527,16 +512,12 @@ private fun ActiveWatchTogetherPanel(
     onLeaveRoom: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val columns = 2
-    val remoteMicStates = voice.peers.mapValues { (_, peer) -> peer.micMuted }
-    val speakingStates = voice.peers.mapValues { (_, peer) -> peer.speaking }
-    val voiceActive = voice.phase == WatchTogetherVoicePhase.CONNECTED ||
-        voice.phase == WatchTogetherVoicePhase.CONNECTING
+    val columns = if (LocalDensity.current.fontScale >= 1.3f) 1 else 2
+    val memberRows = remember(room.members, columns) { room.members.chunked(columns) }
+    val voiceActive = voice.isJoined
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+        modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Surface(
@@ -563,8 +544,9 @@ private fun ActiveWatchTogetherPanel(
                             isReconnecting = isReconnecting,
                             attempt = reconnectAttempt,
                         )
-                        // Worst peer RTT bucket: icon only, never numbers.
-                        RttIndicatorDot(bucket = voice.worstRtt)
+                        if (voiceActive && voice.worstRtt != WatchTogetherRttBucket.UNKNOWN) {
+                            RttIndicatorDot(bucket = voice.worstRtt)
+                        }
                     }
                     Surface(
                         color = if (room.isHost) colorScheme.primaryContainer else colorScheme.secondaryContainer,
@@ -602,7 +584,7 @@ private fun ActiveWatchTogetherPanel(
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Text(
-                        text = room.code.toCharArray().joinToString(" "),
+                        text = remember(room.code) { room.code.toCharArray().joinToString(" ") },
                         color = colorScheme.onSurface,
                         fontFamily = GeistFontFamily,
                         fontSize = 24.sp,
@@ -652,54 +634,16 @@ private fun ActiveWatchTogetherPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = stringResource(
-                        R.string.watch_together_members_count,
-                        room.members.size,
-                        WatchTogetherProtocol.MAX_MEMBERS,
-                    ),
-                    color = colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                // Chat toggle with unread-count badge (badge shows while collapsed).
-                Box {
-                    KanimeTonalIconButton(
-                        onClick = onToggleChatOpen,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubble,
-                            contentDescription = stringResource(R.string.watch_together_chat_toggle),
-                            tint = IconTint.TEAL.color,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    if (!chatOpen && unreadChatCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colorScheme.error,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(16.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (unreadChatCount > 99) "99+" else unreadChatCount.toString(),
-                                    color = colorScheme.onError,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            Text(
+                text = stringResource(
+                    R.string.watch_together_members_count,
+                    room.members.size,
+                    WatchTogetherProtocol.MAX_MEMBERS,
+                ),
+                color = colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
             Text(
                 text = stringResource(R.string.watch_together_ep_indicator, room.episodeNumber),
                 color = colorScheme.onSurfaceVariant,
@@ -708,7 +652,7 @@ private fun ActiveWatchTogetherPanel(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            room.members.chunked(columns).forEach { rowMembers ->
+            memberRows.forEach { rowMembers ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -718,8 +662,8 @@ private fun ActiveWatchTogetherPanel(
                             member = member,
                             isHost = member.id == room.hostId,
                             isLocal = member.id == room.localMemberId,
-                            micMuted = remoteMicStates[member.id],
-                            speaking = speakingStates[member.id] == true,
+                            micMuted = if (member.id == room.localMemberId) !voice.micEnabled else voice.peers[member.id]?.micMuted,
+                            speaking = voice.peers[member.id]?.speaking == true,
                             voiceActive = voiceActive,
                             modifier = Modifier.weight(1f),
                         )
@@ -731,13 +675,15 @@ private fun ActiveWatchTogetherPanel(
             }
         }
 
-        EpisodeRequestSection(
-            room = room,
-            pendingEpisodeRequest = pendingEpisodeRequest,
-            onRequestEpisodeChange = onRequestEpisodeChange,
-            onApproveEpisodeRequest = onApproveEpisodeRequest,
-            onDismissEpisodeRequest = onDismissEpisodeRequest,
-        )
+        if (!isReconnecting && connectionState == WatchTogetherConnectionState.CONNECTED) {
+            EpisodeRequestSection(
+                room = room,
+                pendingEpisodeRequest = pendingEpisodeRequest,
+                onRequestEpisodeChange = onRequestEpisodeChange,
+                onApproveEpisodeRequest = onApproveEpisodeRequest,
+                onDismissEpisodeRequest = onDismissEpisodeRequest,
+            )
+        }
 
         if (dndMode) {
             // "Just watching": chat + voice UI hidden, one tap to restore.
@@ -771,8 +717,9 @@ private fun ActiveWatchTogetherPanel(
             }
         } else {
             VoiceControlsSection(
-                room = room,
+                canConnect = connectionState == WatchTogetherConnectionState.CONNECTED && !isReconnecting,
                 voice = voice,
+                participantCount = voiceParticipantCount,
                 onToggleDnd = onToggleDnd,
                 onConnectAudio = onConnectAudio,
                 onDisconnectAudio = onDisconnectAudio,
@@ -780,19 +727,7 @@ private fun ActiveWatchTogetherPanel(
                 onSetPttActive = onSetPttActive,
                 onToggleSpeaker = onToggleSpeaker,
                 onSetPushToTalk = onSetPushToTalk,
-                onRequestMicPermission = onRequestMicPermission,
             )
-
-            if (chatOpen) {
-                WatchTogetherChatPanel(
-                    messages = chatMessages,
-                    inputEnabled = true,
-                    onSend = onSendChat,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(INLINE_CHAT_HEIGHT),
-                )
-            }
         }
 
         HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -874,16 +809,7 @@ private fun WatchTogetherMemberChip(
     voiceActive: Boolean = false,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val reducedMotion = LocalReducedMotion.current
-    val ringPulse = rememberInfiniteTransition(label = "wt-speaking")
-    val ringAlpha by ringPulse.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
-        label = "wt-ring-alpha",
-    )
-    val showSpeakingRing = voiceActive && speaking
-    val ringAlphaValue = if (reducedMotion) 0.9f else ringAlpha
+    val showSpeakingRing = voiceActive && speaking && member.connected
 
     Surface(
         color = if (isHost) colorScheme.primaryContainer.copy(alpha = 0.65f) else colorScheme.surfaceContainer,
@@ -908,7 +834,7 @@ private fun WatchTogetherMemberChip(
                         .border(
                             width = 2.dp,
                             color = if (showSpeakingRing) {
-                                colorScheme.primary.copy(alpha = ringAlphaValue)
+                                colorScheme.tertiary
                             } else {
                                 Color.Transparent
                             },
@@ -917,7 +843,7 @@ private fun WatchTogetherMemberChip(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = member.initials,
+                        text = remember(member.nickname) { member.initials },
                         color = if (isHost) colorScheme.onPrimary else colorScheme.onSurface,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -1024,17 +950,10 @@ private fun EpisodeRequestSection(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.NotificationImportant,
-                        contentDescription = null,
-                        tint = IconTint.AMBER.color,
-                        modifier = Modifier.size(16.dp),
-                    )
                     Text(
                         text = stringResource(
                             R.string.watch_together_episode_request_pending,
@@ -1042,20 +961,18 @@ private fun EpisodeRequestSection(
                             pendingEpisodeRequest.episodeNumber,
                         ),
                         color = colorScheme.onTertiaryContainer,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge,
                     )
-                    KanimeTextButton(onClick = onDismissEpisodeRequest) {
-                        Text(stringResource(R.string.watch_together_episode_request_dismiss))
-                    }
-                    KanimeFilledButton(
-                        onClick = onApproveEpisodeRequest,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
                     ) {
-                        Text(stringResource(R.string.watch_together_episode_request_approve))
+                        KanimeTextButton(onClick = onDismissEpisodeRequest) {
+                            Text(stringResource(R.string.watch_together_episode_request_dismiss))
+                        }
+                        KanimeFilledButton(onClick = onApproveEpisodeRequest) {
+                            Text(stringResource(R.string.watch_together_episode_request_approve))
+                        }
                     }
                 }
             }
@@ -1082,11 +999,64 @@ private fun EpisodeRequestSection(
     }
 }
 
+@Composable
+internal fun VoiceInviteBanner(
+    sender: WatchTogetherMember,
+    onJoin: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.widthIn(max = 480.dp).fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHighest,
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.36f)),
+        shadowElevation = 3.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Headphones, contentDescription = null, tint = colors.primary)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = sender.nickname,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(R.string.watch_together_voice_invite),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            KanimeFilledButton(
+                onClick = onJoin,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(stringResource(R.string.watch_together_voice_join))
+            }
+            KanimeTonalIconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.watch_together_voice_invite_dismiss),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
 /** Voice opt-in / controls row: connect audio, mic, PTT, speaker, disconnect. */
 @Composable
 private fun VoiceControlsSection(
-    room: WatchTogetherRoomState,
+    canConnect: Boolean,
     voice: WatchTogetherVoiceState,
+    participantCount: Int,
     onToggleDnd: () -> Unit,
     onConnectAudio: () -> Unit,
     onDisconnectAudio: () -> Unit,
@@ -1094,11 +1064,9 @@ private fun VoiceControlsSection(
     onSetPttActive: (Boolean) -> Unit,
     onToggleSpeaker: () -> Unit,
     onSetPushToTalk: (Boolean) -> Unit,
-    onRequestMicPermission: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val voiceActive = voice.phase == WatchTogetherVoicePhase.CONNECTED ||
-        voice.phase == WatchTogetherVoicePhase.CONNECTING
+    val voiceActive = voice.isJoined
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1112,30 +1080,19 @@ private fun VoiceControlsSection(
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.weight(1f),
             )
-            // DND ("just watching") toggle.
-            KanimeTonalIconButton(
-                onClick = onToggleDnd,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (room.members.isNotEmpty()) {
-                        colorScheme.surfaceContainer
-                    } else {
-                        colorScheme.surfaceContainer
-                    },
-                ),
-                modifier = Modifier.size(30.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DoNotDisturbOn,
-                    contentDescription = stringResource(R.string.watch_together_dnd_enable),
-                    tint = IconTint.CORAL.color,
-                    modifier = Modifier.size(16.dp),
-                )
+            KanimeTextButton(onClick = onToggleDnd) {
+                Icon(Icons.Rounded.DoNotDisturbOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(
+                    if (voiceActive) R.string.watch_together_dnd_leave_voice else R.string.watch_together_dnd_enable,
+                ))
             }
         }
 
         if (!voiceActive) {
             KanimeTonalButton(
                 onClick = onConnectAudio,
+                enabled = canConnect,
                 shape = PillShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1147,16 +1104,19 @@ private fun VoiceControlsSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (voice.phase == WatchTogetherVoicePhase.FAILED) {
-                        stringResource(R.string.watch_together_voice_retry)
-                    } else {
-                        stringResource(R.string.watch_together_voice_connect)
+                    text = when {
+                        voice.phase == WatchTogetherVoicePhase.FAILED -> stringResource(R.string.watch_together_voice_retry)
+                        participantCount > 0 -> stringResource(R.string.watch_together_voice_join_count, participantCount)
+                        else -> stringResource(R.string.watch_together_voice_connect)
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
             }
             Text(
-                text = stringResource(R.string.watch_together_voice_opt_in_note),
+                text = stringResource(
+                    if (participantCount == 0) R.string.watch_together_voice_opt_in_note
+                    else R.string.watch_together_voice_echo_hint,
+                ),
                 color = colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -1166,15 +1126,14 @@ private fun VoiceControlsSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Mic mute toggle (open-mic) — hidden in listen-only mode.
-                if (!voice.listenOnly) {
+                if (!voice.listenOnly && !voice.pushToTalk) {
                     KanimeTonalIconButton(
                         onClick = onToggleMicMuted,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (voice.micMuted) colorScheme.errorContainer else colorScheme.primaryContainer,
                             contentColor = if (voice.micMuted) colorScheme.onErrorContainer else colorScheme.onPrimaryContainer,
                         ),
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = if (voice.micMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
@@ -1189,10 +1148,10 @@ private fun VoiceControlsSection(
                 // Speaker / earpiece routing toggle.
                 KanimeTonalIconButton(
                     onClick = onToggleSpeaker,
-                    modifier = Modifier.size(42.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = if (voice.speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        imageVector = if (voice.speakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.Headphones,
                         contentDescription = stringResource(
                             if (voice.speakerOn) R.string.watch_together_speaker_off else R.string.watch_together_speaker_on,
                         ),
@@ -1200,190 +1159,233 @@ private fun VoiceControlsSection(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                // Push-to-talk hold button (only in PTT mode with mic permission).
-                if (voice.pushToTalk && !voice.listenOnly) {
-                    KanimeTonalIconButton(
-                        onClick = {},
-                        modifier = Modifier
-                            .size(42.dp)
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        awaitFirstDown()
-                                        onSetPttActive(true)
-                                        waitForUpOrCancellation()
-                                        onSetPttActive(false)
-                                    }
-                                }
-                            },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = stringResource(R.string.watch_together_ptt),
-                            tint = if (voice.pttActive) IconTint.GREEN.color else IconTint.TEAL.color,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(
-                        when {
-                            voice.listenOnly -> R.string.watch_together_voice_listen_only
-                            voice.phase == WatchTogetherVoicePhase.CONNECTING -> R.string.watch_together_voice_connecting
-                            else -> R.string.watch_together_voice_connected
-                        },
-                    ),
-                    color = colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.weight(1f),
-                )
+                Spacer(Modifier.weight(1f))
                 KanimeTextButton(onClick = onDisconnectAudio) {
                     Text(stringResource(R.string.watch_together_voice_disconnect))
                 }
             }
             Text(
                 text = stringResource(
-                    if (voice.pushToTalk) R.string.watch_together_voice_ptt_mode else R.string.watch_together_voice_open_mic_mode,
+                    when {
+                        voice.peers.isEmpty() -> R.string.watch_together_voice_waiting
+                        voice.peers.values.all { it.link == WatchTogetherVoicePeerLink.UNAVAILABLE } ->
+                            R.string.watch_together_voice_unavailable
+                        voice.listenOnly -> R.string.watch_together_voice_listen_only
+                        voice.phase == WatchTogetherVoicePhase.CONNECTING -> R.string.watch_together_voice_connecting
+                        else -> R.string.watch_together_voice_connected
+                    },
                 ),
                 color = colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSetPushToTalk(!voice.pushToTalk) },
+                style = MaterialTheme.typography.labelMedium,
             )
+            if (voice.speakerOn && !voice.listenOnly) {
+                Text(
+                    text = stringResource(R.string.watch_together_voice_echo_hint),
+                    color = colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (!voice.listenOnly) {
+                KanimeChoiceGroup(
+                    options = BINARY_OPTIONS,
+                    selectedOption = voice.pushToTalk,
+                    onSelect = onSetPushToTalk,
+                    modifier = Modifier.fillMaxWidth(),
+                    equalWidths = true,
+                ) { ptt ->
+                    stringResource(if (ptt) R.string.watch_together_ptt else R.string.watch_together_open_mic)
+                }
+                if (voice.pushToTalk) {
+                    val setPressed by rememberUpdatedState(onSetPttActive)
+                    Surface(
+                        shape = PillShape,
+                        color = if (voice.pttActive) colorScheme.primary else colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .pointerInput(Unit) {
+                                detectTapGestures(onPress = {
+                                    try {
+                                        setPressed(true)
+                                        tryAwaitRelease()
+                                    } finally {
+                                        setPressed(false)
+                                    }
+                                })
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(
+                                if (voice.pttActive) R.string.watch_together_talking else R.string.watch_together_hold,
+                            ))
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-/** Party chat: transcript + input with 500-char counter. Reactions render as compact rows. */
+/** Index zero is the newest entry, even after the in-memory history reaches its cap. */
 @Composable
-internal fun WatchTogetherChatPanel(
+private fun WatchTogetherChatPanel(
     messages: List<WatchTogetherChatMessage>,
     inputEnabled: Boolean,
-    onSend: (String) -> Unit,
+    draft: MutableState<String>,
+    onSend: (String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    var draft by remember { mutableStateOf("") }
+    val colors = MaterialTheme.colorScheme
     val listState = rememberLazyListState()
-    val sanitized = WatchTogetherCodes.sanitizePlainText(draft, WatchTogetherProtocol.MAX_CHAT_LENGTH)
-
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val scope = rememberCoroutineScope()
+    val awayFromLatest by remember(listState) {
+        derivedStateOf { listState.canScrollBackward }
+    }
+    var followLatest by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) followLatest = !listState.canScrollBackward
+        }
+    }
+    val newest = messages.lastOrNull()
+    LaunchedEffect(newest?.id) {
+        if (newest != null && !listState.isScrollInProgress && (followLatest || newest.isLocal)) {
+            listState.scrollToItem(0)
         }
     }
 
     Surface(
-        color = colorScheme.surfaceContainer.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(0.7.dp, colorScheme.outlineVariant.copy(alpha = 0.25f)),
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (messages.isEmpty()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.watch_together_chat_empty),
-                            color = colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(vertical = 12.dp),
-                        )
-                    }
-                }
-                items(messages, key = { it.id }) { message ->
-                    if (message.isReaction) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 1.dp),
-                        ) {
-                            Text(text = message.emoji ?: "", fontSize = 15.sp)
-                            Text(
-                                text = message.senderNickname,
-                                color = colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        WatchTogetherChatBubble(message)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { next ->
-                        draft = next.filter { it.code >= 0x20 && it.code != 0x7F }
-                            .take(WatchTogetherProtocol.MAX_CHAT_LENGTH)
-                    },
-                    placeholder = { Text(stringResource(R.string.watch_together_chat_hint)) },
-                    supportingText = {
-                        Text(
-                            text = stringResource(
-                                R.string.watch_together_chat_counter,
-                                sanitized.length,
-                                WatchTogetherProtocol.MAX_CHAT_LENGTH,
-                            ),
-                        )
-                    },
-                    singleLine = false,
-                    maxLines = 3,
-                    enabled = inputEnabled,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Send,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (sanitized.isNotBlank()) {
-                                onSend(sanitized)
-                                draft = ""
-                            }
-                        },
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                KanimeFilledButton(
-                    onClick = {
-                        if (sanitized.isNotBlank()) {
-                            onSend(sanitized)
-                            draft = ""
-                        }
-                    },
-                    enabled = inputEnabled && sanitized.isNotBlank(),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(8.dp),
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = stringResource(R.string.watch_together_chat_send),
-                        tint = IconTint.onPrimary,
-                        modifier = Modifier.size(18.dp),
+                    Text(
+                        text = stringResource(R.string.watch_together_chat_empty),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.align(Alignment.Center),
                     )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
+                    ) {
+                        items(
+                            count = messages.size,
+                            key = { messages[messages.lastIndex - it].id },
+                            contentType = { messages[messages.lastIndex - it].isReaction },
+                        ) { index ->
+                            val message = messages[messages.lastIndex - index]
+                            if (message.isReaction) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(text = message.emoji.orEmpty(), fontSize = 16.sp)
+                                    Text(
+                                        text = message.senderNickname,
+                                        color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else {
+                                WatchTogetherChatBubble(message)
+                            }
+                        }
+                    }
+                    if (awayFromLatest && !listState.isScrollInProgress) {
+                        KanimeTonalButton(
+                            onClick = {
+                                followLatest = true
+                                scope.launch { listState.scrollToItem(0) }
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        ) {
+                            Icon(Icons.Rounded.ExpandMore, contentDescription = null)
+                            Text(stringResource(R.string.watch_together_latest))
+                        }
+                    }
                 }
             }
+            WatchTogetherComposer(draft, inputEnabled, onSend)
         }
+    }
+}
+
+@Composable
+private fun WatchTogetherComposer(
+    draft: MutableState<String>,
+    inputEnabled: Boolean,
+    onSend: (String) -> Boolean,
+) {
+    var failed by remember { mutableStateOf(false) }
+    val limit = WatchTogetherProtocol.MAX_CHAT_LENGTH
+    val canSend = inputEnabled && draft.value.isNotBlank()
+    fun submit() {
+        if (!canSend) return
+        failed = !onSend(draft.value)
+        if (!failed) draft.value = ""
+    }
+
+    if (!inputEnabled || failed) {
+        Text(
+            text = stringResource(
+                if (inputEnabled) R.string.watch_together_send_failed else R.string.watch_together_reconnecting,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(
+            value = draft.value,
+            onValueChange = { next ->
+                draft.value = next.filter { it.code >= 0x20 && it.code != 0x7F }.take(limit)
+                failed = false
+            },
+            placeholder = { Text(stringResource(R.string.watch_together_chat_hint), maxLines = 1) },
+            isError = failed,
+            maxLines = 2,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Send,
+            ),
+            keyboardActions = KeyboardActions(onSend = { submit() }),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.weight(1f),
+        )
+        KanimeFilledButton(
+            onClick = { submit() },
+            enabled = canSend,
+            shape = CircleShape,
+            contentPadding = PaddingValues(8.dp),
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Send,
+                contentDescription = stringResource(R.string.watch_together_chat_send),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    if (draft.value.length >= limit - 50) {
+        Text(
+            text = stringResource(R.string.watch_together_chat_counter, draft.value.length, limit),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1464,6 +1466,34 @@ internal fun WatchTogetherCrownIcon(
     }
 }
 
+/** The video overlay never needs playback positions, chat history or voice statistics. */
+@Immutable
+internal data class WatchTogetherOverlayState(
+    val code: String,
+    val hostId: String,
+    val members: List<WatchTogetherMember>,
+    val reconnecting: Boolean,
+    val dndMode: Boolean,
+    val micLive: Boolean?,
+    val unreadChatCount: Int,
+    val reactions: List<WatchTogetherReactionEvent>,
+)
+
+internal fun WatchTogetherUiState.videoOverlayState(): WatchTogetherOverlayState? {
+    val room = activeRoom ?: return null
+    return WatchTogetherOverlayState(
+        code = room.code,
+        hostId = room.hostId,
+        members = room.members,
+        reconnecting = phase is WatchTogetherPhase.Reconnecting ||
+            connectionState != WatchTogetherConnectionState.CONNECTED,
+        dndMode = dndMode,
+        micLive = if (voice.connectedPeerCount > 0) voice.micEnabled else null,
+        unreadChatCount = if (dndMode) 0 else unreadChatCount,
+        reactions = if (dndMode) emptyList() else activeReactions,
+    )
+}
+
 /**
  * Non-blocking in-player Watch Together overlays:
  * - Compact presence row (up to 4 initial chips + "+N"), dismissible without blocking video controls
@@ -1472,16 +1502,14 @@ internal fun WatchTogetherCrownIcon(
  */
 @Composable
 internal fun BoxScope.WatchTogetherVideoOverlay(
-    uiState: WatchTogetherUiState,
+    room: WatchTogetherOverlayState?,
     controlsVisible: Boolean,
     controlsLocked: Boolean,
     compact: Boolean,
     onOpenSheet: () -> Unit,
     onSendReaction: (String) -> Unit,
-    unreadChatCount: Int = 0,
 ) {
-    if (!uiState.isSessionActive) return
-    val room = uiState.activeRoom ?: return
+    if (room == null) return
 
     var hudDismissed by remember(room.code) { mutableStateOf(false) }
     var pickerExpanded by remember(room.code) { mutableStateOf(false) }
@@ -1493,12 +1521,9 @@ internal fun BoxScope.WatchTogetherVideoOverlay(
         }
     }
 
-    // 1. Floating reaction emojis (never intercept touches).
-    WatchTogetherReactionsOverlay(
-        reactions = uiState.activeReactions,
-        compact = compact,
-    )
-
+    if (!hudDismissed) {
+        WatchTogetherReactionsOverlay(reactions = room.reactions, compact = compact)
+    }
     if (controlsLocked) return
 
     // 2. Compact presence row (up to 4 chips + "+N"), positioned clear of top bar chrome.
@@ -1512,11 +1537,12 @@ internal fun BoxScope.WatchTogetherVideoOverlay(
 
     if (!hudDismissed) {
         WatchTogetherPresencePill(
-            room = room,
-            isReconnecting = uiState.phase is WatchTogetherPhase.Reconnecting ||
-                uiState.connectionState == WatchTogetherConnectionState.RECONNECTING,
+            members = room.members,
+            hostId = room.hostId,
+            isReconnecting = room.reconnecting,
+            micLive = room.micLive,
             compact = compact,
-            unreadChatCount = unreadChatCount,
+            unreadChatCount = room.unreadChatCount,
             onOpenSheet = onOpenSheet,
             onDismissHud = {
                 hudDismissed = true
@@ -1528,6 +1554,7 @@ internal fun BoxScope.WatchTogetherVideoOverlay(
                 .zIndex(7f),
         )
 
+        if (room.dndMode || room.reconnecting) return
         // 3. Reaction trigger + 6-emoji bar at BottomStart (never collides with SkipSegmentOverlay at BottomEnd).
         val bottomPadding = when {
             compact && controlsVisible -> 52.dp
@@ -1585,16 +1612,18 @@ internal fun BoxScope.WatchTogetherVideoOverlay(
 
 @Composable
 private fun WatchTogetherPresencePill(
-    room: WatchTogetherRoomState,
+    members: List<WatchTogetherMember>,
+    hostId: String,
     isReconnecting: Boolean,
+    micLive: Boolean?,
     compact: Boolean,
     unreadChatCount: Int,
     onOpenSheet: () -> Unit,
     onDismissHud: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val visibleMembers = room.members.take(4)
-    val overflowCount = (room.members.size - visibleMembers.size).coerceAtLeast(0)
+    val visibleMembers = remember(members) { members.take(4) }
+    val overflowCount = members.size - visibleMembers.size
     val chipSize = if (compact) 22.dp else 26.dp
 
     Surface(
@@ -1630,8 +1659,18 @@ private fun WatchTogetherPresencePill(
                 )
             }
 
+            if (micLive != null) {
+                Icon(
+                    imageVector = if (micLive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                    contentDescription = stringResource(
+                        if (micLive) R.string.watch_together_mic_live else R.string.watch_together_mic_muted_badge,
+                    ),
+                    tint = if (micLive) Color(0xFF4ADE80) else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             visibleMembers.forEach { member ->
-                val isHost = member.id == room.hostId
+                val isHost = member.id == hostId
                 Box(
                     modifier = Modifier
                         .size(chipSize)
@@ -1646,7 +1685,7 @@ private fun WatchTogetherPresencePill(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = member.initials,
+                        text = remember(member.nickname) { member.initials },
                         color = if (isHost) MaterialTheme.colorScheme.onPrimary else Color.White,
                         fontSize = if (compact) 9.sp else 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -1689,7 +1728,7 @@ private fun WatchTogetherPresencePill(
 
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onDismissHud),
                 contentAlignment = Alignment.Center,
@@ -1735,10 +1774,11 @@ private fun WatchTogetherReactionBar(
             }
         }
 
+        val reducedMotion = LocalReducedMotion.current
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.9f, animationSpec = tween(140)),
-            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)) + scaleIn(initialScale = 0.9f, animationSpec = tween(140)),
+            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
         ) {
             Surface(
                 shape = PillShape,
@@ -1755,7 +1795,7 @@ private fun WatchTogetherReactionBar(
                     WatchTogetherProtocol.ALLOWED_REACTIONS.forEach { emoji ->
                         Box(
                             modifier = Modifier
-                                .size(if (compact) 30.dp else 34.dp)
+                                .size(if (compact) 36.dp else 42.dp)
                                 .clip(CircleShape)
                                 .clickable { onSelectEmoji(emoji) },
                             contentAlignment = Alignment.Center,
@@ -1779,47 +1819,50 @@ private fun WatchTogetherReactionsOverlay(
 ) {
     if (reactions.isEmpty()) return
     val reducedMotion = LocalReducedMotion.current
-    val density = LocalDensity.current
+    if (reducedMotion) {
+        // Static, non-overlapping reactions, with no frame clock or offscreen layers.
+        Column(
+            modifier = Modifier.fillMaxSize().zIndex(6f).padding(start = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+            reactions.takeLast(if (compact) 2 else 3).forEach { reaction ->
+                key(reaction.id) {
+                    Text(
+                        text = "${reaction.emoji}  ${reaction.senderNickname}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), PillShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(6f),
-    ) {
-        val widthPx = with(density) { maxWidth.toPx() }
-        val heightPx = with(density) { maxHeight.toPx() }
-
+    BoxWithConstraints(Modifier.fillMaxSize().zIndex(6f)) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val heightPx = constraints.maxHeight.toFloat()
         reactions.forEach { reaction ->
             key(reaction.id) {
-                val progress = remember(reaction.id) { Animatable(0f) }
-                LaunchedEffect(reaction.id, reducedMotion) {
-                    if (reducedMotion) {
-                        progress.snapTo(0.35f)
-                    } else {
-                        progress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = 2000, easing = LinearOutSlowInEasing),
-                        )
-                    }
+                val progress = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    progress.animateTo(1f, tween(durationMillis = 2000, easing = LinearOutSlowInEasing))
                 }
-                val p = progress.value
-                val alpha = if (p < 0.45f) 1f else (1f - ((p - 0.45f) / 0.55f)).coerceIn(0f, 1f)
-                val baseX = (widthPx * reaction.laneFraction).coerceIn(24f, (widthPx - 80f).coerceAtLeast(24f))
-                val swayX = if (reducedMotion) 0f else sin(p * 6.283f) * (if (compact) 10f else 18f)
-                val startY = heightPx * 0.78f
-                val travelY = heightPx * 0.52f
-                val currentY = startY - (travelY * p)
-
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                x = (baseX + swayX).roundToInt(),
-                                y = currentY.roundToInt(),
-                            )
-                        }
-                        .graphicsLayer { this.alpha = alpha },
+                    modifier = Modifier.widthIn(max = 112.dp).graphicsLayer {
+                        // Only update layer properties per frame. Text is measured once.
+                        val p = progress.value
+                        val sway = sin(p * 6.283f) * (if (compact) 10f else 18f)
+                        translationX = (widthPx * reaction.laneFraction - size.width / 2f + sway)
+                            .coerceIn(0f, (widthPx - size.width).coerceAtLeast(0f))
+                        translationY = (heightPx - size.height) * (0.86f - 0.60f * p)
+                        alpha = ((1f - p) / 0.55f).coerceIn(0f, 1f)
+                    },
                 ) {
                     Text(
                         text = reaction.emoji,

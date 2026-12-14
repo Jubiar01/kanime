@@ -17,10 +17,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -28,9 +26,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -73,14 +69,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +111,7 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.watchtogether.WatchTogetherPrefsStore
 import com.kanime.app.ui.components.KanimeNavItem
 import com.kanime.app.ui.components.KanimeNavigationBar
+import com.kanime.app.ui.components.KanimeBrandIcon
 import com.kanime.app.ui.components.KanimeNavigationRail
 import com.kanime.app.ui.components.KanimeSnackbarController
 import com.kanime.app.ui.components.KanimeSnackbarHost
@@ -137,9 +133,11 @@ import com.kanime.app.ui.screens.isNetworkAvailable
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeImageLoader
-import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalLowPowerDevice
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.glassBackdrop
+import androidx.compose.ui.graphics.Color
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.OnboardingPreferences
@@ -154,6 +152,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -341,86 +341,45 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private class WarmTabSlot(
-    var isSelected: Boolean = false,
-    var alphaProvider: () -> Float = { 0f }
-)
-
+/** Keep visited tabs composed for scroll state, but never draw two destinations together. */
 @Composable
-private fun WarmTabHost(
+internal fun WarmTabHost(
     currentTab: NavTab,
-    reducedMotion: Boolean,
     tabContent: @Composable (tab: NavTab, isSelected: Boolean) -> Unit
 ) {
-    val lowPowerDevice = LocalLowPowerDevice.current
-    val visitedTabs = remember { mutableStateSetOf(currentTab) }
-    if (currentTab !in visitedTabs) {
-        visitedTabs.add(currentTab)
-    }
-    if (lowPowerDevice && visitedTabs.size > 2) {
-        visitedTabs.removeAll { it != currentTab && it != NavTab.HOME }
-        if (visitedTabs.size > 2) {
-            visitedTabs.removeAll { it != currentTab }
+    val lowPower = LocalLowPowerDevice.current
+    val visited = remember { mutableStateSetOf<NavTab>() }
+    SideEffect {
+        if (lowPower && currentTab != NavTab.HOME) {
+            visited.removeAll { it != NavTab.HOME && it != currentTab }
         }
+        visited.add(currentTab)
     }
-    val renderedTabs = remember(visitedTabs.size, currentTab, lowPowerDevice) {
-        NavTab.entries.filter { it in visitedTabs }
-    }
-    val transition = updateTransition(targetState = currentTab, label = "WarmTabCrossfade")
 
     Layout(
         modifier = Modifier.fillMaxSize(),
         content = {
-            renderedTabs.forEach { tab ->
-                val isSelected = tab == currentTab
-                key(tab) {
-                    val alphaState = transition.animateFloat(
-                        transitionSpec = {
-                            if (reducedMotion) snap() else tween(110)
-                        },
-                        label = "TabAlpha_${tab.name}"
-                    ) { stateTab ->
-                        if (stateTab == tab) 1f else 0f
-                    }
-                    val slot = remember { WarmTabSlot() }
-                    slot.isSelected = isSelected
-                    slot.alphaProvider = { alphaState.value }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .layoutId(slot)
-                            .graphicsLayer { alpha = alphaState.value }
-                            .then(if (!isSelected) Modifier.clearAndSetSemantics {} else Modifier)
-                    ) {
-                        tabContent(tab, isSelected)
+            NavTab.entries.forEach { tab ->
+                val selected = tab == currentTab
+                if (selected || tab in visited) {
+                    key(tab) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .layoutId(tab)
+                                .then(if (selected) Modifier else Modifier.clearAndSetSemantics {})
+                        ) {
+                            tabContent(tab, selected)
+                        }
                     }
                 }
             }
         }
     ) { measurables, constraints ->
-        val measured = measurables.mapNotNull { measurable ->
-            val slot = measurable.layoutId as WarmTabSlot
-            if (!slot.isSelected && slot.alphaProvider() <= 0.01f) {
-                null
-            } else {
-                measurable.measure(constraints) to slot
-            }
-        }
+        // Capture the destination in the measure policy. Mutating a remembered slot
+        // doesn't invalidate measurement when switching back to an already visited tab.
+        val active = measurables.first { it.layoutId == currentTab }.measure(constraints)
         layout(constraints.maxWidth, constraints.maxHeight) {
-            // Place fading-out tabs underneath, settled hidden tabs unplaced, active tab on top
-            for (i in measured.indices) {
-                val (placeable, slot) = measured[i]
-                if (!slot.isSelected && slot.alphaProvider() > 0.01f) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
-            for (i in measured.indices) {
-                val (placeable, slot) = measured[i]
-                if (slot.isSelected) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
+            active.placeRelative(0, 0)
         }
     }
 }
@@ -439,12 +398,14 @@ fun KAnimeApp(
     scheduleViewModel: ScheduleViewModel = viewModel(),
     uiState: AnimeUiState,
     isDarkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
     isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
-    val watchTogetherState by viewModel.watchTogetherState.collectAsStateWithLifecycle()
+    val partyNotice by remember(viewModel) {
+        viewModel.watchTogetherState.map { it.latestNotice }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
     val playing = uiState.playingEpisode
     val snackbarCoroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -452,8 +413,8 @@ fun KAnimeApp(
         KanimeSnackbarController(snackbarHostState, snackbarCoroutineScope)
     }
 
-    LaunchedEffect(watchTogetherState.latestNotice?.id) {
-        val notice = watchTogetherState.latestNotice ?: return@LaunchedEffect
+    LaunchedEffect(partyNotice?.id) {
+        val notice = partyNotice ?: return@LaunchedEffect
         snackbarController.showMessage(notice.message)
     }
 
@@ -586,10 +547,10 @@ private fun AppContentShell(
         pluginUpdates + catalogUpdate
     }
 
-    BackHandler(enabled = uiState.showPluginsScreen && uiState.selectedAnime == null) {
+    BackHandler(enabled = uiState.showPluginsScreen) {
         viewModel.closePlugins()
     }
-    BackHandler(enabled = uiState.selectedAnime != null && uiState.playingEpisode == null) {
+    BackHandler(enabled = !uiState.showPluginsScreen && uiState.selectedAnime != null && uiState.playingEpisode == null) {
         viewModel.closeAnime()
     }
 
@@ -612,7 +573,9 @@ private fun AppContentShell(
             onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
         ) { shellPadding ->
             val selected = uiState.selectedAnime
-            if (selected != null) {
+            if (uiState.showPluginsScreen) {
+                PluginsScreen(onBackClick = { viewModel.closePlugins() })
+            } else if (selected != null) {
                 DetailScreen(
                     anime = selected,
                     viewModel = viewModel,
@@ -620,14 +583,9 @@ private fun AppContentShell(
                     onBackClick = { viewModel.closeAnime() },
                     inlinePlayerSlots = inlinePlayerSlots
                 )
-            } else if (uiState.showPluginsScreen) {
-                PluginsScreen(onBackClick = { viewModel.closePlugins() })
             } else {
                 val showInlineHeader = windowSize.useNavigationRail
-                WarmTabHost(
-                    currentTab = uiState.currentTab,
-                    reducedMotion = reducedMotion
-                ) { tab, isTabActive ->
+                WarmTabHost(currentTab = uiState.currentTab) { tab, isTabActive ->
                     val topPad = shellPadding.topFor(tab)
                     val bottomPad = shellPadding.bottom
                     when (tab) {
@@ -733,10 +691,12 @@ private fun KAnimeShell(
     }
 
     val useRail = windowSize.useNavigationRail
+    val background = if (LocalGlassTheme.current) Color.Transparent else MaterialTheme.colorScheme.background
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = Modifier.fillMaxSize()
+        color = background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize().glassBackdrop()
     ) {
         if (!showChrome) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -761,12 +721,8 @@ private fun KAnimeShell(
                     selectedId = currentTab.name,
                     onSelect = { id -> onSelectTab(NavTab.valueOf(id)) },
                     header = {
-                        Text(
-                            text = "K",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = KanimeSpacing.sm, bottom = KanimeSpacing.md)
+                        KanimeBrandIcon(
+                            Modifier.padding(top = KanimeSpacing.sm, bottom = KanimeSpacing.md).size(36.dp)
                         )
                     },
                     footer = {
@@ -805,7 +761,7 @@ private fun KAnimeShell(
             val exploreTopPad = statusTop + KanimeSpacing.sm
 
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
                     if (snackbarHostState != null) {

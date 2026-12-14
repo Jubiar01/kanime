@@ -55,17 +55,15 @@ class WatchTogetherChat(
         return sanitizeDraft(raw).isNotBlank()
     }
 
-    /**
-     * Validates and appends the local echo of an outgoing message, then returns the stored
-     * entry (null when the draft is invalid — callers must not send invalid text on the wire).
-     */
+    /** Validate once, then append the local echo only if the outgoing message was accepted. */
     fun send(
         rawText: String?,
         senderId: String,
         senderNickname: String,
+        enqueue: (String) -> Boolean = { true },
     ): WatchTogetherChatMessage? {
         val text = sanitizeDraft(rawText)
-        if (text.isBlank()) return null
+        if (text.isBlank() || !enqueue(text)) return null
         val message = WatchTogetherChatMessage(
             id = idGenerator(),
             senderId = senderId,
@@ -130,12 +128,18 @@ class WatchTogetherChat(
     }
 
     fun clear() {
+        panelOpen = false
         _messages.value = emptyList()
         _unreadCount.value = 0
     }
 
     private fun append(message: WatchTogetherChatMessage) {
-        _messages.value = (_messages.value + message).takeLast(MAX_MESSAGES)
+        val current = _messages.value
+        val first = (current.size + 1 - MAX_MESSAGES).coerceAtLeast(0)
+        _messages.value = buildList(current.size - first + 1) {
+            for (index in first until current.size) add(current[index])
+            add(message)
+        }
         if (!message.isLocal && !panelOpen) {
             _unreadCount.value = (_unreadCount.value + 1).coerceAtMost(MAX_UNREAD_DISPLAY)
         }

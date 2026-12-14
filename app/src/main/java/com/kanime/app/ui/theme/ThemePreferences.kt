@@ -17,34 +17,48 @@ enum class ThemeMode(val id: String) {
     }
 }
 
-/**
- * Pure UI theme preferences store persisted in SharedPreferences.
- * Dynamic color defaults to ON (when supported on Android 12+) so the app follows the system palette automatically.
- */
+enum class ThemeStyle(val id: String) {
+    CLASSIC("default"),
+    FROSTED_GLASS("frosted_glass"),
+    LIQUID_GLASS("liquid_glass"),
+    CHRISTMAS("christmas");
+
+    companion object {
+        fun fromId(id: String?, legacyChristmas: Boolean = false): ThemeStyle =
+            if (id == null && legacyChristmas) CHRISTMAS
+            else entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
 object ThemePreferences {
+    const val DEFAULT_DYNAMIC_COLOR = true
     private const val PREFS_NAME = "kanime_ui_theme_prefs"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_CHRISTMAS_THEME = "christmas_theme"
+    private const val KEY_THEME_STYLE = "theme_style"
 
     private var prefs: SharedPreferences? = null
 
     private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
     val themeModeFlow: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
-    private val _dynamicColor = MutableStateFlow(true)
+    private val _dynamicColor = MutableStateFlow(DEFAULT_DYNAMIC_COLOR)
     val dynamicColorFlow: StateFlow<Boolean> = _dynamicColor.asStateFlow()
 
-    private val _christmasTheme = MutableStateFlow(false)
-    val christmasThemeFlow: StateFlow<Boolean> = _christmasTheme.asStateFlow()
+    private val _themeStyle = MutableStateFlow(ThemeStyle.CLASSIC)
+    val themeStyleFlow: StateFlow<ThemeStyle> = _themeStyle.asStateFlow()
 
     fun init(context: Context) {
-        if (prefs != null) return
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs === sp) return
         prefs = sp
         _themeMode.value = ThemeMode.fromId(sp.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.id))
-        _dynamicColor.value = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
-        _christmasTheme.value = sp.getBoolean(KEY_CHRISTMAS_THEME, false)
+        _dynamicColor.value = sp.getBoolean(KEY_DYNAMIC_COLOR, DEFAULT_DYNAMIC_COLOR)
+        _themeStyle.value = ThemeStyle.fromId(
+            sp.getString(KEY_THEME_STYLE, null),
+            legacyChristmas = sp.getBoolean(KEY_CHRISTMAS_THEME, false)
+        )
     }
 
     fun setThemeMode(context: Context, mode: ThemeMode) {
@@ -59,10 +73,10 @@ object ThemePreferences {
         prefs?.edit()?.putBoolean(KEY_DYNAMIC_COLOR, enabled)?.apply()
     }
 
-    fun setChristmasTheme(context: Context, enabled: Boolean) {
+    fun setThemeStyle(context: Context, style: ThemeStyle) {
         init(context)
-        _christmasTheme.value = enabled
-        prefs?.edit()?.putBoolean(KEY_CHRISTMAS_THEME, enabled)?.apply()
+        _themeStyle.value = style
+        prefs?.edit()?.putString(KEY_THEME_STYLE, style.id)?.remove(KEY_CHRISTMAS_THEME)?.apply()
     }
 
     fun cycleThemeMode(context: Context, isCurrentlyDark: Boolean) {

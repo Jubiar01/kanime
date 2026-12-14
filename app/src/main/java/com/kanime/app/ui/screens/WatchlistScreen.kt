@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.components.KanimeChoiceGroup
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
@@ -10,7 +11,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,7 +88,6 @@ import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeCard
 import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeDownloadProgressIndicatorContent
-import com.kanime.app.ui.components.KanimeFilterChip
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.components.LocalKanimeSnackbar
 import com.kanime.app.ui.components.RevealEpisodeButton
@@ -100,7 +99,6 @@ import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
-import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -333,38 +331,34 @@ internal fun WatchlistScreenContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                ) {
-                    KanimeFilterChip(
-                        label = stringResource(R.string.library_saved),
-                        leadingIcon = Icons.Default.Bookmark,
-                        iconTint = IconTint.ROSE,
-                        selected = activeTab == LibraryTab.SAVED,
-                        onClick = { switchTab(LibraryTab.SAVED) }
-                    )
-                    KanimeFilterChip(
-                        label = stringResource(R.string.library_history),
-                        leadingIcon = Icons.Default.History,
-                        iconTint = IconTint.INDIGO,
-                        selected = activeTab == LibraryTab.HISTORY,
-                        onClick = { switchTab(LibraryTab.HISTORY) }
-                    )
-                    val downloadsLabel = if (downloadItems.isNotEmpty()) {
-                        "${stringResource(R.string.library_downloads)} (${downloadItems.size})"
-                    } else {
-                        stringResource(R.string.library_downloads)
+                KanimeChoiceGroup(
+                    options = LibraryTab.entries,
+                    selectedOption = activeTab,
+                    onSelect = ::switchTab,
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    icon = { tab ->
+                        when (tab) {
+                            LibraryTab.SAVED -> Icons.Default.Bookmark
+                            LibraryTab.HISTORY -> Icons.Default.History
+                            LibraryTab.DOWNLOADS -> Icons.Default.Download
+                        }
+                    },
+                    iconTint = { tab ->
+                        when (tab) {
+                            LibraryTab.SAVED -> IconTint.ROSE
+                            LibraryTab.HISTORY -> IconTint.INDIGO
+                            LibraryTab.DOWNLOADS -> IconTint.GREEN
+                        }
                     }
-                    KanimeFilterChip(
-                        label = downloadsLabel,
-                        leadingIcon = Icons.Default.Download,
-                        iconTint = IconTint.GREEN,
-                        selected = activeTab == LibraryTab.DOWNLOADS,
-                        onClick = { switchTab(LibraryTab.DOWNLOADS) }
-                    )
+                ) { tab ->
+                    when (tab) {
+                        LibraryTab.SAVED -> stringResource(R.string.library_saved)
+                        LibraryTab.HISTORY -> stringResource(R.string.library_history)
+                        LibraryTab.DOWNLOADS -> {
+                            val downloads = stringResource(R.string.library_downloads)
+                            if (downloadItems.isEmpty()) downloads else "$downloads (${downloadItems.size})"
+                        }
+                    }
                 }
 
                 if (!showHeaderTitle && showClearAction) {

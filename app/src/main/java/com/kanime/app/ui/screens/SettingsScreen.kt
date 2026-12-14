@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.theme.LocalClassicTheme
+import com.kanime.app.ui.components.KanimeChoiceGroup
 import android.content.res.Configuration
 import android.os.Build
 import android.widget.Toast
@@ -13,8 +15,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,6 +30,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.ChevronRight
@@ -58,11 +65,13 @@ import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -82,6 +91,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -111,7 +121,6 @@ import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
-import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -119,6 +128,7 @@ import com.kanime.app.ui.theme.OnboardingPreferences
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemePreferences
+import com.kanime.app.ui.theme.ThemeStyle
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import kotlinx.coroutines.launch
@@ -150,7 +160,7 @@ fun SettingsScreen(
     }
     val themeMode by ThemePreferences.themeModeFlow.collectAsStateWithLifecycle()
     val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
-    val christmasTheme by ThemePreferences.christmasThemeFlow.collectAsStateWithLifecycle()
+    val themeStyle by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
     val tmdbApiKey by CatalogConfig.tmdbApiKeyFlow.collectAsStateWithLifecycle()
     val autoPlayNext by CatalogConfig.autoPlayNextFlow.collectAsStateWithLifecycle()
     val spoilerFree by CatalogConfig.spoilerFreeFlow.collectAsStateWithLifecycle()
@@ -189,7 +199,7 @@ fun SettingsScreen(
         onEpisodeAlertsChange = setEpisodeAlertsEnabled,
         themeMode = themeMode,
         dynamicColor = dynamicColor,
-        christmasTheme = christmasTheme,
+        themeStyle = themeStyle,
         supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
         activePluginCount = activePluginCount,
         pluginUpdateCount = pluginUpdateCount,
@@ -206,7 +216,7 @@ fun SettingsScreen(
         tmdbApiKey = tmdbApiKey,
         onThemeModeChange = { ThemePreferences.setThemeMode(context, it) },
         onDynamicColorChange = { ThemePreferences.setDynamicColor(context, it) },
-        onChristmasThemeChange = { ThemePreferences.setChristmasTheme(context, it) },
+        onThemeStyleChange = { ThemePreferences.setThemeStyle(context, it) },
         onOpenPlugins = { viewModel.openPlugins() },
         onChoosePluginFolder = { folderPickerLauncher.launch(null) },
         onOpenSetup = { OnboardingPreferences.reset(context) },
@@ -254,8 +264,8 @@ internal fun SettingsScreenContent(
     tmdbApiKey: String,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
-    christmasTheme: Boolean = false,
-    onChristmasThemeChange: (Boolean) -> Unit = {},
+    themeStyle: ThemeStyle = ThemeStyle.CLASSIC,
+    onThemeStyleChange: (ThemeStyle) -> Unit = {},
     onOpenPlugins: () -> Unit,
     onChoosePluginFolder: () -> Unit,
     onOpenSetup: () -> Unit,
@@ -291,7 +301,6 @@ internal fun SettingsScreenContent(
     val windowSize = LocalWindowSizeClass.current
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val horizontalPad = windowSize.horizontalPadding
-    val twoPane = windowSize.useTwoPaneDetail
 
     var pageOrdinal by rememberSaveable { mutableIntStateOf(-1) }
     val page = SettingsPage.entries.getOrNull(pageOrdinal)
@@ -299,13 +308,11 @@ internal fun SettingsScreenContent(
     var tmdbInput by remember(tmdbApiKey) { mutableStateOf(tmdbApiKey) }
     var cacheCleared by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = !twoPane && page != null) { pageOrdinal = -1 }
-
     val values = SettingsValues(
         themeMode = themeMode,
         dynamicColor = dynamicColor,
         supportsDynamicColor = supportsDynamicColor,
-        christmasTheme = christmasTheme,
+        themeStyle = themeStyle,
         spoilerFree = spoilerFree,
         activePluginCount = activePluginCount,
         pluginUpdateCount = pluginUpdateCount,
@@ -329,7 +336,7 @@ internal fun SettingsScreenContent(
     val actions = SettingsActions(
         onThemeModeChange = onThemeModeChange,
         onDynamicColorChange = onDynamicColorChange,
-        onChristmasThemeChange = onChristmasThemeChange,
+        onThemeStyleChange = onThemeStyleChange,
         onSpoilerFreeChange = onSpoilerFreeChange,
         onOpenPlugins = onOpenPlugins,
         onChoosePluginFolder = onChoosePluginFolder,
@@ -357,13 +364,18 @@ internal fun SettingsScreenContent(
         }
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        // Measure after the rail and system insets have taken their space.
+        val usable = minOf(maxWidth, KanimeSpacing.maxContentWidth) - horizontalPad * 2 - KanimeSpacing.xl
+        val minPane = if (LocalDensity.current.fontScale > 1.3f) 380.dp else 320.dp
+        val twoPane = windowSize.useTwoPaneDetail && usable >= minPane * 2
+        BackHandler(enabled = !twoPane && page != null) { pageOrdinal = -1 }
         if (twoPane) {
             val current = page ?: SettingsPage.APPEARANCE
-            val listWidth = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Expanded) 380.dp else 320.dp
+            val listWidth = (usable * 0.44f).coerceIn(minPane, 380.dp)
             Row(
                 modifier = Modifier
                     .widthIn(max = KanimeSpacing.maxContentWidth)
@@ -517,7 +529,7 @@ private class SettingsValues(
     val themeMode: ThemeMode,
     val dynamicColor: Boolean,
     val supportsDynamicColor: Boolean,
-    val christmasTheme: Boolean,
+    val themeStyle: ThemeStyle,
     val spoilerFree: Boolean,
     val activePluginCount: Int,
     val pluginUpdateCount: Int,
@@ -542,7 +554,7 @@ private class SettingsValues(
 private class SettingsActions(
     val onThemeModeChange: (ThemeMode) -> Unit,
     val onDynamicColorChange: (Boolean) -> Unit,
-    val onChristmasThemeChange: (Boolean) -> Unit,
+    val onThemeStyleChange: (ThemeStyle) -> Unit,
     val onSpoilerFreeChange: (Boolean) -> Unit,
     val onOpenPlugins: () -> Unit,
     val onChoosePluginFolder: () -> Unit,
@@ -630,7 +642,7 @@ private fun SettingsIconTile(icon: ImageVector, iconTint: IconTint, selected: Bo
     Box(
         modifier = Modifier
             .size(44.dp)
-            .clip(SettingsTileShape)
+            .clip(if (selected && !LocalClassicTheme.current) PillShape else SettingsTileShape)
             .background(container),
         contentAlignment = Alignment.Center
     ) {
@@ -795,7 +807,15 @@ private fun SettingsPageBody(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)) {
         when (page) {
-            SettingsPage.APPEARANCE -> AppearancePage(values, actions)
+            SettingsPage.APPEARANCE -> AppearanceOptions(
+                themeMode = values.themeMode,
+                themeStyle = values.themeStyle,
+                dynamicColor = values.dynamicColor,
+                supportsDynamicColor = values.supportsDynamicColor,
+                onThemeModeChange = actions.onThemeModeChange,
+                onThemeStyleChange = actions.onThemeStyleChange,
+                onDynamicColorChange = actions.onDynamicColorChange
+            )
             SettingsPage.CONTENT -> ContentPage(values, actions)
             SettingsPage.PLAYBACK -> PlaybackPage(values, actions)
             SettingsPage.ENHANCEMENT -> EnhancementPage(values, actions)
@@ -807,49 +827,116 @@ private fun SettingsPageBody(
 }
 
 @Composable
-private fun AppearancePage(values: SettingsValues, actions: SettingsActions) {
+internal fun AppearanceOptions(
+    themeMode: ThemeMode,
+    themeStyle: ThemeStyle,
+    dynamicColor: Boolean,
+    supportsDynamicColor: Boolean,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit
+) {
     SettingsCard {
         SettingsRow(
             icon = Icons.Default.DarkMode,
             iconTint = IconTint.INDIGO,
             title = stringResource(R.string.settings_theme)
         )
-        SettingsChipRow {
-            KanimeFilterChip(
-                label = stringResource(R.string.settings_theme_system),
-                selected = values.themeMode == ThemeMode.SYSTEM,
-                onClick = { actions.onThemeModeChange(ThemeMode.SYSTEM) }
-            )
-            KanimeFilterChip(
-                label = stringResource(R.string.settings_theme_light),
-                selected = values.themeMode == ThemeMode.LIGHT,
-                onClick = { actions.onThemeModeChange(ThemeMode.LIGHT) }
-            )
-            KanimeFilterChip(
-                label = stringResource(R.string.settings_theme_dark),
-                selected = values.themeMode == ThemeMode.DARK,
-                onClick = { actions.onThemeModeChange(ThemeMode.DARK) }
-            )
+        val modePadding = Modifier
+            .fillMaxWidth()
+            .padding(start = KanimeSpacing.lg, end = KanimeSpacing.lg, bottom = 14.dp)
+        @Composable
+        fun modeLabel(mode: ThemeMode) = stringResource(
+            when (mode) {
+                ThemeMode.SYSTEM -> R.string.settings_theme_system
+                ThemeMode.LIGHT -> R.string.settings_theme_light
+                ThemeMode.DARK -> R.string.settings_theme_dark
+            }
+        )
+        BoxWithConstraints(modePadding) {
+            // Let large text wrap into another row instead of clipping the mode names.
+            if (themeStyle == ThemeStyle.CLASSIC || maxWidth < 228.dp * LocalDensity.current.fontScale) {
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        KanimeFilterChip(
+                            label = modeLabel(mode),
+                            selected = mode == themeMode,
+                            onClick = { onThemeModeChange(mode) }
+                        )
+                    }
+                }
+            } else {
+                KanimeChoiceGroup(
+                    options = ThemeMode.entries,
+                    selectedOption = themeMode,
+                    onSelect = onThemeModeChange,
+                    equalWidths = true
+                ) { modeLabel(it) }
+            }
         }
-        if (values.supportsDynamicColor) {
+        if (supportsDynamicColor && themeStyle == ThemeStyle.CLASSIC) {
             SettingsDivider()
             SettingsSwitchRow(
                 icon = Icons.Default.Palette,
                 iconTint = IconTint.VIOLET,
                 title = stringResource(R.string.settings_dynamic_color),
                 subtitle = stringResource(R.string.settings_dynamic_color_desc),
-                checked = values.dynamicColor,
-                onCheckedChange = actions.onDynamicColorChange
+                checked = dynamicColor,
+                onCheckedChange = onDynamicColorChange
             )
         }
+    }
+    SettingsSectionTitle(stringResource(R.string.settings_theme_style))
+    SettingsCard(modifier = Modifier.selectableGroup()) {
+        @Composable
+        fun StyleOption(
+            style: ThemeStyle,
+            icon: ImageVector,
+            tint: IconTint,
+            title: String,
+            subtitle: String? = null
+        ) {
+            val selected = style == themeStyle
+            SettingsRow(
+                icon = icon,
+                iconTint = tint,
+                title = title,
+                subtitle = subtitle,
+                selected = selected,
+                modifier = Modifier.selectable(
+                    selected = selected,
+                    role = Role.RadioButton,
+                    onClick = { onThemeStyleChange(style) }
+                ),
+                trailing = { RadioButton(selected = selected, onClick = null) }
+            )
+        }
+        StyleOption(
+            ThemeStyle.CLASSIC, Icons.Default.Brush, IconTint.VIOLET,
+            stringResource(R.string.settings_classic_style),
+            stringResource(R.string.settings_classic_style_desc)
+        )
         SettingsDivider()
-        SettingsSwitchRow(
-            icon = Icons.Default.AcUnit,
-            iconTint = IconTint.BLUE,
-            title = stringResource(R.string.settings_christmas),
-            subtitle = stringResource(R.string.settings_christmas_desc),
-            checked = values.christmasTheme,
-            onCheckedChange = actions.onChristmasThemeChange
+        StyleOption(
+            ThemeStyle.FROSTED_GLASS, Icons.Default.WaterDrop, IconTint.BLUE,
+            stringResource(R.string.settings_frosted_glass),
+            stringResource(R.string.settings_frosted_glass_desc)
+        )
+        SettingsDivider()
+        StyleOption(
+            ThemeStyle.LIQUID_GLASS, Icons.Default.BubbleChart, IconTint.INDIGO,
+            stringResource(R.string.settings_liquid_glass),
+            stringResource(R.string.settings_liquid_glass_desc)
+        )
+        SettingsDivider()
+        StyleOption(
+            ThemeStyle.CHRISTMAS, Icons.Default.AcUnit, IconTint.GREEN,
+            stringResource(R.string.settings_christmas),
+            stringResource(R.string.settings_christmas_desc)
         )
     }
 }
@@ -1212,7 +1299,7 @@ private fun SettingsScreenPreview() {
         Surface(color = MaterialTheme.colorScheme.background) {
             SettingsScreenContent(
                 themeMode = ThemeMode.SYSTEM,
-                dynamicColor = true,
+                dynamicColor = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
                 supportsDynamicColor = true,
                 activePluginCount = 1,
                 pluginUpdateCount = 0,

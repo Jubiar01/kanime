@@ -2,22 +2,21 @@ package com.kanime.app.ui.player
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -26,40 +25,52 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.kanime.app.R
 import com.kanime.app.ui.theme.ChristmasSeekBuffered
 import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
 import com.kanime.app.ui.theme.ChristmasSeekGradientStart
-import com.kanime.app.ui.theme.ChristmasSeekThumbCore
-import com.kanime.app.ui.theme.ChristmasSeekThumbRing
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalChristmasTheme
 import java.util.Locale
@@ -157,17 +168,13 @@ fun PlayerIconButton(
     }
 }
 
-/**
- * Seek bar with elapsed / remaining time built in (custom-drawn, so it does not depend on the Slider API).
- *
- *  - Only seeks when the finger is lifted (no stuttering through every drag step on network streams).
- *  - While scrubbing, the left time follows the thumb and the right label shows how far you are
- *    jumping (+0:23 / −1:05). A soft haptic tick marks grab and release.
- *  - Tap the right-hand time to switch between total duration and time remaining.
- *  - [bufferedProvider] draws how far the stream has buffered as a faint layer under the progress.
- *  - [segments] (intro / recap / outro in ms) are drawn as lighter marks on the track.
- *  - Exposes progress semantics so TalkBack can adjust it.
- */
+private val SeekInset = 2.dp
+private val SeekTrackCenter = 16.dp
+
+private fun seekFraction(x: Float, width: Int, inset: Float): Float =
+    ((x - inset) / (width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+/** Shared timeline. The preview follows the finger, but playback seeks only on release. */
 @Composable
 fun PlayerSeekBar(
     positionProvider: () -> Long,
@@ -179,228 +186,181 @@ fun PlayerSeekBar(
     onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
     val duration = durationProvider().coerceAtLeast(0L)
-    val position = positionProvider().coerceAtLeast(0L)
-    val buffered = bufferedProvider().coerceAtLeast(0L)
-
+    val position = positionProvider().coerceIn(0L, duration)
+    val buffered = bufferedProvider().coerceIn(0L, duration)
     var scrub by remember { mutableStateOf<Float?>(null) }
     var showRemaining by remember { mutableStateOf(false) }
     val active = scrub != null
     val haptic = LocalHapticFeedback.current
-
-    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { latestOnScrubbingChanged(false) }
-    }
-
-    val fraction = scrub ?: if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-    val bufferedFraction = if (duration > 0L) (buffered.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-    val shownMs = if (duration > 0L) (fraction * duration).toLong() else 0L
-    val deltaMs = if (active) shownMs - position else 0L
-
-    val thumbSize by animateDpAsState(
-        targetValue = if (active) 20.dp else 14.dp,
-        animationSpec = spring(),
-        label = "SeekThumb"
-    )
-    val trackHeight by animateDpAsState(
-        targetValue = if (active) 6.dp else 4.dp,
-        animationSpec = spring(),
-        label = "SeekTrack"
-    )
-
     val latestDuration by rememberUpdatedState(duration)
     val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
+    DisposableEffect(Unit) {
+        onDispose { if (scrub != null) latestOnScrubbingChanged(false) }
+    }
 
-    val primary = MaterialTheme.colorScheme.primary
-    val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)
-    val bufferedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f)
-    val segmentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    val fraction = scrub ?: (position.toFloat() / duration.coerceAtLeast(1L))
+    val shownMs = scrub?.let { (it * duration).toLong() } ?: position
+    val deltaMs = shownMs - position
+    val elapsedText = remember(shownMs / 1000L) { formatPlayerTime(shownMs) }
+    val scheme = MaterialTheme.colorScheme
+    val accent = if (scheme.surface.luminance() < 0.5f) scheme.primary else scheme.inversePrimary
     val timeStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-    val onSurface = MaterialTheme.colorScheme.onSurface
-    // Christmas: the played track melts from holly red into candle gold and the thumb becomes a
-    // snowball with a pine ring; buffered layers and segment marks stay soft and readable.
-    val christmas = LocalChristmasTheme.current
-
+    val description = stringResource(R.string.player_seek_bar)
     val rightText = when {
         active -> (if (deltaMs >= 0L) "+" else "\u2212") + formatPlayerTime(abs(deltaMs))
         showRemaining -> "\u2212" + formatPlayerTime((duration - shownMs).coerceAtLeast(0L))
-        else -> formatPlayerTime(duration)
+        else -> remember(duration) { formatPlayerTime(duration) }
     }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = formatPlayerTime(shownMs),
-            color = if (active) primary else onSurface,
-            style = timeStyle,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.widthIn(min = 40.dp)
-        )
+    val progressState = rememberUpdatedState(fraction)
+    val bufferState = rememberUpdatedState(buffered.toFloat() / duration.coerceAtLeast(1L))
+    val christmas = LocalChristmasTheme.current
+    val track = remember(duration, segments, accent, christmas, active) {
+        Modifier.timelineTrack(progressState, bufferState, duration, segments, accent, christmas, active)
+    }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 6.dp)
-                .height(40.dp)
-                .semantics {
-                    contentDescription = "Seek bar"
-                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-                    setProgress { target ->
-                        if (latestDuration > 0L) {
-                            latestOnSeek((target.coerceIn(0f, 1f) * latestDuration).toLong())
+    // Keep media time left-to-right, including the labels and gesture coordinates.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .semantics {
+                        contentDescription = description
+                        progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                        setProgress { target ->
+                            if (duration <= 0L || !target.isFinite()) return@setProgress false
+                            latestOnSeek((target.coerceIn(0f, 1f) * duration).toLong())
                             true
-                        } else {
-                            false
                         }
                     }
-                }
-                .pointerInput(Unit) {
-                    val inset = 10.dp.toPx()
-                    fun fractionAt(x: Float): Float {
-                        val usable = (size.width - 2f * inset).coerceAtLeast(1f)
-                        return ((x - inset) / usable).coerceIn(0f, 1f)
+                    .pointerInput(duration > 0L) {
+                        if (latestDuration == 0L) return@pointerInput
+                        val inset = SeekInset.toPx()
+                        detectTapGestures { offset ->
+                            latestOnSeek((seekFraction(offset.x, size.width, inset) * latestDuration).toLong())
+                        }
                     }
-                    detectTapGestures(
-                        onTap = { offset ->
-                            if (latestDuration > 0L) {
-                                latestOnSeek((fractionAt(offset.x) * latestDuration).toLong())
+                    .pointerInput(duration > 0L) {
+                        if (latestDuration == 0L) return@pointerInput
+                        val inset = SeekInset.toPx()
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnScrubbingChanged(true)
+                                scrub = seekFraction(offset.x, size.width, inset)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                scrub = seekFraction(change.position.x, size.width, inset)
+                            },
+                            onDragEnd = {
+                                scrub?.let { latestOnSeek((it * latestDuration).toLong()) }
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scrub = null
+                                latestOnScrubbingChanged(false)
+                            },
+                            onDragCancel = {
+                                scrub = null
+                                latestOnScrubbingChanged(false)
                             }
-                        }
-                    )
-                }
-                .pointerInput(Unit) {
-                    val inset = 10.dp.toPx()
-                    fun fractionAt(x: Float): Float {
-                        val usable = (size.width - 2f * inset).coerceAtLeast(1f)
-                        return ((x - inset) / usable).coerceIn(0f, 1f)
+                        )
                     }
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            latestOnScrubbingChanged(true)
-                            scrub = fractionAt(offset.x)
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            scrub = fractionAt(change.position.x)
-                        },
-                        onDragEnd = {
-                            val target = scrub
-                            if (target != null && latestDuration > 0L) {
-                                latestOnSeek((target * latestDuration).toLong())
-                            }
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scrub = null
-                            latestOnScrubbingChanged(false)
-                        },
-                        onDragCancel = {
-                            scrub = null
-                            latestOnScrubbingChanged(false)
-                        }
-                    )
-                }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val inset = 10.dp.toPx()
-                val usable = (size.width - 2f * inset).coerceAtLeast(1f)
-                val h = trackHeight.toPx()
-                val top = (size.height - h) / 2f
-                val radius = CornerRadius(h / 2f, h / 2f)
-
-                drawRoundRect(
-                    color = inactive,
-                    topLeft = Offset(inset, top),
-                    size = Size(usable, h),
-                    cornerRadius = radius
+                    .then(track)
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = SeekTrackCenter * 2),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = elapsedText,
+                    style = timeStyle,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) accent else Color.White,
+                    maxLines = 1
                 )
-                if (bufferedFraction > 0f) {
-                    drawRoundRect(
-                        color = if (christmas) ChristmasSeekBuffered else bufferedColor,
-                        topLeft = Offset(inset, top),
-                        size = Size(usable * bufferedFraction, h),
-                        cornerRadius = radius
-                    )
-                }
-                if (duration > 0L) {
-                    segments.forEach { range ->
-                        val s = (range.first.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                        val e = (range.last.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                        if (e > s) {
-                            drawRoundRect(
-                                color = segmentColor,
-                                topLeft = Offset(inset + usable * s, top),
-                                size = Size(usable * (e - s), h),
-                                cornerRadius = radius
-                            )
-                        }
-                    }
-                }
-                if (fraction > 0f) {
-                    if (christmas) {
-                        // Gradient is anchored to the full track so progress reveals it
-                        // proportionally instead of squeezing both colors into the played part.
-                        drawRoundRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(ChristmasSeekGradientStart, ChristmasSeekGradientEnd),
-                                startX = inset,
-                                endX = inset + usable
-                            ),
-                            topLeft = Offset(inset, top),
-                            size = Size(usable * fraction, h),
-                            cornerRadius = radius
-                        )
-                    } else {
-                        drawRoundRect(
-                            color = primary,
-                            topLeft = Offset(inset, top),
-                            size = Size(usable * fraction, h),
-                            cornerRadius = radius
-                        )
-                    }
-                }
-                val thumbCenter = Offset(inset + usable * fraction, size.height / 2f)
-                if (active) {
-                    drawCircle(
-                        color = primary.copy(alpha = 0.22f),
-                        radius = thumbSize.toPx() * 0.9f,
-                        center = thumbCenter
-                    )
-                }
-                if (christmas) {
-                    drawCircle(
-                        color = ChristmasSeekThumbRing,
-                        radius = thumbSize.toPx() / 2f,
-                        center = thumbCenter
-                    )
-                    drawCircle(
-                        color = ChristmasSeekThumbCore,
-                        radius = (thumbSize.toPx() - 2.dp.toPx()) / 2f,
-                        center = thumbCenter
-                    )
-                } else {
-                    drawCircle(
-                        color = primary,
-                        radius = thumbSize.toPx() / 2f,
-                        center = thumbCenter
-                    )
-                }
+                Text(
+                    text = rightText,
+                    style = timeStyle,
+                    color = if (active) accent else Color.White.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .widthIn(min = 48.dp)
+                        .clickable(enabled = !active, role = Role.Button) { showRemaining = !showRemaining }
+                )
             }
         }
+    }
+}
 
-        Text(
-            text = rightText,
-            color = if (active) primary else onSurface.copy(alpha = 0.72f),
-            style = timeStyle,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier
-                .widthIn(min = 44.dp)
-                .clip(CircleShape)
-                .clickable(enabled = !active, role = Role.Button) { showRemaining = !showRemaining }
-                .padding(horizontal = 4.dp, vertical = 6.dp)
+/** Cache a full-width wave and reveal the played portion without a frame loop or a new path per tick. */
+private fun Modifier.timelineTrack(
+    progress: State<Float>,
+    buffered: State<Float>,
+    duration: Long,
+    segments: List<LongRange>,
+    accent: Color,
+    christmas: Boolean,
+    scrubbing: Boolean
+) = drawWithCache {
+    val inset = SeekInset.toPx()
+    val end = size.width - inset
+    val width = (end - inset).coerceAtLeast(0f)
+    val y = SeekTrackCenter.toPx()
+    val stroke = 4.dp.toPx()
+    val gap = 7.dp.toPx()
+    val halfWave = 11.dp.toPx()
+    val wave = Path().apply {
+        moveTo(inset, y)
+        var x = inset
+        var offset = 2.5.dp.toPx()
+        while (x < end) {
+            cubicTo(x + halfWave / 3f, y + offset, x + halfWave * 2f / 3f, y + offset, x + halfWave, y)
+            x += halfWave
+            offset = -offset
+        }
+    }
+    val waveStroke = Stroke(width = stroke, cap = StrokeCap.Round)
+    val played = if (christmas) {
+        Brush.horizontalGradient(listOf(ChristmasSeekGradientStart, ChristmasSeekGradientEnd))
+    } else SolidColor(accent)
+    val thumbColor = if (christmas) ChristmasSeekGradientEnd else accent
+    val bufferColor = if (christmas) ChristmasSeekBuffered else accent.copy(alpha = 0.48f)
+
+    onDrawBehind {
+        if (width <= 0f) return@onDrawBehind
+        val thumb = inset + width * progress.value
+        if (thumb - gap > inset) {
+            clipRect(right = thumb - gap) {
+                drawPath(wave, played, style = waveStroke)
+            }
+        }
+        val remaining = thumb + gap
+        if (remaining < end) {
+            drawLine(accent.copy(alpha = 0.24f), Offset(remaining, y), Offset(end, y), stroke, StrokeCap.Round)
+            val bufferEnd = inset + width * buffered.value
+            if (bufferEnd > remaining) {
+                drawLine(bufferColor, Offset(remaining, y), Offset(bufferEnd, y), stroke, StrokeCap.Round)
+            }
+            if (duration > 0) {
+                segments.forEach { segment ->
+                    val start = (inset + width * (segment.first.toFloat() / duration)).coerceAtLeast(remaining)
+                    val stop = (inset + width * (segment.last.toFloat() / duration)).coerceAtMost(end)
+                    if (stop > start) {
+                        drawLine(Color.White.copy(alpha = 0.7f), Offset(start, y), Offset(stop, y), stroke)
+                    }
+                }
+            }
+            drawCircle(thumbColor, 1.5.dp.toPx(), Offset(end, y))
+        }
+        val height = if (scrubbing) 30.dp.toPx() else 26.dp.toPx()
+        drawRoundRect(
+            color = thumbColor,
+            topLeft = Offset(thumb - inset, y - height / 2f),
+            size = Size(stroke, height),
+            cornerRadius = CornerRadius(inset)
         )
     }
 }

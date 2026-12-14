@@ -1,5 +1,6 @@
 package com.kanime.app.ui.theme
 
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -21,7 +22,7 @@ val GeistFontFamily = FontFamily(
  * Full Material 3 type scale mapped exclusively to Geist.
  * Tuned for high readability up to 200% font scale and crisp editorial hierarchy.
  */
-val Typography = Typography(
+internal val ClassicTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = GeistFontFamily,
         fontWeight = FontWeight.Black,
@@ -128,3 +129,24 @@ val Typography = Typography(
         letterSpacing = 0.25.sp
     )
 )
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+val Typography = with(ClassicTypography) {
+    copy(
+        displayLargeEmphasized = displayLarge.copy(fontWeight = FontWeight.Black),
+        displayMediumEmphasized = displayMedium.copy(fontWeight = FontWeight.Black),
+        displaySmallEmphasized = displaySmall.copy(fontWeight = FontWeight.ExtraBold),
+        headlineLargeEmphasized = headlineLarge.copy(fontWeight = FontWeight.Black),
+        headlineMediumEmphasized = headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+        headlineSmallEmphasized = headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+        titleLargeEmphasized = titleLarge.copy(fontWeight = FontWeight.Bold),
+        titleMediumEmphasized = titleMedium.copy(fontWeight = FontWeight.Bold),
+        titleSmallEmphasized = titleSmall.copy(fontWeight = FontWeight.Bold),
+        bodyLargeEmphasized = bodyLarge.copy(fontWeight = FontWeight.Medium),
+        bodyMediumEmphasized = bodyMedium.copy(fontWeight = FontWeight.Medium),
+        bodySmallEmphasized = bodySmall.copy(fontWeight = FontWeight.Medium),
+        labelLargeEmphasized = labelLarge.copy(fontWeight = FontWeight.Bold),
+        labelMediumEmphasized = labelMedium.copy(fontWeight = FontWeight.Bold),
+        labelSmallEmphasized = labelSmall.copy(fontWeight = FontWeight.Bold)
+    )
+}

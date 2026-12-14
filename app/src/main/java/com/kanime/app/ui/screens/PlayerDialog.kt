@@ -191,7 +191,6 @@ import com.kanime.app.ui.player.PlayerIconButton
 import com.kanime.app.ui.player.PlayerModalSheetShell
 import com.kanime.app.ui.player.PlayerPictureSheetContent
 import com.kanime.app.ui.player.PlayerScrims
-import com.kanime.app.ui.player.PlayerSeekBar
 import com.kanime.app.ui.player.PlayerSettingsHubSheetContent
 import com.kanime.app.ui.player.PlayerSoundBoostEffect
 import com.kanime.app.ui.player.PlayerSourceSheetContent
@@ -231,6 +230,7 @@ import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemePreferences
@@ -238,14 +238,17 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import com.kanime.app.data.watchtogether.WatchTogetherCommand
 import com.kanime.app.data.watchtogether.WatchTogetherController
+import com.kanime.app.data.watchtogether.WatchTogetherPhase
 import com.kanime.app.data.watchtogether.WatchTogetherTurnConfig
 import com.kanime.app.data.watchtogether.WatchTogetherUiState
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceEngine
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceMicPermission
-import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePhase
+import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePeerLink
+import com.kanime.app.ui.player.VoiceInviteBanner
 import com.kanime.app.ui.components.KanimeSnackbarHost
 import com.kanime.app.ui.player.WatchTogetherSheetContent
 import com.kanime.app.ui.player.WatchTogetherVideoOverlay
+import com.kanime.app.ui.player.videoOverlayState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -736,7 +739,7 @@ fun PlayerDialog(
         initialPositionMs = initialPositionMs,
         isFullscreen = localFullscreen,
         appDarkTheme = true,
-        dynamicColor = true,
+        dynamicColor = ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle().value,
         autoPlayNext = autoPlayNext,
         isInPipMode = isInPipMode,
         canRenderInlineInDetail = false,
@@ -773,7 +776,7 @@ fun PlayerSessionHost(
     initialPositionMs: Long = 0L,
     isFullscreen: Boolean = false,
     appDarkTheme: Boolean = true,
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
     autoPlayNext: Boolean = true,
     isInPipMode: Boolean = false,
     canRenderInlineInDetail: Boolean = true,
@@ -856,7 +859,27 @@ fun PlayerSessionHost(
 
     val wtController = watchTogetherController
     val fallbackWtState = remember { MutableStateFlow(WatchTogetherUiState()) }
-    val wtState by (wtController?.state ?: fallbackWtState).collectAsStateWithLifecycle()
+    // Only playback-relevant changes should recompose the player. Sheets and overlays
+    // read the live snapshot in their own composition scopes.
+    val wtSnapshot = (wtController?.state ?: fallbackWtState).collectAsStateWithLifecycle()
+    val latestWtState by wtSnapshot
+    val wtOverlay by remember(wtSnapshot) { derivedStateOf { wtSnapshot.value.videoOverlayState() } }
+    val wtActive by remember(wtSnapshot) { derivedStateOf { wtSnapshot.value.isSessionActive } }
+    val wtHost by remember(wtSnapshot) { derivedStateOf { wtSnapshot.value.isHost } }
+    val wtSummary by remember(wtSnapshot) {
+        derivedStateOf { wtSnapshot.value.activeRoom?.let { it.code to it.members.size } }
+    }
+    val wtInvite by remember(wtSnapshot) { derivedStateOf { wtSnapshot.value.voiceInvite } }
+    val wtVoiceActive by remember(wtSnapshot) {
+        derivedStateOf {
+            wtSnapshot.value.voice.peers.values.any { it.link != WatchTogetherVoicePeerLink.UNAVAILABLE }
+        }
+    }
+    val wtMicLive by remember(wtSnapshot) {
+        derivedStateOf { wtSnapshot.value.voice.let { it.micEnabled && it.connectedPeerCount > 0 } }
+    }
+    val reducePartyMotion = LocalReducedMotion.current
+    val lowPowerDevice = LocalLowPowerDevice.current
 
     // --- Watch Together v1.5: voice engine + mic permission + result toasts -----------------
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -864,18 +887,21 @@ fun PlayerSessionHost(
     ) { granted ->
         wtController?.onMicPermissionResult(granted)
     }
-    fun launchMicPermissionIfNeeded() {
+    fun connectPartyAudio() {
         val controller = wtController ?: return
-        if (controller.state.value.voice.micPermission == WatchTogetherVoiceMicPermission.REQUESTING) {
+        controller.connectAudio()
+        if (controller.voiceCoordinator.state.value.micPermission == WatchTogetherVoiceMicPermission.REQUESTING) {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
     // Attach the platform voice engine once a Context is available; TURN config rides the
     // room-joined envelope and is applied at connect time.
-    LaunchedEffect(wtController) {
+    LaunchedEffect(wtController, lowPowerDevice) {
         val controller = wtController ?: return@LaunchedEffect
         controller.attachVoiceEngineFactory { localMemberId ->
             val engine = WatchTogetherVoiceEngine(
+                lowPowerDevice = lowPowerDevice,
+                listenOnly = controller.voiceCoordinator.state.value.listenOnly,
                 appContext = context.applicationContext,
                 localMemberId = localMemberId,
                 sendSignal = { to, signalJson ->
@@ -896,7 +922,6 @@ fun PlayerSessionHost(
     // (collector lives below, after aspectRatioToastMessage is declared).
     var isUserScrubbing by remember { mutableStateOf(false) }
     var wtNudgedSpeed by remember { mutableStateOf<Float?>(null) }
-    val latestWtState by rememberUpdatedState(wtState)
     val latestOnWatchTogetherSwitchEpisode by rememberUpdatedState(onWatchTogetherSwitchEpisode)
     val soundBoostLevel by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
     var soundBoostUnavailable by remember { mutableStateOf(false) }
@@ -1140,14 +1165,14 @@ fun PlayerSessionHost(
     // The outgoing player can save once more after autoplay selects the next episode.
     val latestOnSaveProgress by key(anime.id, episode.episodeNumber) { rememberUpdatedState(onSaveProgress) }
 
-    LaunchedEffect(wtState.isSessionActive, wtState.isHost) {
-        if (!wtState.isSessionActive || wtState.isHost) {
+    LaunchedEffect(wtActive, wtHost) {
+        if (!wtActive || wtHost) {
             wtNudgedSpeed = null
         }
     }
 
-    LaunchedEffect(wtState.isSessionActive, anime.id, episode.episodeNumber, resolutionState) {
-        if (wtState.isSessionActive && resolutionState !is StreamResolutionState.Success) {
+    LaunchedEffect(wtActive, anime.id, episode.episodeNumber, resolutionState) {
+        if (wtActive && resolutionState !is StreamResolutionState.Success) {
             wtController?.updateLocalPlaybackState(
                 animeId = anime.id,
                 episodeNumber = episode.episodeNumber,
@@ -1935,8 +1960,8 @@ fun PlayerSessionHost(
                         mutableLongStateOf(startMs)
                     }
                     val resumePlayWhenReadyRef = remember(streamUrl) {
-                        val initialPlay = if (wtState.isSessionActive && !wtState.isHost) {
-                            wtState.activeRoom?.isPlaying ?: true
+                        val initialPlay = if (wtActive && !wtHost) {
+                            wtController?.state?.value?.activeRoom?.isPlaying ?: true
                         } else {
                             true
                         }
@@ -2639,8 +2664,6 @@ fun PlayerSessionHost(
                     // v1.5 audio-focus war guard: while the voice call is active the call owns
                     // focus; ExoPlayer must stop handling focus so the video never pauses/ducks
                     // the call. Previous handling is restored when voice ends.
-                    val wtVoiceActive = wtState.voice.phase == WatchTogetherVoicePhase.CONNECTED ||
-                        wtState.voice.phase == WatchTogetherVoicePhase.CONNECTING
                     LaunchedEffect(wtVoiceActive, exoPlayer) {
                         exoPlayer.setAudioAttributes(exoPlayer.audioAttributes, !wtVoiceActive)
                     }
@@ -2811,7 +2834,7 @@ fun PlayerSessionHost(
                         doubleTapSeekNonce++
                     }
 
-                    val effectiveExoSpeed = if (wtState.isSessionActive && !wtState.isHost) {
+                    val effectiveExoSpeed = if (wtActive && !wtHost) {
                         wtNudgedSpeed ?: playbackSpeed
                     } else {
                         playbackSpeed
@@ -2925,15 +2948,17 @@ fun PlayerSessionHost(
                             if (segNow != activeSkipSegment) {
                                 activeSkipSegment = segNow
                             }
-                            wtController?.updateLocalPlaybackState(
-                                animeId = anime.id,
-                                episodeNumber = episode.episodeNumber,
-                                positionMs = pos,
-                                isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
-                                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
-                                isUserScrubbing = isUserScrubbing,
-                                playbackSpeed = playbackSpeed,
-                            )
+                            if (latestWtState.isSessionActive || latestWtState.phase is WatchTogetherPhase.Joining) {
+                                wtController?.updateLocalPlaybackState(
+                                    animeId = anime.id,
+                                    episodeNumber = episode.episodeNumber,
+                                    positionMs = pos,
+                                    isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
+                                    isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
+                                    isUserScrubbing = isUserScrubbing,
+                                    playbackSpeed = playbackSpeed,
+                                )
+                            }
                             val canAutoSkip = !latestWtState.isSessionActive || latestWtState.isHost
                             if (canAutoSkip && segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
                                 val segKey = "${segNow.type}_${segNow.startMs}"
@@ -3060,9 +3085,21 @@ fun PlayerSessionHost(
                         }
                     }
 
+                    // The episode is a separate audio stream outside the WebRTC echo reference.
+                    // Attenuate only this player while transmitting. Never touch system volume.
+                    if (wtMicLive) {
+                        DisposableEffect(exoPlayer) {
+                            val previousVolume = exoPlayer.volume
+                            exoPlayer.volume = previousVolume * 0.35f
+                            onDispose { exoPlayer.volume = previousVolume }
+                        }
+                    }
+
                     // Passthrough sends the encoded bitstream straight to the output, so
                     // PCM-session audio effects cannot apply — keep them disengaged while on.
-                    if (!audioPassthroughEnabled) {
+                    // Keep effects detached for the call so holding/releasing PTT never
+                    // repeatedly allocates Android audio effects on low-memory devices.
+                    if (!audioPassthroughEnabled && !wtVoiceActive) {
                         PlayerSoundBoostEffect(exoPlayer, soundBoostLevel) { soundBoostUnavailable = it }
                         PlayerAudioNightModeEffect(exoPlayer, nightModeAudio) { nightModeUnavailable = it }
                     }
@@ -3359,8 +3396,8 @@ fun PlayerSessionHost(
         status = inlineStatus
     )
 
-    val watchTogetherSubtitle = wtState.activeRoom?.let { room ->
-        stringResource(R.string.watch_together_subtitle_active, room.code, room.members.size)
+    val watchTogetherSubtitle = wtSummary?.let { (code, count) ->
+        stringResource(R.string.watch_together_subtitle_active, code, count)
     } ?: stringResource(R.string.watch_together_subtitle_idle)
 
     fun handleUserPlayPauseToggle() {
@@ -3470,13 +3507,12 @@ fun PlayerSessionHost(
                             }
                         )
                         WatchTogetherVideoOverlay(
-                            uiState = wtState,
+                            room = wtOverlay,
                             controlsVisible = showControls,
                             controlsLocked = false,
                             compact = true,
                             onOpenSheet = { showWatchTogetherSheet = true },
                             onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
-                            unreadChatCount = wtState.unreadChatCount,
                         )
                     },
                     onCloseClick = onDismiss,
@@ -3506,7 +3542,7 @@ fun PlayerSessionHost(
                     onEnhanceClick = { showEnhanceSheet = true },
                     onPreviousEpisodeClick = { onPreviousEpisode?.invoke() },
                     onNextEpisodeClick = { onNextEpisode?.invoke() },
-                    watchTogetherActive = wtState.isSessionActive,
+                    watchTogetherActive = wtActive,
                     onWatchTogetherClick = { showWatchTogetherSheet = true }
                 )
             }
@@ -3614,6 +3650,8 @@ fun PlayerSessionHost(
                                     showControls = showControls,
                                     currentPositionMs = currentPositionMs,
                                     durationMs = durationMs,
+                                    bufferedPositionMs = if (showControls) playbackBridge.bufferedPositionMsProvider() else 0L,
+                                    seekSegments = seekSegments,
                                     currentQualityLabel = portraitQualityChipLabel,
                                     currentSubtitleLabel = portraitSubtitleChipLabel,
                                     playbackSpeed = playbackSpeed,
@@ -3641,7 +3679,7 @@ fun PlayerSessionHost(
                                         sharedVideoSurface()
                                     },
                                     onScrubbingChanged = { isUserScrubbing = it },
-                                    watchTogetherActive = wtState.isSessionActive,
+                                    watchTogetherActive = wtActive,
                                     onWatchTogetherClick = { showWatchTogetherSheet = true },
                                     videoOverlayExtras = {
                                         DoubleTapSeekOverlay(
@@ -3672,13 +3710,12 @@ fun PlayerSessionHost(
                                             }
                                         )
                                         WatchTogetherVideoOverlay(
-                                            uiState = wtState,
+                                            room = wtOverlay,
                                             controlsVisible = showControls,
                                             controlsLocked = false,
                                             compact = true,
                                             onOpenSheet = { showWatchTogetherSheet = true },
                                             onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
-                                            unreadChatCount = wtState.unreadChatCount,
                                         )
                                     },
                                     onBack = onDismiss,
@@ -4111,7 +4148,7 @@ fun PlayerSessionHost(
                                     videoSurface = {
                                         sharedVideoSurface()
                                     },
-                                    watchTogetherActive = wtState.isSessionActive,
+                                    watchTogetherActive = wtActive,
                                     watchTogetherSubtitle = watchTogetherSubtitle,
                                     onWatchTogetherClick = {
                                         showPlaybackSettingsModal = false
@@ -4147,13 +4184,12 @@ fun PlayerSessionHost(
                                             }
                                         )
                                         WatchTogetherVideoOverlay(
-                                            uiState = wtState,
+                                            room = wtOverlay,
                                             controlsVisible = showControls,
                                             controlsLocked = isControlsLocked || showPlaybackSettingsModal,
                                             compact = false,
                                             onOpenSheet = { showWatchTogetherSheet = true },
                                             onSendReaction = { emoji -> wtController?.sendReaction(emoji) },
-                                            unreadChatCount = wtState.unreadChatCount,
                                         )
                                     },
                                     onBack = { exitFullscreen() },
@@ -4532,7 +4568,7 @@ fun PlayerSessionHost(
                             aspectRatioToastMessage = if (next) "Smooth 60fps Motion: ON" else "Smooth 60fps Motion: OFF"
                         },
                         watchTogetherSubtitle = watchTogetherSubtitle,
-                        isWatchTogetherActive = wtState.isSessionActive,
+                        isWatchTogetherActive = wtActive,
                         onOpenWatchTogether = {
                             showSettingsSheet = false
                             showWatchTogetherSheet = true
@@ -5190,14 +5226,25 @@ fun PlayerSessionHost(
             // ══════════════════════════════════════════════════════════════
             AnimatedVisibility(
                 visible = !effectiveInPip && showWatchTogetherSheet,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                enter = if (reducePartyMotion) fadeIn(snap()) else slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = if (reducePartyMotion) fadeOut(snap()) else slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(20f)
             ) {
+                val ime = WindowInsets.ime
+                val sheetDensity = LocalDensity.current
+                val keyboardOpen by remember(ime, sheetDensity) {
+                    derivedStateOf { ime.getBottom(sheetDensity) > 0 }
+                }
                 PlayerModalSheetShell(
                     title = stringResource(R.string.watch_together_title),
+                    compactForKeyboard = keyboardOpen && isLandscape,
+                    maxHeightFraction = when {
+                        keyboardOpen -> 1f
+                        isLandscape -> 0.90f
+                        else -> 0.78f
+                    },
                     subtitle = watchTogetherSubtitle,
                     icon = Icons.Rounded.Group,
                     isLandscape = isLandscape,
@@ -5205,7 +5252,7 @@ fun PlayerSessionHost(
                 ) { isWide ->
                     WatchTogetherSheetContent(
                         isWide = isWide,
-                        uiState = wtState,
+                        uiState = latestWtState,
                         onCreateRoom = { nick, url ->
                             wtController?.createRoom(
                                 nickname = nick,
@@ -5250,15 +5297,11 @@ fun PlayerSessionHost(
                             }
                         },
                         onClearError = { wtController?.clearError() },
-                        onSendChat = { text -> wtController?.sendChat(text) },
+                        onSendChat = { text -> wtController?.sendChat(text) == true },
                         onSetChatPanelOpen = { open -> wtController?.setChatPanelOpen(open) },
+                        onVoicePanelVisible = { visible -> wtController?.voiceCoordinator?.setStatsVisible(visible) },
                         onToggleDnd = { wtController?.setDndMode(!(wtController?.state?.value?.dndMode ?: false)) },
-                        onConnectAudio = {
-                            wtController?.let { controller ->
-                                controller.connectAudio()
-                                launchMicPermissionIfNeeded()
-                            }
-                        },
+                        onConnectAudio = { connectPartyAudio() },
                         onDisconnectAudio = { wtController?.disconnectAudio() },
                         onToggleMicMuted = { wtController?.toggleMicMuted() },
                         onSetPttActive = { active -> wtController?.setPttActive(active) },
@@ -5269,7 +5312,25 @@ fun PlayerSessionHost(
                         },
                         onApproveEpisodeRequest = { wtController?.approveEpisodeRequest() },
                         onDismissEpisodeRequest = { wtController?.dismissEpisodeRequest() },
-                        onRequestMicPermission = { launchMicPermissionIfNeeded() },
+                    )
+                }
+            }
+
+            if (!effectiveInPip && !isControlsLocked) {
+                wtInvite?.let { sender ->
+                    VoiceInviteBanner(
+                        sender = sender,
+                        onJoin = {
+                            if (wtController?.state?.value?.voiceInvite?.id == sender.id) {
+                                connectPartyAudio()
+                            }
+                        },
+                        onDismiss = { wtController?.dismissVoiceInvite() },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                            .zIndex(32f)
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }

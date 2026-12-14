@@ -254,6 +254,8 @@ sealed interface WatchTogetherPayload {
     @Immutable
     data class VoiceState(
         val micMuted: Boolean,
+        val inVoice: Boolean = true,
+        val invite: Boolean = false,
     ) : WatchTogetherPayload {
         override val type: String = WatchTogetherProtocol.TYPE_VOICE_STATE
     }
@@ -398,6 +400,8 @@ object WatchTogetherMessages {
 
             is WatchTogetherPayload.VoiceState -> {
                 body.put("micMuted", p.micMuted)
+                body.put("inVoice", p.inVoice)
+                if (p.invite && p.inVoice) body.put("invite", true)
             }
 
             is WatchTogetherPayload.EpisodeRequest -> {
@@ -563,7 +567,11 @@ object WatchTogetherMessages {
 
                 WatchTogetherProtocol.TYPE_VOICE_STATE -> {
                     val micMuted = body.opt("micMuted") as? Boolean ?: return null
-                    WatchTogetherPayload.VoiceState(micMuted = micMuted)
+                    // Legacy clients announce only micMuted. A mute change is never an invitation.
+                    val inVoice = if (body.has("inVoice")) (body.opt("inVoice") as? Boolean ?: return null) else true
+                    val invite = if (body.has("invite")) (body.opt("invite") as? Boolean ?: return null) else false
+                    if (invite && !inVoice) return null
+                    WatchTogetherPayload.VoiceState(micMuted, inVoice, invite)
                 }
 
                 WatchTogetherProtocol.TYPE_EPISODE_REQUEST -> {

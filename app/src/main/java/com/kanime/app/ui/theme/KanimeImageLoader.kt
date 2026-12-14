@@ -16,8 +16,9 @@ import coil3.request.allowHardware
 import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.kanime.app.data.api.CatalogConfig
-import okio.Path.Companion.toOkioPath
 import java.io.File
+import kotlin.math.roundToInt
+import okio.Path.Companion.toOkioPath
 
 /**
  * Configures a single Coil 3 ImageLoader with bounded memory + disk caches
@@ -66,6 +67,10 @@ object KanimeImageLoader {
     }
 }
 
+// Limit high-density decodes on memory-constrained devices, preserving the requested aspect ratio.
+internal fun imageDecodeDensity(density: Float, lowPower: Boolean): Float =
+    if (lowPower) density.coerceAtMost(2f) else density
+
 /**
  * Builds a remembered Coil [ImageRequest] bounded to target card/banner pixel dimensions
  * with a stable memory-cache key so full-resolution source images are downsampled on decode.
@@ -77,11 +82,12 @@ fun rememberBoundedImageRequest(
     heightDp: Dp
 ): ImageRequest {
     val context = LocalContext.current
-    val density = LocalDensity.current
-    val widthPx = with(density) { widthDp.roundToPx().coerceAtLeast(64) }
-    val heightPx = with(density) { heightDp.roundToPx().coerceAtLeast(64) }
-    return remember(url, widthPx, heightPx) {
-        val profile = DevicePerformanceTier.imageLoaderProfile(DevicePerformanceTier.tier(context))
+    val tier = DevicePerformanceTier.tier(context)
+    val density = imageDecodeDensity(LocalDensity.current.density, tier == PerformanceTier.LOW)
+    val widthPx = (widthDp.value * density).roundToInt().coerceAtLeast(64)
+    val heightPx = (heightDp.value * density).roundToInt().coerceAtLeast(64)
+    return remember(context, url, widthPx, heightPx, tier) {
+        val profile = DevicePerformanceTier.imageLoaderProfile(tier)
         ImageRequest.Builder(context)
             .data(url)
             .size(widthPx, heightPx)

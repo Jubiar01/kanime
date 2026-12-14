@@ -2,15 +2,40 @@ package com.kanime.app.ui.theme
 
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Dp
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+internal fun kanimeMotionScheme(
+    tier: PerformanceTier,
+    reducedMotion: Boolean,
+    classic: Boolean = false
+): MotionScheme = when {
+    reducedMotion || tier == PerformanceTier.LOW -> InstantMotion
+    classic || tier == PerformanceTier.MID -> MotionScheme.standard()
+    else -> MotionScheme.expressive()
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private object InstantMotion : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = snap()
+}
 
 /** Material 3 motion tokens and reduced-motion composition local. */
 object KanimeMotion {

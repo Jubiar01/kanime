@@ -20,6 +20,8 @@ import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.RtpTransceiver
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsReport
@@ -35,12 +37,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Signaling rides the existing Watch Together WebSocket as opaque `voice-signal` JSON.
  * - Perfect negotiation pattern; politeness is resolved by memberId comparison upstream
  *   ([WatchTogetherVoiceCoordinator.isPolitePair]) and passed into [createPeer].
- * - Opus mono, ~32 kbps, DTX on (SDP fmtp rewrite); hardware AEC/NS via JavaAudioDeviceModule.
+ * - Opus mono, ~32 kbps, DTX on (SDP fmtp rewrite); WebRTC echo cancellation and device noise suppression.
  * - Audio focus: while voice is active the engine holds VOICE_COMMUNICATION focus and the
  *   player must stop handling focus (setAudioAttributes(existing, false) — done in PlayerDialog).
  * - Routing: AudioManager.setCommunicationDevice() (API 31+) with speakerphone fallback;
  *   AUDIO_BECOMING_NOISY + AudioDeviceCallback re-apply the route without dropping peers.
- * - Stats: audioLevel (speaking rings) + RTT (connection bucket) polled every ~500ms.
+ * - Visible speaking and connection indicators refresh every 500ms, or once a second on low-end devices.
  * - Never throws across the public surface; ICE failures are reported to the coordinator,
  *   which performs the single retry and then marks the peer UNAVAILABLE.
  */
@@ -49,17 +51,25 @@ class WatchTogetherVoiceEngine(
     private val localMemberId: String,
     private val sendSignal: (toMemberId: String, signalJson: String) -> Boolean,
     private val listener: WatchTogetherVoiceBridgeListener,
+    lowPowerDevice: Boolean = false,
+    private val listenOnly: Boolean = false,
 ) : WatchTogetherVoiceBridge {
+
+    private val statsIntervalMs = if (lowPowerDevice) 1_000L else STATS_INTERVAL_MS
 
     private class PeerHolder(
         val peerConnection: PeerConnection,
         val polite: Boolean,
-        var audioTrack: AudioTrack?,
+        val audioTrack: AudioTrack?,
+        val observer: PeerConnection.Observer,
         var pendingLocalOffer: Boolean = false,
+        var makingOffer: Boolean = false,
         /** Remote description applied -> queued ICE candidates can be flushed. */
         var remoteDescriptionSet: Boolean = false,
         /** Set on first CONNECTED; stops the negotiation watchdog. */
-        var everConnected: Boolean = false,
+        @Volatile var everConnected: Boolean = false,
+        var speaking: Boolean = false,
+        var rtt: WatchTogetherRttBucket = WatchTogetherRttBucket.UNKNOWN,
         var negotiationKicks: Int = 0,
         /** ICE candidates that arrived before the remote description; drained on SRD success. */
         val pendingIce: MutableList<IceCandidate> = mutableListOf(),
@@ -71,7 +81,9 @@ class WatchTogetherVoiceEngine(
     private val peers = ConcurrentHashMap<String, PeerHolder>()
     private val released = AtomicBoolean(false)
     private var micEnabled: Boolean = false
-    private var speakerOn: Boolean = true
+    private var speakerOn = false
+    private var previousMode: Int? = null
+    private var previousSpeaker = false
     private var audioFocusRequest: AudioFocusRequest? = null
     private var factory: PeerConnectionFactory? = null
     private var audioSource: AudioSource? = null
@@ -84,7 +96,7 @@ class WatchTogetherVoiceEngine(
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 // Wired/BT output vanished: drop to earpiece immediately, keep peers alive.
-                applyRouting(speakerOn = false)
+                runOnVoiceThread { applyRouting(speakerOn = false) }
             }
         }
     }
@@ -101,7 +113,7 @@ class WatchTogetherVoiceEngine(
             if (released.get()) return@runOnVoiceThread
             if (peers.containsKey(memberId)) return@runOnVoiceThread
             val activeFactory = ensureFactory() ?: run {
-                listener.onEngineFailed("WebRTC factory unavailable")
+                mainHandler.post { if (!released.get()) listener.onEngineFailed("WebRTC factory unavailable") }
                 return@runOnVoiceThread
             }
 
@@ -121,15 +133,16 @@ class WatchTogetherVoiceEngine(
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             }
 
-            var track: AudioTrack? = null
-            try {
-                val activeSource: AudioSource? = ensureAudioSource(activeFactory)
-                if (activeSource != null) {
-                    track = activeFactory.createAudioTrack(nextTrackId(), activeSource)
+            // Never create a capture track for a listen-only participant. Disable the track
+            // before adding it so even an immediate offer respects mute and push-to-talk.
+            val track = if (listenOnly) null else runCatching {
+                ensureAudioSource(activeFactory)?.let { source ->
+                    activeFactory.createAudioTrack(nextTrackId(), source)?.also { it.setEnabled(micEnabled) }
                 }
-            } catch (t: Throwable) {
-                // No mic permission or capture failure: continue as listen-only for this peer.
-                track = null
+            }.getOrNull()
+            if (!listenOnly && track == null) {
+                mainHandler.post { if (!released.get()) listener.onEngineFailed("Microphone unavailable") }
+                return@runOnVoiceThread
             }
 
             val observer = PeerObserver(memberId)
@@ -139,28 +152,60 @@ class WatchTogetherVoiceEngine(
                 null
             }
             if (pc == null) {
-                listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
+                track?.dispose()
+                mainHandler.post {
+                    if (!released.get() && memberId !in peers.keys) {
+                        listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
+                    }
+                }
                 return@runOnVoiceThread
             }
             // Insert the holder BEFORE addTrack: onRenegotiationNeeded can fire synchronously
             // during track insertion and must find its peer, or the initial offer never goes
             // out and both mesh sides wait in CONNECTING forever.
-            val holder = PeerHolder(peerConnection = pc, polite = polite, audioTrack = track)
+            val holder = PeerHolder(pc, polite, track, observer)
             peers[memberId] = holder
-            track?.let { pc.addTrack(it, listOf("wt-audio-$localMemberId")) }
-            track?.setEnabled(micEnabled)
             acquireAudioFocusOnce()
+            runCatching {
+                if (track == null) {
+                    pc.addTransceiver(
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+                    )
+                } else {
+                    pc.addTrack(track, listOf("wt-audio-$localMemberId"))
+                }
+            }.onFailure {
+                reportLink(memberId, holder, WatchTogetherVoicePeerLink.FAILED)
+                return@runOnVoiceThread
+            }
             startStatsPolling()
-            scheduleNegotiationKick(memberId)
+            if (!polite) scheduleNegotiationKick(memberId, holder)
+        }
+    }
+
+    private fun disposePeer(holder: PeerHolder) {
+        handler.removeCallbacksAndMessages(holder)
+        runCatching { holder.audioTrack?.setEnabled(false) }
+        runCatching { holder.peerConnection.dispose() }
+        runCatching { holder.audioTrack?.dispose() }
+    }
+
+    private fun reportLink(memberId: String, holder: PeerHolder, link: WatchTogetherVoicePeerLink) {
+        mainHandler.post {
+            if (!released.get() && peers[memberId] === holder) listener.onPeerLinkChanged(memberId, link)
         }
     }
 
     override fun closePeer(memberId: String) {
         runOnVoiceThread {
             val holder = peers.remove(memberId) ?: return@runOnVoiceThread
-            runCatching { holder.peerConnection.close() }
+            disposePeer(holder)
+            publishWorstRtt()
             if (peers.isEmpty()) {
                 stopStatsPolling()
+                runCatching { audioSource?.dispose() }
+                audioSource = null
                 releaseAudioFocusIfLast()
             }
         }
@@ -174,7 +219,7 @@ class WatchTogetherVoiceEngine(
                 KIND_OFFER -> {
                     val sdp = signal.optString(KEY_SDP)
                     if (sdp.isEmpty()) return@runOnVoiceThread
-                    if (holder.pendingLocalOffer && !holder.polite) {
+                    if ((holder.pendingLocalOffer || holder.makingOffer) && !holder.polite) {
                         // Perfect-negotiation collision: the impolite side ignores the remote
                         // offer; its own offer (or watchdog re-offer) wins.
                         return@runOnVoiceThread
@@ -184,6 +229,7 @@ class WatchTogetherVoiceEngine(
                     applyRemoteDescription(memberId, holder, remoteDesc, isOffer = true, rollbackFirst = needsRollback)
                 }
                 KIND_ANSWER -> {
+                    if (!holder.pendingLocalOffer) return@runOnVoiceThread
                     val sdp = signal.optString(KEY_SDP)
                     if (sdp.isEmpty()) return@runOnVoiceThread
                     applyRemoteDescription(
@@ -204,7 +250,7 @@ class WatchTogetherVoiceEngine(
                     if (!holder.remoteDescriptionSet) {
                         // Candidates may beat the offer/answer across the relay; queue them
                         // instead of failing addIceCandidate (which would stall ICE forever).
-                        holder.pendingIce += ice
+                        if (holder.pendingIce.size < 64) holder.pendingIce += ice
                     } else {
                         runCatching { holder.peerConnection.addIceCandidate(ice) }
                     }
@@ -215,6 +261,7 @@ class WatchTogetherVoiceEngine(
 
     override fun setMicEnabled(enabled: Boolean) {
         runOnVoiceThread {
+            if (micEnabled == enabled || listenOnly) return@runOnVoiceThread
             micEnabled = enabled
             peers.values.forEach { holder ->
                 runCatching { holder.audioTrack?.setEnabled(enabled) }
@@ -233,16 +280,16 @@ class WatchTogetherVoiceEngine(
         if (!released.compareAndSet(false, true)) return
         runOnVoiceThread {
             stopStatsPolling()
-            peers.values.forEach { holder ->
-                runCatching { holder.peerConnection.close() }
-            }
+            val remaining = peers.values.toList()
             peers.clear()
+            remaining.forEach(::disposePeer)
             runCatching { audioSource?.dispose() }
             audioSource = null
             runCatching { factory?.dispose() }
             factory = null
             releaseAudioFocusIfLast()
             unregisterSystemCallbacks()
+            thread.quitSafely()
         }
     }
 
@@ -296,16 +343,21 @@ class WatchTogetherVoiceEngine(
             }
             val audioModule: JavaAudioDeviceModule =
                 JavaAudioDeviceModule.builder(appContext)
-                    .setUseHardwareAcousticEchoCanceler(true)
+                    // Use WebRTC's render reference consistently across Android vendors.
+                    .setUseHardwareAcousticEchoCanceler(false)
                     .setUseHardwareNoiseSuppressor(true)
                     .createAudioDeviceModule()
-            PeerConnectionFactory.builder()
-                .setAudioDeviceModule(audioModule)
-                .createPeerConnectionFactory()
-                .also {
-                    factory = it
-                    registerSystemCallbacks()
-                }
+            try {
+                PeerConnectionFactory.builder()
+                    .setAudioDeviceModule(audioModule)
+                    .createPeerConnectionFactory()
+                    .also {
+                        factory = it
+                        registerSystemCallbacks()
+                    }
+            } finally {
+                audioModule.release()
+            }
         } catch (t: Throwable) {
             null
         }
@@ -314,10 +366,38 @@ class WatchTogetherVoiceEngine(
     private fun ensureAudioSource(activeFactory: PeerConnectionFactory): AudioSource? {
         audioSource?.let { return it }
         return try {
-            activeFactory.createAudioSource(MediaConstraints()).also { audioSource = it }
+            val constraints = MediaConstraints().apply {
+                optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                // Avoid boosting the room's background video during pauses in speech.
+                optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+            }
+            activeFactory.createAudioSource(constraints).also { audioSource = it }
         } catch (t: Throwable) {
             null
         }
+    }
+
+    // Native callbacks can race a leave, retry or reconnect. Serialize all SDP operations
+    // with peer disposal, and reject callbacks for a replaced connection with the same ID.
+    private fun sdpObserver(
+        memberId: String,
+        holder: PeerHolder,
+        created: (SessionDescription) -> Unit = {},
+        applied: () -> Unit = {},
+    ) = object : SdpObserver {
+        private fun dispatch(action: () -> Unit) {
+            handler.post {
+                if (released.get() || peers[memberId] !== holder) return@post
+                runCatching(action).onFailure { failed() }
+            }
+        }
+
+        private fun failed() = reportLink(memberId, holder, WatchTogetherVoicePeerLink.FAILED)
+        override fun onCreateSuccess(desc: SessionDescription) = dispatch { created(desc) }
+        override fun onSetSuccess() = dispatch(applied)
+        override fun onCreateFailure(error: String?) = failed()
+        override fun onSetFailure(error: String?) = failed()
     }
 
     private fun applyRemoteDescription(
@@ -328,42 +408,20 @@ class WatchTogetherVoiceEngine(
         rollbackFirst: Boolean,
     ) {
         val pc = holder.peerConnection
-        fun drainPendingIce() {
-            holder.remoteDescriptionSet = true
-            holder.pendingIce.toList().forEach { ice ->
-                runCatching { pc.addIceCandidate(ice) }
-            }
-            holder.pendingIce.clear()
-        }
         fun proceed() {
-            pc.setRemoteDescription(object : SdpObserverAdapter() {
-                override fun onSetSuccess() {
-                    if (isOffer) {
-                        drainPendingIce()
-                        createAndSendAnswer(memberId, holder)
-                    } else {
-                        // Answer applied: our outstanding offer is settled.
-                        holder.pendingLocalOffer = false
-                        drainPendingIce()
-                    }
-                }
-
-                override fun onSetFailure(error: String?) {
-                    listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-                }
+            pc.setRemoteDescription(sdpObserver(memberId, holder) {
+                holder.pendingLocalOffer = false
+                holder.remoteDescriptionSet = true
+                holder.pendingIce.forEach { ice -> runCatching { pc.addIceCandidate(ice) } }
+                holder.pendingIce.clear()
+                if (isOffer) createLocalDescription(memberId, holder, offer = false)
             }, remoteDesc)
         }
         if (rollbackFirst) {
             pc.setLocalDescription(
-                object : SdpObserverAdapter() {
-                    override fun onSetSuccess() {
-                        holder.pendingLocalOffer = false
-                        proceed()
-                    }
-
-                    override fun onSetFailure(error: String?) {
-                        listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-                    }
+                sdpObserver(memberId, holder) {
+                    holder.pendingLocalOffer = false
+                    proceed()
                 },
                 SessionDescription(SessionDescription.Type.ROLLBACK, ""),
             )
@@ -372,57 +430,23 @@ class WatchTogetherVoiceEngine(
         }
     }
 
-    private fun createAndSendAnswer(memberId: String, holder: PeerHolder) {
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+    private fun createLocalDescription(memberId: String, holder: PeerHolder, offer: Boolean) {
+        if (offer) {
+            if (holder.makingOffer || holder.pendingLocalOffer) return
+            holder.makingOffer = true
         }
-        holder.peerConnection.createAnswer(object : SdpObserverAdapter() {
-            override fun onCreateSuccess(desc: SessionDescription) {
-                val munged = SessionDescription(desc.type, applyOpusPreferences(desc.description))
-                holder.peerConnection.setLocalDescription(object : SdpObserverAdapter() {
-                    override fun onSetSuccess() {
-                        holder.pendingLocalOffer = false
-                        sendSignal(memberId, signalJson(KIND_ANSWER, munged.description))
-                    }
-
-                    override fun onSetFailure(error: String?) {
-                        listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-                    }
-                }, munged)
-            }
-
-            override fun onCreateFailure(error: String?) {
-                listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-            }
-        }, constraints)
-    }
-
-    private fun createAndSendOffer(memberId: String, holder: PeerHolder) {
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
-        }
-        holder.peerConnection.createOffer(object : SdpObserverAdapter() {
-            override fun onCreateSuccess(desc: SessionDescription) {
-                val munged = SessionDescription(desc.type, applyOpusPreferences(desc.description))
-                holder.peerConnection.setLocalDescription(object : SdpObserverAdapter() {
-                    override fun onSetSuccess() {
-                        holder.pendingLocalOffer = true
-                        sendSignal(memberId, signalJson(KIND_OFFER, munged.description))
-                    }
-
-                    override fun onSetFailure(error: String?) {
-                        holder.pendingLocalOffer = false
-                        listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-                    }
-                }, munged)
-            }
-
-            override fun onCreateFailure(error: String?) {
-                listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
-            }
-        }, constraints)
+        val observer = sdpObserver(memberId, holder, created = { desc ->
+            val local = SessionDescription(desc.type, applyOpusPreferences(desc.description))
+            holder.peerConnection.setLocalDescription(sdpObserver(memberId, holder) {
+                holder.makingOffer = false
+                holder.pendingLocalOffer = offer
+                val kind = if (offer) KIND_OFFER else KIND_ANSWER
+                sendSignal(memberId, signalJson(kind, local.description))
+            }, local)
+        })
+        // Only an audio track or receive-only audio transceiver was added.
+        if (offer) holder.peerConnection.createOffer(observer, MediaConstraints())
+        else holder.peerConnection.createAnswer(observer, MediaConstraints())
     }
 
     private fun signalJson(kind: String, sdp: String? = null, candidate: IceCandidate? = null): String {
@@ -473,8 +497,13 @@ class WatchTogetherVoiceEngine(
 
     private fun acquireAudioFocusOnce() {
         val am = audioManager ?: return
-        if (audioFocusRequest != null || audioFocusHeld) return
+        if (previousMode != null || audioFocusHeld) return
         runCatching {
+            previousMode = am.mode
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                @Suppress("DEPRECATION")
+                previousSpeaker = am.isSpeakerphoneOn
+            }
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -502,6 +531,16 @@ class WatchTogetherVoiceEngine(
     private fun releaseAudioFocusIfLast() {
         if (peers.isNotEmpty()) return
         val am = audioManager ?: return
+        val oldMode = previousMode ?: return
+        previousMode = null
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = previousSpeaker
+            }
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
@@ -511,11 +550,12 @@ class WatchTogetherVoiceEngine(
                 am.abandonAudioFocus(audioFocusListener)
             }
             audioFocusHeld = false
-            am.mode = AudioManager.MODE_NORMAL
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION) am.mode = oldMode
         }
     }
 
     private fun applyRouting(speakerOn: Boolean) {
+        if (previousMode == null || released.get()) return
         val am = audioManager ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -523,11 +563,17 @@ class WatchTogetherVoiceEngine(
                 val target = if (speakerOn) {
                     devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 } else {
-                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    devices.firstOrNull { device ->
+                        when (device.type) {
+                            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID -> true
+                            else -> false
+                        }
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
-                if (target != null) {
-                    am.setCommunicationDevice(target)
-                }
+                if (target == null) am.clearCommunicationDevice()
+                else if (am.communicationDevice?.id != target.id) am.setCommunicationDevice(target)
             } else {
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = speakerOn
@@ -547,7 +593,7 @@ class WatchTogetherVoiceEngine(
                 IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             )
         }
-        runCatching { am.registerAudioDeviceCallback(deviceCallback, mainHandler) }
+        runCatching { am.registerAudioDeviceCallback(deviceCallback, handler) }
     }
 
     private fun unregisterSystemCallbacks() {
@@ -558,18 +604,27 @@ class WatchTogetherVoiceEngine(
 
     // ------------------------------------------------------------------ stats polling
 
+    private var lastRtt = WatchTogetherRttBucket.UNKNOWN
+
+    private fun publishWorstRtt() {
+        val worst = peers.values.maxOfOrNull { it.rtt } ?: WatchTogetherRttBucket.UNKNOWN
+        if (lastRtt == worst) return
+        lastRtt = worst
+        mainHandler.post { if (!released.get()) listener.onRttChanged(worst) }
+    }
+
     private val statsRunnable = object : Runnable {
         override fun run() {
             if (released.get() || peers.isEmpty()) return
-            var worst: WatchTogetherRttBucket = WatchTogetherRttBucket.UNKNOWN
             peers.entries.forEach { (memberId, holder) ->
+                if (!holder.everConnected) return@forEach
                 runCatching {
                     holder.peerConnection.getStats { report: RTCStatsReport ->
                         var speaking = false
                         var rttMs: Double? = null
                         report.statsMap.values.forEach { stats ->
                             when (stats.type) {
-                                "inbound-rtp", "media-source" -> {
+                                "inbound-rtp" -> {
                                     val level = stats.members["audioLevel"] as? Double
                                     if (level != null && level >= SPEAKING_AUDIO_LEVEL) speaking = true
                                 }
@@ -577,36 +632,53 @@ class WatchTogetherVoiceEngine(
                                     val state = stats.members["state"] as? String
                                     val rtt = stats.members["currentRoundTripTime"] as? Double
                                     if (state == "succeeded" && rtt != null) {
-                                        rttMs = (rttMs ?: 0.0).coerceAtLeast(rtt)
+                                        rttMs = (rttMs ?: 0.0).coerceAtLeast(rtt * 1000.0)
                                     }
                                 }
                             }
                         }
-                        listener.onSpeakingChanged(memberId, speaking)
-                        rttMs?.let { ms ->
+                        // getStats completes asynchronously. Merge each response on the voice
+                        // thread and ignore late results from a previous connection.
+                        handler.post {
+                            if (released.get() || peers[memberId] !== holder) return@post
+                            if (holder.speaking != speaking) {
+                                holder.speaking = speaking
+                                mainHandler.post {
+                                    if (!released.get() && peers[memberId] === holder) {
+                                        listener.onSpeakingChanged(memberId, speaking)
+                                    }
+                                }
+                            }
+                            val ms = rttMs
                             val bucket = when {
+                                ms == null -> WatchTogetherRttBucket.UNKNOWN
                                 ms < RTT_GOOD_MS -> WatchTogetherRttBucket.GOOD
                                 ms < RTT_OK_MS -> WatchTogetherRttBucket.OK
                                 else -> WatchTogetherRttBucket.POOR
                             }
-                            if (bucket.ordinal > worst.ordinal || worst == WatchTogetherRttBucket.UNKNOWN) {
-                                worst = bucket
+                            if (holder.rtt != bucket) {
+                                holder.rtt = bucket
+                                publishWorstRtt()
                             }
                         }
                     }
                 }
             }
-            if (worst != WatchTogetherRttBucket.UNKNOWN) {
-                listener.onRttChanged(worst)
-            }
-            handler.postDelayed(this, STATS_INTERVAL_MS)
+            handler.postDelayed(this, statsIntervalMs)
+        }
+    }
+
+    override fun setStatsVisible(visible: Boolean) {
+        runOnVoiceThread {
+            statsVisible = visible
+            if (visible) startStatsPolling() else stopStatsPolling()
         }
     }
 
     private fun startStatsPolling() {
-        if (statsPollingStarted) return
+        if (!statsVisible || statsPollingStarted || peers.isEmpty()) return
         statsPollingStarted = true
-        handler.postDelayed(statsRunnable, STATS_INTERVAL_MS)
+        handler.postDelayed(statsRunnable, statsIntervalMs)
     }
 
     private fun stopStatsPolling() {
@@ -623,8 +695,12 @@ class WatchTogetherVoiceEngine(
      * without it, a lost first offer leaves BOTH sides stuck in CONNECTING forever.
      * The polite side stays silent (avoids glare); candidates/answers flow as usual.
      */
-    private fun scheduleNegotiationKick(memberId: String) {
-        handler.postDelayed({ kickNegotiation(memberId) }, NEGOTIATION_KICK_DELAY_MS)
+    private fun scheduleNegotiationKick(memberId: String, holder: PeerHolder) {
+        handler.postAtTime(
+            { if (peers[memberId] === holder) kickNegotiation(memberId) },
+            holder,
+            android.os.SystemClock.uptimeMillis() + NEGOTIATION_KICK_DELAY_MS,
+        )
     }
 
     private fun kickNegotiation(memberId: String) {
@@ -632,23 +708,24 @@ class WatchTogetherVoiceEngine(
         val holder = peers[memberId] ?: return
         if (holder.everConnected || holder.remoteDescriptionSet) return
         if (holder.polite) return
-        if (holder.negotiationKicks >= MAX_NEGOTIATION_KICKS) return
+        if (holder.negotiationKicks >= MAX_NEGOTIATION_KICKS) {
+            reportLink(memberId, holder, WatchTogetherVoicePeerLink.FAILED)
+            return
+        }
         holder.negotiationKicks += 1
         if (holder.pendingLocalOffer) {
             // A previous offer was never answered: roll it back, then offer fresh.
             holder.peerConnection.setLocalDescription(
-                object : SdpObserverAdapter() {
-                    override fun onSetSuccess() {
-                        holder.pendingLocalOffer = false
-                        runOnVoiceThread { createAndSendOffer(memberId, holder) }
-                    }
+                sdpObserver(memberId, holder) {
+                    holder.pendingLocalOffer = false
+                    createLocalDescription(memberId, holder, offer = true)
                 },
                 SessionDescription(SessionDescription.Type.ROLLBACK, ""),
             )
         } else {
-            createAndSendOffer(memberId, holder)
+            createLocalDescription(memberId, holder, offer = true)
         }
-        scheduleNegotiationKick(memberId)
+        scheduleNegotiationKick(memberId, holder)
     }
 
     // ------------------------------------------------------------------ PeerConnection observer
@@ -658,19 +735,23 @@ class WatchTogetherVoiceEngine(
     ) : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
 
+        private fun currentPeer(): PeerHolder? =
+            peers[memberId]?.takeIf { !released.get() && it.observer === this }
+
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+            val holder = currentPeer() ?: return
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED,
                 -> {
-                    peers[memberId]?.everConnected = true
-                    listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.CONNECTED)
+                    holder.everConnected = true
+                    handler.removeCallbacksAndMessages(holder)
+                    reportLink(memberId, holder, WatchTogetherVoicePeerLink.CONNECTED)
                 }
-                PeerConnection.IceConnectionState.FAILED,
-                PeerConnection.IceConnectionState.CLOSED,
-                -> listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.FAILED)
+                PeerConnection.IceConnectionState.FAILED ->
+                    reportLink(memberId, holder, WatchTogetherVoicePeerLink.FAILED)
                 PeerConnection.IceConnectionState.DISCONNECTED ->
-                    listener.onPeerLinkChanged(memberId, WatchTogetherVoicePeerLink.CONNECTING)
+                    reportLink(memberId, holder, WatchTogetherVoicePeerLink.CONNECTING)
                 else -> Unit
             }
         }
@@ -680,7 +761,9 @@ class WatchTogetherVoiceEngine(
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
 
         override fun onIceCandidate(candidate: IceCandidate) {
-            sendSignal(memberId, signalJson(KIND_ICE, candidate = candidate))
+            handler.post {
+                if (currentPeer() != null) sendSignal(memberId, signalJson(KIND_ICE, candidate = candidate))
+            }
         }
 
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
@@ -696,10 +779,10 @@ class WatchTogetherVoiceEngine(
             // stack, before the holder is visible to peers[memberId] lookups.
             handler.post {
                 runCatching {
-                    val holder = peers[memberId] ?: return@runCatching
+                    val holder = currentPeer() ?: return@runCatching
                     // Deterministic glare handling: only the impolite side initiates offers.
                     if (!holder.polite && !holder.pendingLocalOffer) {
-                        createAndSendOffer(memberId, holder)
+                        createLocalDescription(memberId, holder, offer = true)
                     }
                 }
             }
@@ -708,15 +791,9 @@ class WatchTogetherVoiceEngine(
         override fun onTrack(transceiver: org.webrtc.RtpTransceiver) = Unit
     }
 
-    private open class SdpObserverAdapter : SdpObserver {
-        override fun onCreateSuccess(desc: SessionDescription) = Unit
-        override fun onSetSuccess() = Unit
-        override fun onCreateFailure(error: String?) = Unit
-        override fun onSetFailure(error: String?) = Unit
-    }
-
     private var audioFocusHeld: Boolean = false
     private var statsPollingStarted: Boolean = false
+    private var statsVisible = false
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { }
 

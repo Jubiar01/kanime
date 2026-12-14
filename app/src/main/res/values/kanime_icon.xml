@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="kanime_espresso">#2D1613</color>
+    <color name="kanime_ocean">#136C90</color>
+    <color name="kanime_midnight">#152748</color>
+    <color name="kanime_indigo">#433991</color>
 </resources>

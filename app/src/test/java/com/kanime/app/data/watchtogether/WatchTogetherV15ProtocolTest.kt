@@ -37,6 +37,8 @@ class WatchTogetherV15ProtocolTest {
             ),
             WatchTogetherPayload.VoiceState(micMuted = true),
             WatchTogetherPayload.VoiceState(micMuted = false),
+            WatchTogetherPayload.VoiceState(micMuted = true, invite = true),
+            WatchTogetherPayload.VoiceState(micMuted = true, inVoice = false),
             WatchTogetherPayload.EpisodeRequest(animeId = "mal_52299", episodeNumber = 7),
             WatchTogetherPayload.EpisodeRequestResult(approved = true, animeId = "mal_52299", episodeNumber = 7),
             WatchTogetherPayload.EpisodeRequestResult(approved = false, animeId = "mal_52299", episodeNumber = 7),
@@ -58,6 +60,14 @@ class WatchTogetherV15ProtocolTest {
             assertEquals("host_1", decoded.from)
             assertEquals(payload, decoded.payload)
         }
+    }
+
+    @Test
+    fun legacyVoicePresenceNeverImpliesAnInvitation() {
+        val decoded = WatchTogetherMessages.decode(
+            """{"v":1,"type":"voice-state","from":"peer","body":{"micMuted":false}}""",
+        )
+        assertEquals(WatchTogetherPayload.VoiceState(false, inVoice = true, invite = false), decoded?.payload)
     }
 
     @Test
@@ -144,6 +154,8 @@ class WatchTogetherV15ProtocolTest {
             // voice-state: missing/typed-wrong micMuted.
             """{"v":1,"type":"voice-state","from":"a","ts":1,"body":{}}""",
             """{"v":1,"type":"voice-state","from":"a","ts":1,"body":{"micMuted":"yes"}}""",
+            """{"v":1,"type":"voice-state","from":"a","body":{"micMuted":true,"invite":1}}""",
+            """{"v":1,"type":"voice-state","from":"a","body":{"micMuted":true,"inVoice":false,"invite":true}}""",
             // episode-request: bad episode bounds / animeId.
             """{"v":1,"type":"episode-request","from":"a","ts":1,"body":{"animeId":"mal_1","episodeNumber":0}}""",
             """{"v":1,"type":"episode-request","from":"a","ts":1,"body":{"animeId":"mal_1","episodeNumber":100001}}""",

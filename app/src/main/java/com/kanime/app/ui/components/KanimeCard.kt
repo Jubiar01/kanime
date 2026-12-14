@@ -1,38 +1,34 @@
 package com.kanime.app.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.glassBorder
+import com.kanime.app.ui.theme.glassSheen
+import com.kanime.app.ui.theme.glassTint
 
 /**
  * KAnime card design system.
@@ -64,13 +60,14 @@ object KanimeCardDefaults {
             window.widthSizeClass == KanimeWindowWidthSizeClass.Medium -> 20.dp
             else -> 22.dp
         }
-        val radius = (base + extra).coerceAtLeast(4.dp)
+        val radius = (base + extra + if (LocalLiquidGlass.current) 6.dp else 0.dp).coerceAtLeast(4.dp)
         return remember(radius) { RoundedCornerShape(radius) }
     }
 
     /** Hairline outline that keeps cards defined without heavy shadows. */
     @Composable
     fun border(): BorderStroke {
+        if (LocalGlassTheme.current) return glassBorder()
         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
         return BorderStroke(
             width = 0.8.dp,
@@ -80,35 +77,22 @@ object KanimeCardDefaults {
 }
 
 /**
- * Smooth press feedback shared by cards: a spring scale-down on press, no ripple clutter.
- * Honors reduced-motion and low-power settings.
+ * Cards use the theme's press motion or a ripple when motion is reduced.
  */
 @Composable
 fun Modifier.kanimePressable(
     onClick: () -> Unit,
     role: Role = Role.Button,
     pressedScale: Float = 0.97f,
-    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    interactionSource: MutableInteractionSource? = null,
     indication: Indication? = null
 ): Modifier {
-    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = KanimeMotion.pressSpring(),
-        label = "KanimePressScale"
-    )
-    return this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-        .clickable(
-            interactionSource = interactionSource,
-            indication = indication,
-            role = role,
-            onClick = onClick
-        )
+    if (LocalReducedMotion.current || LocalLowPowerDevice.current) {
+        return clickable(interactionSource, indication ?: ripple(), role = role, onClick = onClick)
+    }
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    return kanimePressScale(source, pressedScale)
+        .clickable(source, indication, role = role, onClick = onClick)
 }
 
 /**
@@ -128,28 +112,22 @@ fun KanimeCard(
     onLongClickLabel: String? = null,
     content: @Composable () -> Unit
 ) {
-    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
-    val animatedContainer by animateColorAsState(
-        targetValue = containerColor,
-        animationSpec = if (reducedMotion) snap() else tween(KanimeMotion.Short4),
+    val scheme = MaterialTheme.colorScheme
+    val neutral = containerColor == scheme.surfaceContainerLow || containerColor == scheme.surfaceContainerHigh
+    val animatedContainer = kanimeStateColor(
+        targetValue = if (neutral) containerColor.glassTint() else containerColor,
         label = "KanimeCardContainer"
     )
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (onClick != null && pressed && !reducedMotion) 0.985f else 1f,
-        animationSpec = KanimeMotion.pressSpring(),
-        label = "KanimeCardPressScale"
-    )
+    // Static panels and low-power cards don't need a press observer or a rendering layer.
+    val interactionSource = if (onClick != null && !LocalReducedMotion.current && !LocalLowPowerDevice.current) {
+        remember { MutableInteractionSource() }
+    } else null
+    val card = if (interactionSource != null) modifier.kanimePressScale(interactionSource, 0.985f) else modifier
 
     Surface(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .christmasCardFrame(shape),
+        modifier = card
+            .christmasCardFrame(shape)
+            .glassSheen(shape),
         shape = shape,
         color = animatedContainer,
         border = border
@@ -169,7 +147,7 @@ fun KanimeCard(
                 )
             }
             Box(
-                modifier = Modifier.clip(shape).then(tapModifier),
+                modifier = tapModifier,
                 propagateMinConstraints = true
             ) {
                 content()

@@ -2,8 +2,9 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="oval">
-            <solid android:color="@color/kanime_espresso" />
+            <gradient android:angle="315" android:startColor="@color/kanime_ocean"
+                android:centerColor="@color/kanime_midnight" android:endColor="@color/kanime_indigo" />
         </shape>
     </item>
-    <item android:drawable="@drawable/kanime_mark" />
+    <item android:drawable="@drawable/kanime_glass" />
 </layer-list>

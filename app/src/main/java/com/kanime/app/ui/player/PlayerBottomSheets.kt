@@ -210,6 +210,7 @@ internal fun PlayerModalSheetShell(
     maxWidth: Dp = if (isLandscape) 720.dp else 580.dp,
     maxHeightFraction: Float = if (isLandscape) 0.90f else 0.78f,
     fillMaxFractionHeight: Boolean = false,
+    compactForKeyboard: Boolean = false,
     trailingAction: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.(isWide: Boolean) -> Unit
 ) {
@@ -256,29 +257,31 @@ internal fun PlayerModalSheetShell(
                     .padding(horizontal = 20.dp)
                     .padding(top = 8.dp, bottom = 14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 2.dp, bottom = 10.dp)
-                        .size(width = 40.dp, height = 4.dp)
-                        .clip(PillShape)
-                        .background(colorScheme.onSurfaceVariant.copy(alpha = 0.36f))
-                )
+                if (!compactForKeyboard) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 2.dp, bottom = 10.dp)
+                            .size(width = 40.dp, height = 4.dp)
+                            .clip(PillShape)
+                            .background(colorScheme.onSurfaceVariant.copy(alpha = 0.36f))
+                    )
 
-                KanimeBottomSheetHeader(
-                    title = title,
-                    subtitle = subtitle,
-                    icon = icon,
-                    onCloseClick = onDismiss,
-                    trailingAction = trailingAction
-                )
+                    KanimeBottomSheetHeader(
+                        title = title,
+                        subtitle = subtitle,
+                        icon = icon,
+                        onCloseClick = onDismiss,
+                        trailingAction = trailingAction
+                    )
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(
-                    thickness = 0.7.dp,
-                    color = colorScheme.outlineVariant.copy(alpha = 0.28f)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(
+                        thickness = 0.7.dp,
+                        color = colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 Column(
                     modifier = Modifier

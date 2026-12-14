@@ -4,13 +4,16 @@ import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,7 +31,9 @@ import com.kanime.app.R
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
+import com.kanime.app.ui.theme.LocalClassicTheme
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SectionHeader(
     title: String,
@@ -36,6 +41,7 @@ fun SectionHeader(
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null
 ) {
+    val classic = LocalClassicTheme.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -45,7 +51,7 @@ fun SectionHeader(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
+            style = if (classic) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmallEmphasized,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -55,22 +61,24 @@ fun SectionHeader(
         )
 
         if (onActionClick != null) {
-            KanimeTextButton(
-                onClick = onActionClick,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
-            ) {
+            val padding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            val target = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
+            val content: @Composable RowScope.() -> Unit = {
                 Text(
                     text = actionLabel ?: stringResource(R.string.action_see_all),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    style = if (classic) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMediumEmphasized
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = IconTint.GREEN.color,
+                    tint = if (classic) IconTint.GREEN.color else LocalContentColor.current,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+            if (classic) {
+                KanimeTextButton(onActionClick, target, contentPadding = padding, content = content)
+            } else {
+                KanimeTonalButton(onActionClick, target, contentPadding = padding, content = content)
             }
         }
     }

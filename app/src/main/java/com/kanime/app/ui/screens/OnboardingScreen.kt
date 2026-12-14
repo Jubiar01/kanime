@@ -17,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,7 +57,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -74,10 +72,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -100,7 +98,7 @@ import com.kanime.app.data.plugin.CatalogUpdateInfo
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
-import com.kanime.app.ui.components.KanimeFilterChip
+import com.kanime.app.ui.components.KanimeBrandIcon
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
@@ -109,8 +107,11 @@ import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemeMode
+import com.kanime.app.ui.theme.ThemeStyle
 import com.kanime.app.ui.theme.ThemePreferences
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.glassBackdrop
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -182,6 +183,7 @@ fun OnboardingScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val themeMode by ThemePreferences.themeModeFlow.collectAsStateWithLifecycle()
+    val themeStyle by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
     val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
     val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val catalogVersion by PluginManager.pluginConfigVersionFlow.collectAsStateWithLifecycle()
@@ -302,6 +304,8 @@ fun OnboardingScreen(
 
     OnboardingContent(
         themeMode = themeMode,
+        themeStyle = themeStyle,
+        onThemeStyleChange = { ThemePreferences.setThemeStyle(context, it) },
         dynamicColor = dynamicColor,
         supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
         supportsPerAppInstallPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
@@ -344,6 +348,8 @@ fun OnboardingScreen(
 @Composable
 internal fun OnboardingContent(
     themeMode: ThemeMode,
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
     dynamicColor: Boolean,
     supportsDynamicColor: Boolean,
     supportsPerAppInstallPerm: Boolean,
@@ -392,8 +398,9 @@ internal fun OnboardingContent(
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        modifier = Modifier.fillMaxSize().glassBackdrop(),
+        color = if (LocalGlassTheme.current) Color.Transparent else MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         Column(
             modifier = Modifier
@@ -470,7 +477,7 @@ internal fun OnboardingContent(
                     val isLandscapeLayout = windowSize.isLandscape && windowSize.screenHeightDp < 560
                     when (page) {
                         STEP_WELCOME -> OnboardingStepFrame(
-                            icon = Icons.Default.PlayArrow,
+                            icon = null,
                             isLandscape = isLandscapeLayout
                         ) {
                             WelcomeStepBody(onGetStarted = { goToStep(STEP_APPEARANCE) })
@@ -482,6 +489,8 @@ internal fun OnboardingContent(
                         ) {
                             AppearanceStepBody(
                                 themeMode = themeMode,
+                                themeStyle = themeStyle,
+                                onThemeStyleChange = onThemeStyleChange,
                                 dynamicColor = dynamicColor,
                                 supportsDynamicColor = supportsDynamicColor,
                                 onThemeModeChange = onThemeModeChange,
@@ -584,7 +593,7 @@ internal fun OnboardingContent(
 
 @Composable
 private fun OnboardingStepFrame(
-    icon: ImageVector,
+    icon: ImageVector?,
     isLandscape: Boolean,
     content: @Composable () -> Unit
 ) {
@@ -629,7 +638,11 @@ private fun OnboardingStepFrame(
 }
 
 @Composable
-private fun StepIconHero(icon: ImageVector) {
+private fun StepIconHero(icon: ImageVector?) {
+    if (icon == null) {
+        KanimeBrandIcon(Modifier.size(88.dp))
+        return
+    }
     Surface(
         modifier = Modifier.size(80.dp),
         shape = CircleShape,
@@ -680,6 +693,8 @@ private fun WelcomeStepBody(onGetStarted: () -> Unit) {
 @Composable
 private fun AppearanceStepBody(
     themeMode: ThemeMode,
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
     dynamicColor: Boolean,
     supportsDynamicColor: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -698,61 +713,15 @@ private fun AppearanceStepBody(
             modifier = Modifier.semantics { heading() }
         )
 
-        KanimeCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(KanimeSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                ) {
-                    KanimeFilterChip(
-                        label = stringResource(R.string.settings_theme_system),
-                        selected = themeMode == ThemeMode.SYSTEM,
-                        onClick = { onThemeModeChange(ThemeMode.SYSTEM) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    KanimeFilterChip(
-                        label = stringResource(R.string.settings_theme_light),
-                        selected = themeMode == ThemeMode.LIGHT,
-                        onClick = { onThemeModeChange(ThemeMode.LIGHT) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    KanimeFilterChip(
-                        label = stringResource(R.string.settings_theme_dark),
-                        selected = themeMode == ThemeMode.DARK,
-                        onClick = { onThemeModeChange(ThemeMode.DARK) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                if (supportsDynamicColor) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = KanimeSpacing.minTouchTarget)
-                            .clickable(role = Role.Switch) { onDynamicColorChange(!dynamicColor) },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_dynamic_color),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(KanimeSpacing.sm))
-                        Switch(
-                            checked = dynamicColor,
-                            onCheckedChange = null
-                        )
-                    }
-                }
-            }
-        }
+        AppearanceOptions(
+            themeMode = themeMode,
+            themeStyle = themeStyle,
+            dynamicColor = dynamicColor,
+            supportsDynamicColor = supportsDynamicColor,
+            onThemeModeChange = onThemeModeChange,
+            onThemeStyleChange = onThemeStyleChange,
+            onDynamicColorChange = onDynamicColorChange
+        )
 
         KanimeButton(
             text = stringResource(R.string.action_next),
@@ -1309,7 +1278,9 @@ private fun OnboardingStepPreview(step: Int, offline: Boolean = false) {
     KAnimeTheme(animateTransition = false) {
         OnboardingContent(
             themeMode = ThemeMode.SYSTEM,
-            dynamicColor = true,
+            themeStyle = ThemeStyle.CLASSIC,
+            onThemeStyleChange = {},
+            dynamicColor = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
             supportsDynamicColor = true,
             supportsPerAppInstallPerm = true,
             installPermGranted = false,

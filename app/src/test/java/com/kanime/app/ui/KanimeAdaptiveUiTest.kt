@@ -1,5 +1,8 @@
 package com.kanime.app.ui
 
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import com.kanime.app.ui.components.KanimeChoiceGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,25 +10,38 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -46,7 +62,6 @@ import com.kanime.app.data.model.Episode
 import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.repository.AnimeRepository
-import com.kanime.app.ui.components.KanimeBottomSheetHeader
 import com.kanime.app.ui.components.KanimeNavItem
 import com.kanime.app.ui.components.KanimeNavigationBar
 import com.kanime.app.ui.components.KanimeNavigationRail
@@ -80,8 +95,17 @@ import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeWindowHeightSizeClass
 import com.kanime.app.ui.theme.KanimeWindowSize
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.LocalClassicTheme
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.LocalLowPowerDevice
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.ThemeMode
+import com.kanime.app.ui.theme.ThemePreferences
+import com.kanime.app.ui.theme.ThemeStyle
+import com.kanime.app.ui.theme.glassBackdrop
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -90,6 +114,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en")
@@ -162,11 +187,149 @@ class KanimeAdaptiveUiTest {
             }
         }
 
-        compose.onNodeWithText("Home").assertExists()
-        compose.onNodeWithText("Explore").assertExists()
-        compose.onNodeWithText("3").assertExists()
-        compose.onNodeWithText("Library").performClick()
+        val home = compose.onNodeWithContentDescription("Home").assertIsSelected()
+        val explore = compose.onNodeWithContentDescription("Explore").assertIsDisplayed()
+        assertTrue(home.fetchSemanticsNode().size.width > explore.fetchSemanticsNode().size.width)
+        compose.onNodeWithText("3", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("Library").performClick()
         assertTrue(selected == "library")
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h568dp-mdpi")
+    fun classicNavigationKeepsFiveTargetsWithLargeText() {
+        val items = listOf("Home", "Explore", "Schedule", "Library", "Settings").map {
+            KanimeNavItem(it, it, Icons.Filled.Home, Icons.Outlined.Home)
+        }
+        var selected by mutableStateOf("Home")
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(1f, 1.6f),
+                    LocalLowPowerDevice provides true
+                ) {
+                    KanimeNavigationBar(items, selected, { selected = it })
+                }
+            }
+        }
+        items.forEach { item ->
+            compose.onNodeWithContentDescription(item.label)
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+            compose.onNodeWithContentDescription(item.label).assertIsSelected()
+        }
+    }
+
+    @Test
+    fun connectedChoicesRetainOneSelection() = checkChoices(classic = false)
+
+    @Test
+    fun classicLibraryChipsRetainOneSelection() = checkChoices(classic = true)
+
+    private fun checkChoices(classic: Boolean) {
+        var mode by mutableStateOf(ThemeMode.SYSTEM)
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false) {
+                CompositionLocalProvider(LocalClassicTheme provides classic) {
+                    KanimeChoiceGroup(ThemeMode.entries, mode, { mode = it }, equalWidths = true) { it.name }
+                }
+            }
+        }
+        compose.onNodeWithText("SYSTEM").assertIsSelected()
+        compose.onNodeWithText("DARK").performClick().assertIsSelected().performClick()
+        compose.onNodeWithText("DARK").assertIsSelected()
+        assertTrue(mode == ThemeMode.DARK)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h568dp-mdpi")
+    fun glassNavigationKeepsFiveTouchTargetsOnSmallPhones() = checkGlassTabs(liquid = false, lowPower = true)
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h568dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liquidNavigationOnLowPowerPhones() = checkGlassTabs(liquid = true, lowPower = true)
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h844dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liquidNavigationWithLabels() = checkGlassTabs(liquid = true, lowPower = false)
+
+    @Test
+    @Config(qualifiers = "en-w412dp-h880dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liquidNavigationInDarkMode() = checkGlassTabs(liquid = true, lowPower = false, dark = true)
+
+    @Test
+    @Config(qualifiers = "en-w360dp-h740dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liquidNavigationInRtlWithReducedMotion() =
+        checkGlassTabs(liquid = true, lowPower = false, dark = true, rtl = true, reduced = true)
+
+    @Test
+    @Config(qualifiers = "en-w420dp-h900dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun liquidNavigationWithLargeText() =
+        checkGlassTabs(liquid = true, lowPower = false, fontScale = 1.6f)
+
+    private fun checkGlassTabs(
+        liquid: Boolean,
+        lowPower: Boolean,
+        dark: Boolean = false,
+        rtl: Boolean = false,
+        reduced: Boolean = false,
+        fontScale: Float = 1f
+    ) {
+        val items = listOf(
+            KanimeNavItem("home", "Home", Icons.Filled.Home, Icons.Outlined.Home),
+            KanimeNavItem("explore", "Explore", Icons.Filled.Explore, Icons.Outlined.Explore),
+            KanimeNavItem("schedule", "Schedule", Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth),
+            KanimeNavItem("library", "Library", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder),
+            KanimeNavItem("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+        )
+        var selected by mutableStateOf(items.first().id)
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val original = ThemePreferences.themeStyleFlow.value
+        ThemePreferences.setThemeStyle(context, if (liquid) ThemeStyle.LIQUID_GLASS else ThemeStyle.FROSTED_GLASS)
+        try {
+            compose.setContent {
+                KAnimeTheme(darkTheme = dark, updateSystemBars = false) {
+                    CompositionLocalProvider(
+                        LocalLowPowerDevice provides lowPower,
+                        LocalReducedMotion provides reduced,
+                        LocalDensity provides Density(LocalDensity.current.density, fontScale),
+                        LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    ) {
+                        KanimeNavigationBar(
+                            items = items,
+                            selectedId = selected,
+                            onSelect = { selected = it },
+                            modifier = Modifier.glassBackdrop()
+                        )
+                    }
+                }
+            }
+            for (item in items) {
+                compose.onNodeWithContentDescription(item.label).assertWidthIsAtLeast(48.dp).performClick()
+                compose.onNodeWithContentDescription(item.label).assertIsSelected()
+            }
+            if (liquid) {
+                // End off-center so a reversed RTL offset would also fail this check.
+                compose.mainClock.autoAdvance = false
+                for (index in listOf(0, 4, 1)) {
+                    compose.onNodeWithContentDescription(items[index].label).performClick()
+                    compose.mainClock.advanceTimeBy(48L)
+                }
+                compose.mainClock.autoAdvance = true
+                val active = compose.onNodeWithContentDescription("Explore").assertIsSelected()
+                val pixels = active.captureToImage().toPixelMap()
+                val left = pixels[pixels.width / 7, pixels.height / 2]
+                val right = pixels[pixels.width * 6 / 7, pixels.height / 2]
+                assertTrue("Expected the blue-to-violet highlight on the selected tab", right.red - left.red > 0.10f)
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+            ThemePreferences.setThemeStyle(context, original)
+        }
     }
 
     @Test
@@ -194,18 +357,24 @@ class KanimeAdaptiveUiTest {
     }
 
     @Test
-    fun homeAndExploreShowMinimalContentWithoutResultCounters() {
+    @Config(qualifiers = "en-w390dp-h844dp-mdpi")
+    fun homeBannerOpensDetailsAndSavesIndependently() {
         val samples = AnimeRepository.sampleAnimes
+        var opened: String? = null
+        var saved: String? = null
         compose.setContent {
             KAnimeTheme(updateSystemBars = false, animateTransition = false) {
-                CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
+                CompositionLocalProvider(
+                    LocalWindowSizeClass provides compactPhoneWindow,
+                    LocalLowPowerDevice provides true
+                ) {
                     HomeScreenContent(
                         trending = samples,
                         topAiring = samples,
                         seasonal = samples,
                         watchlistIds = emptySet(),
-                        onOpenAnime = {},
-                        onToggleWatchlist = {},
+                        onOpenAnime = { opened = it.id },
+                        onToggleWatchlist = { saved = it },
                         onSeeAllClick = {}
                     )
                 }
@@ -213,7 +382,11 @@ class KanimeAdaptiveUiTest {
         }
 
         compose.onNodeWithText("Trending").assertExists()
-        compose.onAllNodesWithText("Play").onFirst().assertExists()
+        compose.onNodeWithContentDescription("Save").assertIsDisplayed().performClick()
+        assertTrue(saved == samples.first().id && opened == null)
+        compose.onNodeWithText("Details").assertDoesNotExist()
+        compose.onNodeWithContentDescription(samples.first().title).assertIsDisplayed().performClick()
+        assertTrue(opened == samples.first().id)
     }
 
     @Test
@@ -274,38 +447,84 @@ class KanimeAdaptiveUiTest {
     }
 
     @Test
-    fun settingsRowSwitchTogglesAndRemovesPromoLines() {
-        var dynamicColor by mutableStateOf(false)
+    @Config(qualifiers = "en-w320dp-h568dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun settingsCompactPhone() = checkAppearance(dark = false, lowPower = true)
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h640dp-mdpi")
+    fun settingsLargeText() = checkAppearance(dark = true, lowPower = true, fontScale = 1.5f)
+
+    @Test
+    @Config(qualifiers = "en-w600dp-h800dp-mdpi")
+    fun settingsNarrowFoldable() = checkAppearance(dark = false, lowPower = false)
+
+    @Test
+    @Config(qualifiers = "en-w390dp-h844dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun settingsDarkPhone() = checkAppearance(dark = true, lowPower = false)
+
+    @Test
+    @Config(qualifiers = "en-w844dp-h390dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun settingsShortLandscape() = checkAppearance(dark = true, lowPower = false)
+
+    @Test
+    @Config(qualifiers = "en-w1024dp-h768dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun settingsTablet() = checkAppearance(dark = false, lowPower = false, twoPane = true)
+
+    private fun checkAppearance(
+        dark: Boolean, lowPower: Boolean, twoPane: Boolean = false, fontScale: Float = 1f
+    ) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        ThemePreferences.init(context)
+        val dynamicColor = ThemePreferences.dynamicColorFlow
+        var glassActive = false
+        var liquidActive = false
+        var christmasActive = false
         compose.setContent {
-            KAnimeTheme(updateSystemBars = false, animateTransition = false) {
-                CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
-                    SettingsScreenContent(
-                        themeMode = ThemeMode.SYSTEM,
-                        dynamicColor = dynamicColor,
-                        supportsDynamicColor = true,
-                        activePluginCount = 1,
-                        pluginUpdateCount = 0,
-                        pluginFolderName = "Download/Kanime",
-                        autoPlayNext = true,
-                        animeUpscaleEnabled = false,
-                        animeUpscaleQuality = AnimeUpscaleQuality.AUTO,
-                        lineSharpeningEnabled = false,
-                        animeSharpenStrength = AnimeSharpenStrength.BALANCED,
-                        tmdbApiKey = "",
-                        onThemeModeChange = {},
-                        onDynamicColorChange = { dynamicColor = it },
-                        onOpenPlugins = {},
-                        onChoosePluginFolder = {},
-                        onOpenSetup = {},
-                        onAutoPlayNextChange = {},
-                        onUpscaleEnabledChange = {},
-                        onUpscaleQualityChange = {},
-                        onLineSharpeningChange = {},
-                        onSharpenStrengthChange = {},
-                        onSaveTmdbKey = {},
-                        onClearCache = {},
-                        showHeaderTitle = false
-                    )
+            val useDynamic by ThemePreferences.dynamicColorFlow.collectAsState()
+            KAnimeTheme(darkTheme = dark, dynamicColor = useDynamic, updateSystemBars = false) {
+                val style by ThemePreferences.themeStyleFlow.collectAsState()
+                glassActive = LocalGlassTheme.current
+                liquidActive = LocalLiquidGlass.current
+                christmasActive = LocalChristmasTheme.current
+                CompositionLocalProvider(
+                    LocalLowPowerDevice provides lowPower,
+                    LocalDensity provides Density(LocalDensity.current.density, fontScale)
+                ) {
+                    Box(Modifier.fillMaxSize().glassBackdrop()) {
+                        SettingsScreenContent(
+                            themeMode = ThemeMode.SYSTEM,
+                            themeStyle = style,
+                            onThemeStyleChange = { ThemePreferences.setThemeStyle(context, it) },
+                            dynamicColor = useDynamic,
+                            supportsDynamicColor = true,
+                            activePluginCount = 1,
+                            pluginUpdateCount = 0,
+                            pluginFolderName = "Download/Kanime",
+                            autoPlayNext = true,
+                            animeUpscaleEnabled = false,
+                            animeUpscaleQuality = AnimeUpscaleQuality.AUTO,
+                            lineSharpeningEnabled = false,
+                            animeSharpenStrength = AnimeSharpenStrength.BALANCED,
+                            tmdbApiKey = "",
+                            onThemeModeChange = {},
+                            onDynamicColorChange = { ThemePreferences.setDynamicColor(context, it) },
+                            onOpenPlugins = {},
+                            onChoosePluginFolder = {},
+                            onOpenSetup = {},
+                            onAutoPlayNextChange = {},
+                            onUpscaleEnabledChange = {},
+                            onUpscaleQualityChange = {},
+                            onLineSharpeningChange = {},
+                            onSharpenStrengthChange = {},
+                            onSaveTmdbKey = {},
+                            onClearCache = {},
+                            showHeaderTitle = false
+                        )
+                    }
                 }
             }
         }
@@ -313,9 +532,45 @@ class KanimeAdaptiveUiTest {
         compose.onNodeWithText("Settings").assertDoesNotExist()
         compose.onNodeWithText("MAL · AniList · TMDB").assertDoesNotExist()
         compose.onNodeWithText("Anime4K v4").assertDoesNotExist()
-        compose.onNodeWithText("Appearance").performClick()
-        compose.onNodeWithText("Dynamic color").performClick()
-        assertTrue(dynamicColor)
+        if (!twoPane) compose.onNodeWithText("Appearance").performClick()
+        compose.onNodeWithText("Dark").assertIsDisplayed()
+        compose.onNodeWithText("Classic").assertIsSelected()
+        compose.onNodeWithText("Dynamic color").assertExists()
+        assertTrue(dynamicColor.value && !glassActive && !liquidActive && !christmasActive)
+        try {
+            compose.onNodeWithText("Liquid Glass").performScrollTo().performClick()
+            compose.onNodeWithText("Liquid Glass").assertIsSelected()
+            assertTrue(glassActive && liquidActive && !christmasActive)
+            val prefs = context.getSharedPreferences("kanime_ui_theme_prefs", android.content.Context.MODE_PRIVATE)
+            assertTrue(prefs.getString("theme_style", null) == ThemeStyle.LIQUID_GLASS.id)
+            compose.onNodeWithText("Classic").performScrollTo().performClick()
+            compose.onNodeWithText("Dynamic color").performScrollTo().performClick()
+            assertTrue(!dynamicColor.value && !glassActive && !liquidActive)
+            compose.onNodeWithText("Frosted Glass").performScrollTo().performClick()
+            compose.onNodeWithText("Frosted Glass").assertIsSelected()
+            compose.onNodeWithText("Dynamic color").assertDoesNotExist()
+            assertTrue(glassActive && !liquidActive && !christmasActive)
+            assertTrue(prefs.getString("theme_style", null) == ThemeStyle.FROSTED_GLASS.id)
+            compose.onNodeWithText("Christmas theme").performScrollTo().performClick()
+            compose.onNodeWithText("Christmas theme").assertIsSelected()
+            assertTrue(christmasActive && !glassActive)
+            compose.onNodeWithText("Classic").performScrollTo().performClick()
+            compose.onNodeWithText("Dynamic color").assertExists()
+            assertTrue(!dynamicColor.value && !glassActive && !christmasActive)
+        } finally {
+            ThemePreferences.setThemeStyle(context, ThemeStyle.CLASSIC)
+            ThemePreferences.setDynamicColor(context, true)
+        }
+    }
+
+    @Test
+    fun glassLauncherHasColorAndMonochromeLayers() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        for (id in listOf(com.kanime.app.R.mipmap.ic_kanime_round, com.kanime.app.R.mipmap.ic_kanime)) {
+            val icon = context.getDrawable(id) as android.graphics.drawable.AdaptiveIconDrawable
+            assertTrue(icon.foreground.intrinsicWidth > 0)
+            assertTrue(icon.monochrome != null)
+        }
     }
 
     @Test
@@ -1104,7 +1359,10 @@ class KanimeAdaptiveUiTest {
             }
         }
 
-        compose.onNodeWithText("Continue Watching").assertExists()
+        compose.onNode(
+            hasScrollToNodeAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        ).performScrollToNode(hasText("Continue Watching"))
+        compose.onNodeWithText("Continue Watching").assertIsDisplayed()
         compose.onNodeWithText("Ep 3").assertExists()
         compose.onNodeWithText("18m left").performClick()
         assertTrue(resumedEntry?.episodeNumber == 3)

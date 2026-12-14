@@ -1,27 +1,21 @@
 package com.kanime.app.ui.components
 
+import com.kanime.app.ui.theme.LocalClassicTheme
 import android.content.res.Configuration
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
@@ -74,6 +67,9 @@ import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.glassBorder
+import androidx.compose.foundation.BorderStroke
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import java.util.Locale
 
@@ -137,14 +133,7 @@ fun AnimeCard(
         heightDp = coverH
     )
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressOverlay by animateFloatAsState(
-        targetValue = if (isPressed && !reducedMotion) 0.14f else 0f,
-        animationSpec = if (reducedMotion) snap() else tween(120),
-        label = "PosterPressOverlay"
-    )
-    val dotAlpha by if (isAiring && !reducedMotion) {
+    val dotAlpha = if (isAiring && !reducedMotion) {
         rememberInfiniteTransition(label = "AiringDot").animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,
@@ -154,17 +143,14 @@ fun AnimeCard(
             ),
             label = "AiringDotAlpha"
         )
-    } else {
-        remember { mutableStateOf(1f) }
-    }
+    } else null
 
     Column(
         modifier = modifier
             .kanimePressable(
                 onClick = onClick,
                 role = Role.Button,
-                pressedScale = 0.965f,
-                interactionSource = interactionSource
+                pressedScale = 0.965f
             )
             .semantics(mergeDescendants = true) {
                 contentDescription = cardSemantics
@@ -178,8 +164,9 @@ fun AnimeCard(
                 .christmasCardFrame(posterShape, ChristmasCardStyle.Poster)
                 .background(colorScheme.surfaceContainerHigh)
                 .border(
-                    width = 0.8.dp,
-                    color = colorScheme.outlineVariant.copy(alpha = if (isDark) 0.22f else 0.38f),
+                    border = if (LocalGlassTheme.current) glassBorder() else BorderStroke(
+                        0.8.dp, colorScheme.outlineVariant.copy(alpha = if (isDark) 0.22f else 0.38f)
+                    ),
                     shape = posterShape
                 )
         ) {
@@ -191,7 +178,7 @@ fun AnimeCard(
             )
 
             // Soft bottom fade so the glass badges stay legible on bright posters.
-            if (anime.episodes > 0 || isAiring) {
+            if (!LocalLowPowerDevice.current && (anime.episodes > 0 || isAiring)) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -202,14 +189,6 @@ fun AnimeCard(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f))
                             )
                         )
-                )
-            }
-
-            if (pressOverlay > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = pressOverlay))
                 )
             }
 
@@ -254,7 +233,7 @@ fun AnimeCard(
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
-                                .graphicsLayer { alpha = dotAlpha }
+                                .then(if (dotAlpha == null) Modifier else Modifier.graphicsLayer { alpha = dotAlpha.value })
                                 .clip(CircleShape)
                                 .background(if (isDark) colorScheme.primary else colorScheme.inversePrimary)
                         )
@@ -278,7 +257,7 @@ fun AnimeCard(
             style = MaterialTheme.typography.titleSmall.copy(
                 fontSize = titleStyle.first,
                 lineHeight = titleStyle.second,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (LocalClassicTheme.current) FontWeight.Medium else FontWeight.SemiBold,
                 letterSpacing = (-0.1).sp,
                 lineHeightStyle = LineHeightStyle(
                     alignment = LineHeightStyle.Alignment.Proportional,

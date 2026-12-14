@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.viewmodel.NavTab
 import com.kanime.app.ui.components.KanimeCardDefaults
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeChoiceChip
@@ -106,7 +107,10 @@ import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
-import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.glassBorder
+import com.kanime.app.ui.theme.glassSheen
+import com.kanime.app.ui.theme.glassTint
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -141,6 +145,7 @@ fun ExploreScreen(
     }
 
     ExploreScreenContent(
+        isTabActive = uiState.currentTab == NavTab.EXPLORE,
         searchQuery = uiState.searchQuery,
         selectedGenre = uiState.selectedGenre,
         selectedStatus = uiState.selectedStatus,
@@ -190,6 +195,7 @@ internal fun ExploreScreenContent(
     isLoadingMore: Boolean = false,
     canLoadMore: Boolean = false,
     onLoadMore: () -> Unit = {},
+    isTabActive: Boolean = true,
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp
 ) {
@@ -217,7 +223,10 @@ internal fun ExploreScreenContent(
         dismissSearchKeyboard()
     }
 
-    BackHandler(enabled = isSearchActive) {
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive && isSearchActive) dismissSearchKeyboard()
+    }
+    BackHandler(enabled = isTabActive && isSearchActive) {
         dismissSearchKeyboard()
     }
 
@@ -486,7 +495,8 @@ internal fun ExploreScreenContent(
                             displayList.subList(0, visibleCount.coerceAtLeast(1))
                         }
                         val gridState = rememberLazyGridState()
-                        LaunchedEffect(gridState, windowedList.size, displayList.size, canLoadMore, isLoadingMore, isQueryActive) {
+                        LaunchedEffect(gridState, windowedList.size, displayList.size, canLoadMore, isLoadingMore, isQueryActive, isTabActive) {
+                            if (!isTabActive) return@LaunchedEffect
                             snapshotFlow {
                                 val info = gridState.layoutInfo
                                 val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -654,10 +664,12 @@ private fun ExploreSearchHeader(
             .fillMaxWidth()
             .padding(horizontal = horizontalPad)
             .heightIn(min = 52.dp)
+            .glassSheen(barShape)
             .clip(barShape)
             .clickable(onClick = onActivateSearch),
         shape = barShape,
-        color = barColor
+        color = barColor.glassTint(floating = true),
+        border = if (LocalGlassTheme.current) glassBorder() else null
     ) {
         Row(
             modifier = Modifier

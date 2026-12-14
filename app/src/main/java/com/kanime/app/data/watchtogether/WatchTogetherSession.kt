@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -118,7 +119,11 @@ class WatchTogetherSession(
     private val _voiceSignals = MutableSharedFlow<WatchTogetherVoiceSignalEvent>(extraBufferCapacity = 128)
     val voiceSignals: SharedFlow<WatchTogetherVoiceSignalEvent> = _voiceSignals.asSharedFlow()
 
-    /** memberId -> remote mic muted state (voice-state), for UI chips. */
+    private val _voiceInvites = MutableSharedFlow<WatchTogetherMember>(extraBufferCapacity = 8)
+    val voiceInvites: SharedFlow<WatchTogetherMember> = _voiceInvites.asSharedFlow()
+    private var localVoiceMuted: Boolean? = null
+
+    /** Only remote members who joined voice are in this map. Muting keeps the peer alive. */
     private val _voiceMicStates = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val voiceMicStates: StateFlow<Map<String, Boolean>> = _voiceMicStates.asStateFlow()
 
@@ -167,6 +172,10 @@ class WatchTogetherSession(
         if (startLoops) {
             maintenanceJob = scope.launch {
                 while (true) {
+                    // Park until a room is active. Position updates must never reset the drift timer.
+                    if (sessionState.value !is WatchTogetherSessionState.Active) {
+                        sessionState.first { it is WatchTogetherSessionState.Active }
+                    }
                     delay(driftEvalIntervalMs)
                     tick(elapsedRealtimeMs())
                 }
@@ -371,6 +380,7 @@ class WatchTogetherSession(
     fun sendReaction(emoji: String): Boolean {
         if (emoji !in WatchTogetherProtocol.ALLOWED_REACTION_SET) return false
         val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
+        if (!sendEnvelope(WatchTogetherPayload.Reaction(emoji))) return false
         _reactions.tryEmit(
             WatchTogetherIncomingReaction(
                 senderId = active.room.localMemberId,
@@ -379,16 +389,17 @@ class WatchTogetherSession(
                 isLocal = true,
             ),
         )
-        return sendEnvelope(WatchTogetherPayload.Reaction(emoji))
+        return true
     }
 
     // --- v1.5 actions ------------------------------------------------------------------------
 
-    /** Validates and sends party chat; the local echo is appended by [WatchTogetherChat.send]. */
+    /** Only echo a message after the transport accepts it. The relay has no delivery receipts. */
     fun sendChat(rawText: String?): Boolean {
         val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return false
-        val message = chat.send(rawText, active.room.localMemberId, pendingNickname) ?: return false
-        return sendEnvelope(WatchTogetherPayload.Chat(message.text))
+        return chat.send(rawText, active.room.localMemberId, pendingNickname) { text ->
+            sendEnvelope(WatchTogetherPayload.Chat(text))
+        } != null
     }
 
     /** Outbound WebRTC signaling for the voice mesh (directed to [toMemberId]). */
@@ -398,11 +409,20 @@ class WatchTogetherSession(
         return sendEnvelope(WatchTogetherPayload.VoiceSignal(toMemberId, signalJson))
     }
 
-    /** Broadcasts our mic state so other members can render their chips. */
-    fun onLocalVoiceStateChanged(micMuted: Boolean) {
-        val active = (_sessionState.value as? WatchTogetherSessionState.Active) ?: return
-        _voiceMicStates.value = _voiceMicStates.value + (active.room.localMemberId to micMuted)
-        sendEnvelope(WatchTogetherPayload.VoiceState(micMuted))
+    /** Invite once when starting a call. Joining it, muting and reconnecting are silent. */
+    fun onLocalVoiceStateChanged(micMuted: Boolean, startingCall: Boolean = false): Boolean {
+        val invite = startingCall && localVoiceMuted == null && _voiceMicStates.value.isEmpty()
+        localVoiceMuted = micMuted
+        if (_sessionState.value !is WatchTogetherSessionState.Active) return false
+        return sendEnvelope(WatchTogetherPayload.VoiceState(micMuted, invite = invite))
+    }
+
+    fun onLocalVoiceLeft() {
+        if (localVoiceMuted == null) return
+        localVoiceMuted = null
+        if (_sessionState.value is WatchTogetherSessionState.Active) {
+            sendEnvelope(WatchTogetherPayload.VoiceState(micMuted = true, inVoice = false))
+        }
     }
 
     /** Follower -> host episode-change request (directed to the host). */
@@ -596,6 +616,19 @@ class WatchTogetherSession(
                 }
                 val oldIds = activeRoom.members.map { it.id }.toSet()
                 val newIds = payload.members.map { it.id }.toSet()
+                _voiceMicStates.value = _voiceMicStates.value.filterKeys { id ->
+                    payload.members.any { it.id == id && it.connected }
+                }
+                // The relay stores no voice roster. Tell new or returning members directly.
+                localVoiceMuted?.let { muted ->
+                    payload.members.forEach { member ->
+                        if (member.connected && member.id != activeRoom.localMemberId &&
+                            activeRoom.members.none { it.id == member.id && it.connected }
+                        ) {
+                            sendEnvelope(WatchTogetherPayload.VoiceState(muted), to = member.id)
+                        }
+                    }
+                }
                 payload.members.filter { it.id !in oldIds && it.id != activeRoom.localMemberId }.forEach { joined ->
                     _notices.tryEmit("${joined.nickname} joined")
                 }
@@ -868,6 +901,7 @@ class WatchTogetherSession(
                 if (envelope.from == room.localMemberId) return
                 // The relay already routed on body.to; double-check it is addressed to us.
                 if (payload.to != room.localMemberId) return
+                if (localVoiceMuted == null || envelope.from !in _voiceMicStates.value) return
                 _voiceSignals.tryEmit(
                     WatchTogetherVoiceSignalEvent(
                         fromMemberId = envelope.from,
@@ -877,14 +911,18 @@ class WatchTogetherSession(
             }
 
             is WatchTogetherPayload.VoiceState -> {
-                val room = when (val s = _sessionState.value) {
-                    is WatchTogetherSessionState.Active -> s.room
-                    is WatchTogetherSessionState.Reconnecting -> s.room
-                    else -> return
-                }
+                val room = (_sessionState.value as? WatchTogetherSessionState.Active)?.room ?: return
                 if (envelope.from == room.localMemberId) return
-                if (room.members.none { it.id == envelope.from }) return
-                _voiceMicStates.value = _voiceMicStates.value + (envelope.from to payload.micMuted)
+                val member = room.members.firstOrNull { it.id == envelope.from && it.connected } ?: return
+                val current = _voiceMicStates.value
+                if (!payload.inVoice) {
+                    _voiceMicStates.value = current - member.id
+                } else if (current[member.id] != payload.micMuted) {
+                    _voiceMicStates.value = current + (member.id to payload.micMuted)
+                    if (payload.invite && member.id !in current && localVoiceMuted == null) {
+                        _voiceInvites.tryEmit(member)
+                    }
+                }
             }
 
             is WatchTogetherPayload.EpisodeRequest -> {
@@ -1063,6 +1101,7 @@ class WatchTogetherSession(
         lastHostSeenElapsedMs = 0L
         hostDisconnectedSinceElapsedMs = null
         wasLocalBufferingSent = null
+        localVoiceMuted = null
         _voiceMicStates.value = emptyMap()
         _pendingEpisodeRequest.value = null
         _turnConfig.value = null

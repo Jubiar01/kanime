@@ -8,6 +8,7 @@ import com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,6 +36,7 @@ data class WatchTogetherReactionEvent(
     val senderNickname: String,
     val isLocal: Boolean = false,
     val laneFraction: Float = 0.5f,
+    val expiresAtElapsedMs: Long = 0L,
 )
 
 @Immutable
@@ -56,7 +59,9 @@ data class WatchTogetherUiState(
     val chatMessages: List<WatchTogetherChatMessage> = emptyList(),
     val unreadChatCount: Int = 0,
     val voice: WatchTogetherVoiceState = WatchTogetherVoiceState(),
-    /** "Just watching" mode: hides chat + voice UI, mutes incoming reactions. */
+    val voiceInvite: WatchTogetherMember? = null,
+    val voiceParticipantCount: Int = 0,
+    /** "Just watching" leaves voice, hides chat and suppresses reactions. */
     val dndMode: Boolean = false,
     val pendingEpisodeRequest: WatchTogetherPendingEpisodeRequest? = null,
 ) {
@@ -102,10 +107,20 @@ class WatchTogetherController(
     @Volatile
     private var voiceEngineFactory: ((localMemberId: String) -> WatchTogetherVoiceBridge?)? = null
 
+    private var inviteTimeout: Job? = null
+    private var nextInviteAtMs = 0L
+    private var lastInviterId: String? = null
+    private var startingCall = false
+
     val voiceCoordinator = WatchTogetherVoiceCoordinator(
         scope = scope,
         engineFactory = { localMemberId -> voiceEngineFactory?.invoke(localMemberId) },
-        sendVoiceState = { micMuted -> session.onLocalVoiceStateChanged(micMuted); true },
+        sendVoiceState = { micMuted ->
+            val invite = startingCall
+            startingCall = false
+            session.onLocalVoiceStateChanged(micMuted, invite)
+        },
+        onVoiceLeft = session::onLocalVoiceLeft,
         elapsedRealtimeMs = elapsedRealtimeMs,
     )
 
@@ -119,8 +134,6 @@ class WatchTogetherController(
         ),
     )
     val state: StateFlow<WatchTogetherUiState> = _state.asStateFlow()
-
-    private var previousSessionWasReconnecting: Boolean = false
 
     init {
         scope.launch {
@@ -138,6 +151,7 @@ class WatchTogetherController(
 
         scope.launch {
             session.sessionState.collect { sessState ->
+                val previous = _state.value.phase
                 val phase = when (sessState) {
                     WatchTogetherSessionState.Idle,
                     is WatchTogetherSessionState.Closed,
@@ -146,24 +160,26 @@ class WatchTogetherController(
                     is WatchTogetherSessionState.Active -> WatchTogetherPhase.Active(sessState.room)
                     is WatchTogetherSessionState.Reconnecting -> WatchTogetherPhase.Reconnecting(sessState.room, sessState.attempt)
                 }
-                _state.update { it.copy(phase = phase) }
-
-                // Voice topology follows room membership; host migration does not affect it.
-                when (sessState) {
-                    is WatchTogetherSessionState.Active -> {
-                        val memberIds = sessState.room.members.map { it.id }
-                        if (previousSessionWasReconnecting) {
-                            voiceCoordinator.onSessionReconnected(memberIds)
-                        } else {
-                            voiceCoordinator.onRoomMembersChanged(memberIds)
-                        }
+                _state.update {
+                    if (phase is WatchTogetherPhase.Idle) {
+                        it.copy(phase = phase, activeReactions = emptyList(), dndMode = false)
+                    } else {
+                        it.copy(phase = phase)
                     }
-                    is WatchTogetherSessionState.Reconnecting -> Unit
-                    WatchTogetherSessionState.Idle -> voiceCoordinator.onSessionClosed()
-                    is WatchTogetherSessionState.Closed -> voiceCoordinator.onSessionClosed()
-                    is WatchTogetherSessionState.Joining -> Unit
                 }
-                previousSessionWasReconnecting = sessState is WatchTogetherSessionState.Reconnecting
+
+                if (phase !is WatchTogetherPhase.Active) dismissVoiceInvite()
+                when (sessState) {
+                    is WatchTogetherSessionState.Active -> if (previous is WatchTogetherPhase.Reconnecting) {
+                        voiceCoordinator.onSessionReconnected(session.voiceMicStates.value.keys, sessState.room.localMemberId)
+                    }
+                    WatchTogetherSessionState.Idle, is WatchTogetherSessionState.Closed -> {
+                        nextInviteAtMs = 0L
+                        lastInviterId = null
+                        voiceCoordinator.onSessionClosed()
+                    }
+                    else -> Unit
+                }
             }
         }
 
@@ -175,8 +191,7 @@ class WatchTogetherController(
 
         scope.launch {
             session.reactions.collect { incoming ->
-                val dnd = _state.value.dndMode
-                if (dnd && !incoming.isLocal) return@collect
+                if (_state.value.dndMode || !_state.value.isSessionActive) return@collect
                 val id = reactionCounter.incrementAndGet()
                 val lane = ((id * 37L) % 70L) / 100f + 0.15f
                 val item = WatchTogetherReactionEvent(
@@ -185,6 +200,7 @@ class WatchTogetherController(
                     senderNickname = incoming.senderNickname,
                     isLocal = incoming.isLocal,
                     laneFraction = lane,
+                    expiresAtElapsedMs = elapsedRealtimeMs() + REACTION_DURATION_MS,
                 )
                 // Reactions also land inline in the chat stream as compact rows.
                 session.chat.onReaction(
@@ -194,13 +210,21 @@ class WatchTogetherController(
                     isLocal = incoming.isLocal,
                 )
                 _state.update { current ->
-                    current.copy(activeReactions = (current.activeReactions + item).takeLast(12))
+                    val reactions = current.activeReactions
+                    val visible = if (reactions.size < MAX_REACTIONS) reactions else reactions.drop(1)
+                    current.copy(activeReactions = visible + item)
                 }
-                launch {
-                    delay(REACTION_DURATION_MS)
-                    _state.update { current ->
-                        current.copy(activeReactions = current.activeReactions.filterNot { it.id == id })
-                    }
+            }
+        }
+
+        // One sleeper for the entire burst, even if many more reactions arrive than fit on screen.
+        scope.launch {
+            while (isActive) {
+                val oldest = state.first { it.activeReactions.isNotEmpty() }.activeReactions.first()
+                delay((oldest.expiresAtElapsedMs - elapsedRealtimeMs()).coerceAtLeast(1L))
+                val cutoff = maxOf(oldest.expiresAtElapsedMs, elapsedRealtimeMs())
+                _state.update { current ->
+                    current.copy(activeReactions = current.activeReactions.dropWhile { it.expiresAtElapsedMs <= cutoff })
                 }
             }
         }
@@ -237,11 +261,35 @@ class WatchTogetherController(
             }
         }
 
-        // Remote voice-state -> coordinator (per-member mic chips).
+        // Room membership alone never creates an audio connection.
         scope.launch {
             session.voiceMicStates.collect { micStates ->
-                micStates.forEach { (memberId, muted) ->
-                    voiceCoordinator.setRemoteMicState(memberId, muted)
+                voiceCoordinator.onVoiceRosterChanged(micStates)
+                _state.update { current ->
+                    current.copy(
+                        voiceParticipantCount = micStates.size,
+                        voiceInvite = current.voiceInvite?.takeIf { it.id in micStates },
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            session.voiceInvites.collect { sender ->
+                val current = _state.value
+                val now = elapsedRealtimeMs()
+                if (current.dndMode || current.phase !is WatchTogetherPhase.Active ||
+                    current.voice.isJoined || current.voiceInvite != null ||
+                    (lastInviterId == sender.id && now < nextInviteAtMs) ||
+                    sender.id !in session.voiceMicStates.value
+                ) return@collect
+                nextInviteAtMs = now + INVITE_DURATION_MS
+                lastInviterId = sender.id
+                _state.update { it.copy(voiceInvite = sender) }
+                inviteTimeout?.cancel()
+                inviteTimeout = scope.launch {
+                    delay(INVITE_DURATION_MS)
+                    _state.update { it.copy(voiceInvite = null) }
                 }
             }
         }
@@ -260,10 +308,11 @@ class WatchTogetherController(
             }
         }
 
-        // Background grace timer tick (1s cadence; no-op unless backgrounded with voice active).
+        // No periodic wakeups while voice is off or the player is in the foreground.
         if (startSessionLoops) {
             scope.launch {
                 while (isActive) {
+                    voiceCoordinator.state.first { it.backgroundGraceActive }
                     delay(VOICE_TICK_INTERVAL_MS)
                     voiceCoordinator.tick()
                 }
@@ -409,7 +458,7 @@ class WatchTogetherController(
     }
 
     fun sendReaction(emoji: String): Boolean {
-        return session.sendReaction(emoji)
+        return !_state.value.dndMode && session.sendReaction(emoji)
     }
 
     // --------------------------------------------------------------------------------- v1.5
@@ -422,7 +471,17 @@ class WatchTogetherController(
     }
 
     fun setDndMode(enabled: Boolean) {
-        _state.update { it.copy(dndMode = enabled) }
+        if (enabled) {
+            dismissVoiceInvite()
+            voiceCoordinator.disconnectAudio()
+        }
+        _state.update { it.copy(dndMode = enabled, activeReactions = emptyList()) }
+    }
+
+    fun dismissVoiceInvite() {
+        inviteTimeout?.cancel()
+        inviteTimeout = null
+        if (_state.value.voiceInvite != null) _state.update { it.copy(voiceInvite = null) }
     }
 
     /**
@@ -430,18 +489,26 @@ class WatchTogetherController(
      * prompt and report back via [onMicPermissionResult]; denial joins listen-only.
      */
     fun connectAudio(): Boolean {
+        if (_state.value.dndMode || _state.value.phase !is WatchTogetherPhase.Active) return false
         val room = _state.value.activeRoom ?: return false
+        // An acceptance stays an acceptance even if the inviter leaves during the permission prompt.
+        if (!voiceCoordinator.state.value.isJoined) {
+            startingCall = session.voiceMicStates.value.isEmpty() && _state.value.voiceInvite == null
+        }
+        dismissVoiceInvite()
         voiceCoordinator.requestConnectAudio(
             localMemberId = room.localMemberId,
-            remoteMemberIds = room.members.map { it.id },
+            remoteMemberIds = session.voiceMicStates.value.keys,
             pushToTalk = WatchTogetherPrefsStore.get().voicePushToTalk,
         )
-        return _state.value.voice.micPermission != com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceMicPermission.REQUESTING
+        voiceCoordinator.onVoiceRosterChanged(session.voiceMicStates.value)
+        return voiceCoordinator.state.value.micPermission != com.kanime.app.data.watchtogether.voice.WatchTogetherVoiceMicPermission.REQUESTING
     }
 
     fun onMicPermissionResult(granted: Boolean) {
-        val room = _state.value.activeRoom ?: return
-        voiceCoordinator.onMicPermissionResult(granted, room.members.map { it.id })
+        if (!_state.value.isSessionActive) return
+        voiceCoordinator.onMicPermissionResult(granted, session.voiceMicStates.value.keys)
+        voiceCoordinator.onVoiceRosterChanged(session.voiceMicStates.value)
     }
 
     fun disconnectAudio() {
@@ -491,6 +558,8 @@ class WatchTogetherController(
     }
 
     companion object {
+        private const val INVITE_DURATION_MS = 30_000L
+        private const val MAX_REACTIONS = 12
         const val REACTION_DURATION_MS = 2_000L
         const val VOICE_TICK_INTERVAL_MS = 1_000L
     }

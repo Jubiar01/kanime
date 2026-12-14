@@ -60,19 +60,22 @@ data class WatchTogetherVoiceState(
     val pushToTalk: Boolean = false,
     /** Live PTT press state; only meaningful when [pushToTalk] is true. */
     val pttActive: Boolean = false,
-    val speakerOn: Boolean = true,
+    val speakerOn: Boolean = false,
     /** Permission denied -> joined as listen-only; room and chat still work. */
     val listenOnly: Boolean = false,
     val peers: Map<String, WatchTogetherVoicePeer> = emptyMap(),
     val worstRtt: WatchTogetherRttBucket = WatchTogetherRttBucket.UNKNOWN,
     val backgroundGraceActive: Boolean = false,
 ) {
+    val isJoined: Boolean
+        get() = phase == WatchTogetherVoicePhase.CONNECTING || phase == WatchTogetherVoicePhase.CONNECTED
+
     val connectedPeerCount: Int
         get() = peers.count { it.value.link == WatchTogetherVoicePeerLink.CONNECTED }
 
     /** Effective mic-enablement handed to the engine after every state change. */
     val micEnabled: Boolean
-        get() = !listenOnly && !micMuted && (!pushToTalk || pttActive)
+        get() = !listenOnly && (if (pushToTalk) pttActive else !micMuted)
 }
 
 /**
@@ -85,6 +88,7 @@ interface WatchTogetherVoiceBridge {
     fun handleRemoteSignal(memberId: String, signalJson: String)
     fun setMicEnabled(enabled: Boolean)
     fun setSpeakerphoneEnabled(enabled: Boolean)
+    fun setStatsVisible(visible: Boolean)
     fun release()
 }
 
@@ -118,6 +122,7 @@ class WatchTogetherVoiceCoordinator(
     private val sendVoiceState: (micMuted: Boolean) -> Boolean = { false },
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val backgroundGraceMs: Long = DEFAULT_BACKGROUND_GRACE_MS,
+    private val onVoiceLeft: () -> Unit = {},
 ) : WatchTogetherVoiceBridgeListener {
 
     private val _state = MutableStateFlow(WatchTogetherVoiceState())
@@ -126,6 +131,13 @@ class WatchTogetherVoiceCoordinator(
     private var localMemberId: String = ""
     private var bridge: WatchTogetherVoiceBridge? = null
     private var backgroundedAtElapsedMs: Long? = null
+    private var statsVisible = false
+
+    fun setStatsVisible(visible: Boolean) {
+        if (statsVisible == visible) return
+        statsVisible = visible
+        bridge?.setStatsVisible(visible && backgroundedAtElapsedMs == null)
+    }
 
     // ------------------------------------------------------------------ opt-in join/leave
 
@@ -141,8 +153,11 @@ class WatchTogetherVoiceCoordinator(
             return
         }
         this.localMemberId = localMemberId
+        val denied = _state.value.micPermission == WatchTogetherVoiceMicPermission.DENIED
         _state.value = _state.value.copy(
             phase = WatchTogetherVoicePhase.CONNECTING,
+            listenOnly = denied,
+            micMuted = denied || _state.value.micMuted,
             pushToTalk = pushToTalk,
             pttActive = false,
         )
@@ -150,7 +165,9 @@ class WatchTogetherVoiceCoordinator(
             failVoice("Voice engine unavailable")
             return
         }
-        if (_state.value.micPermission == WatchTogetherVoiceMicPermission.NOT_REQUESTED) {
+        if (_state.value.micPermission == WatchTogetherVoiceMicPermission.NOT_REQUESTED ||
+            _state.value.micPermission == WatchTogetherVoiceMicPermission.REQUESTING
+        ) {
             _state.value = _state.value.copy(micPermission = WatchTogetherVoiceMicPermission.REQUESTING)
             return
         }
@@ -185,7 +202,21 @@ class WatchTogetherVoiceCoordinator(
 
     // ------------------------------------------------------------------ membership changes
 
-    /** Room-state diff entry point: align the peer set with the current remote members. */
+    /** Only participants advertising voice should incur peer or negotiation work. */
+    fun onVoiceRosterChanged(micStates: Map<String, Boolean>) {
+        if (bridge == null) return
+        if (micStates.keys != state.value.peers.keys) onRoomMembersChanged(micStates.keys)
+        micStates.forEach { (memberId, muted) -> setRemoteMicState(memberId, muted) }
+    }
+
+    private fun phaseFor(peers: Map<String, WatchTogetherVoicePeer>): WatchTogetherVoicePhase =
+        if (peers.values.any { it.link == WatchTogetherVoicePeerLink.CONNECTED }) {
+            WatchTogetherVoicePhase.CONNECTED
+        } else {
+            WatchTogetherVoicePhase.CONNECTING
+        }
+
+    /** Align the peer set with the current voice participants. */
     fun onRoomMembersChanged(remoteMemberIds: Collection<String>) {
         val current = _state.value
         if (current.phase != WatchTogetherVoicePhase.CONNECTED &&
@@ -208,24 +239,25 @@ class WatchTogetherVoiceCoordinator(
             peers = peers + (memberId to WatchTogetherVoicePeer(memberId = memberId))
         }
         if (peers != current.peers) {
-            _state.value = current.copy(peers = peers)
+            _state.value = current.copy(peers = peers, phase = phaseFor(peers))
         }
-        applyMicState()
     }
 
     /** Reconnect rebuild: fresh room-state arrived after a transport drop. */
-    fun onSessionReconnected(remoteMemberIds: Collection<String>) {
+    fun onSessionReconnected(remoteMemberIds: Collection<String>, memberId: String = localMemberId) {
+        localMemberId = memberId
         val current = _state.value
         if (current.phase != WatchTogetherVoicePhase.CONNECTED &&
             current.phase != WatchTogetherVoicePhase.CONNECTING
         ) {
             return
         }
+        if (bridge == null) return
         teardownPeers()
-        _state.value = current.copy(peers = emptyMap())
+        _state.value = current.copy(phase = WatchTogetherVoicePhase.CONNECTING, peers = emptyMap())
         onRoomMembersChanged(remoteMemberIds)
         // Re-announce our mic state so other members' chips recover instantly.
-        sendVoiceState(_state.value.micMuted)
+        sendVoiceState(!_state.value.micEnabled)
     }
 
     fun onSessionClosed() {
@@ -250,16 +282,19 @@ class WatchTogetherVoiceCoordinator(
 
     fun setPushToTalk(enabled: Boolean) {
         val current = _state.value
+        if (current.pushToTalk == enabled) return
         _state.value = current.copy(pushToTalk = enabled, pttActive = false)
         applyMicState()
+        if (bridge != null) sendVoiceState(!_state.value.micEnabled)
     }
 
     /** Push-to-talk press/release; ignored in open-mic mode. */
     fun setPttActive(active: Boolean) {
         val current = _state.value
-        if (!current.pushToTalk) return
+        if (!current.pushToTalk || current.listenOnly || current.pttActive == active) return
         _state.value = current.copy(pttActive = active)
         applyMicState()
+        if (bridge != null) sendVoiceState(!_state.value.micEnabled)
     }
 
     fun toggleSpeaker() {
@@ -281,6 +316,7 @@ class WatchTogetherVoiceCoordinator(
 
     /** Player UI left the foreground: start the 30s grace timer (no foreground service in v1.5). */
     fun onBackgrounded() {
+        if (_state.value.pttActive) setPttActive(false)
         val current = _state.value
         if (current.phase != WatchTogetherVoicePhase.CONNECTED &&
             current.phase != WatchTogetherVoicePhase.CONNECTING
@@ -289,12 +325,14 @@ class WatchTogetherVoiceCoordinator(
         }
         if (backgroundedAtElapsedMs != null) return
         backgroundedAtElapsedMs = elapsedRealtimeMs()
+        bridge?.setStatsVisible(false)
         _state.value = current.copy(backgroundGraceActive = true)
     }
 
     fun onForegrounded() {
         backgroundedAtElapsedMs = null
         if (_state.value.backgroundGraceActive) {
+            bridge?.setStatsVisible(statsVisible)
             _state.value = _state.value.copy(backgroundGraceActive = false)
         }
     }
@@ -304,7 +342,7 @@ class WatchTogetherVoiceCoordinator(
         val since = backgroundedAtElapsedMs ?: return
         if ((nowElapsedMs - since) >= backgroundGraceMs) {
             backgroundedAtElapsedMs = null
-            teardown(phase = WatchTogetherVoicePhase.DISCONNECTED)
+            disconnectAudio()
         }
     }
 
@@ -313,7 +351,8 @@ class WatchTogetherVoiceCoordinator(
     override fun onPeerLinkChanged(memberId: String, link: WatchTogetherVoicePeerLink) {
         val current = _state.value
         val peer = current.peers[memberId] ?: return
-        var updatedPeer = peer.copy(link = link)
+        if (peer.link == link || peer.link == WatchTogetherVoicePeerLink.UNAVAILABLE) return
+        var updatedPeer = peer.copy(link = link, speaking = false)
         when (link) {
             WatchTogetherVoicePeerLink.FAILED -> {
                 if (!peer.retriedOnce) {
@@ -322,15 +361,14 @@ class WatchTogetherVoiceCoordinator(
                     bridge?.closePeer(memberId)
                     bridge?.createPeer(memberId, polite = isPolite(memberId))
                 } else {
+                    bridge?.closePeer(memberId)
                     updatedPeer = updatedPeer.copy(link = WatchTogetherVoicePeerLink.UNAVAILABLE)
                 }
             }
-            WatchTogetherVoicePeerLink.CONNECTED -> {
-                _state.value = current.copy(phase = WatchTogetherVoicePhase.CONNECTED)
-            }
             else -> Unit
         }
-        _state.value = _state.value.copy(peers = _state.value.peers + (memberId to updatedPeer))
+        val peers = current.peers + (memberId to updatedPeer)
+        _state.value = current.copy(peers = peers, phase = phaseFor(peers))
     }
 
     override fun onSpeakingChanged(memberId: String, speaking: Boolean) {
@@ -380,7 +418,10 @@ class WatchTogetherVoiceCoordinator(
             return
         }
         bridge = activeBridge
+        // Announce before any offer/ICE can arrive on the other end.
+        sendVoiceState(!_state.value.micEnabled)
         activeBridge.setSpeakerphoneEnabled(_state.value.speakerOn)
+        if (statsVisible && backgroundedAtElapsedMs == null) activeBridge.setStatsVisible(true)
         var peers = emptyMap<String, WatchTogetherVoicePeer>()
         remoteMemberIds.filter { it != localMemberId }.forEach { memberId ->
             activeBridge.createPeer(memberId, polite = isPolite(memberId))
@@ -391,7 +432,6 @@ class WatchTogetherVoiceCoordinator(
             peers = peers,
         )
         applyMicState()
-        sendVoiceState(_state.value.micMuted)
     }
 
     private fun applyMicState() {
@@ -401,13 +441,7 @@ class WatchTogetherVoiceCoordinator(
     private fun isPolite(remoteMemberId: String): Boolean = localMemberId > remoteMemberId
 
     private fun failVoice(reason: String) {
-        teardownPeers()
-        bridge = null
-        _state.value = _state.value.copy(
-            phase = WatchTogetherVoicePhase.FAILED,
-            peers = emptyMap(),
-            backgroundGraceActive = false,
-        )
+        teardown(phase = WatchTogetherVoicePhase.FAILED)
     }
 
     private fun teardownPeers() {
@@ -418,6 +452,7 @@ class WatchTogetherVoiceCoordinator(
     }
 
     private fun teardown(phase: WatchTogetherVoicePhase) {
+        if (bridge != null) onVoiceLeft()
         teardownPeers()
         bridge?.release()
         bridge = null
@@ -425,7 +460,7 @@ class WatchTogetherVoiceCoordinator(
         _state.value = WatchTogetherVoiceState(
             micPermission = _state.value.micPermission,
             pushToTalk = _state.value.pushToTalk,
-            speakerOn = _state.value.speakerOn,
+            speakerOn = false,
             listenOnly = false,
             phase = phase,
         )

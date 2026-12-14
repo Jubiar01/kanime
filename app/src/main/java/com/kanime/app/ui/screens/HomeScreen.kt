@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.draw.drawBehind
+import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalChristmasTheme
 import com.kanime.app.ui.components.heroBannerIsImmersive
@@ -12,7 +14,6 @@ import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
 import android.content.res.Configuration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +41,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -250,7 +250,7 @@ internal fun HomeScreenContent(
         }
     }
     val showStatusScrim = !windowSize.useNavigationRail && !atTop
-    val statusScrimAlpha by animateFloatAsState(
+    val statusScrimAlpha = if (LocalReducedMotion.current) null else animateFloatAsState(
         targetValue = if (showStatusScrim) 1f else 0f,
         animationSpec = tween(160),
         label = "HomeStatusScrim"
@@ -402,14 +402,17 @@ internal fun HomeScreenContent(
                 }
             }
 
-            if (statusScrimAlpha > 0f) {
+            if (statusTop > 0.dp && (statusScrimAlpha != null || showStatusScrim)) {
+                val scrim = MaterialTheme.colorScheme.background
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(statusTop)
                         .align(Alignment.TopCenter)
-                        .graphicsLayer { alpha = statusScrimAlpha }
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f))
+                        .drawBehind {
+                            val alpha = statusScrimAlpha?.value ?: 1f
+                            if (alpha > 0f) drawRect(scrim, alpha = 0.94f * alpha)
+                        }
                 )
             }
         }

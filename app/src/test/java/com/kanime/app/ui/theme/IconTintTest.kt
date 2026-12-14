@@ -20,6 +20,10 @@ class IconTintTest {
         val schemes = listOf(
             LightKanimeColorScheme to false,
             DarkKanimeColorScheme to false,
+            GlassLightColorScheme to false,
+            GlassDarkColorScheme to false,
+            LiquidLightColorScheme to false,
+            LiquidDarkColorScheme to false,
             ChristmasLightColorScheme to true,
             ChristmasDarkColorScheme to true
         )

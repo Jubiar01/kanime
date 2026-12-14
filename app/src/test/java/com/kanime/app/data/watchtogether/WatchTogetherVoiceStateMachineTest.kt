@@ -19,7 +19,7 @@ import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /** Records every bridge operation; engine behavior is faked, coordinator logic is real. */
-private class FakeVoiceBridge : WatchTogetherVoiceBridge {
+internal class FakeVoiceBridge : WatchTogetherVoiceBridge {
     val ops = ConcurrentLinkedQueue<String>()
     var micEnabled: Boolean? = null
     var speakerEnabled: Boolean? = null
@@ -46,6 +46,10 @@ private class FakeVoiceBridge : WatchTogetherVoiceBridge {
     override fun setSpeakerphoneEnabled(enabled: Boolean) {
         ops += "speaker:$enabled"
         speakerEnabled = enabled
+    }
+
+    override fun setStatsVisible(visible: Boolean) {
+        ops += "stats:$visible"
     }
 
     override fun release() {
@@ -104,7 +108,7 @@ class WatchTogetherVoiceStateMachineTest {
         assertTrue(state.micMuted)
         // Engine started, peers exist, mic forced off. Politeness: "m_me" > "m_a"/"m_b" -> polite.
         assertEquals(
-            listOf("speaker:true", "create:m_a:polite", "create:m_b:polite", "mic:false"),
+            listOf("speaker:false", "create:m_a:polite", "create:m_b:polite", "mic:false"),
             bridge.opLog(),
         )
         assertTrue(coordinator.state.value.peers.containsKey("m_a"))
@@ -143,6 +147,39 @@ class WatchTogetherVoiceStateMachineTest {
         coordinator.setPttActive(true)
         assertEquals(true, bridge.micEnabled)
         coordinator.setPttActive(false)
+        assertEquals(false, bridge.micEnabled)
+    }
+
+    @Test
+    fun deniedPermissionStillMeansListenOnlyAfterLeavingAndRejoiningVoice() {
+        val bridge = FakeVoiceBridge()
+        val coordinator = newCoordinator(bridge, { 1_000L })
+        coordinator.requestConnectAudio("me", listOf("peer"), pushToTalk = false)
+        coordinator.onMicPermissionResult(false, listOf("peer"))
+        coordinator.disconnectAudio()
+        coordinator.requestConnectAudio("me", listOf("peer"), pushToTalk = true)
+        coordinator.setPttActive(true)
+        assertTrue(coordinator.state.value.listenOnly)
+        assertEquals(false, bridge.micEnabled)
+    }
+
+    @Test
+    fun pushToTalkAnnouncesActualMicStateAndRestoresOpenMicMute() {
+        val bridge = FakeVoiceBridge()
+        val states = mutableListOf<Boolean>()
+        val coordinator = newCoordinator(bridge, { 1_000L }, voiceStateSink = states)
+        coordinator.requestConnectAudio("me", listOf("peer"), pushToTalk = false)
+        coordinator.onMicPermissionResult(true, listOf("peer"))
+        coordinator.toggleMicMuted()
+        coordinator.setPushToTalk(true)
+        states.clear()
+        coordinator.setPttActive(true)
+        assertEquals(true, bridge.micEnabled)
+        coordinator.onBackgrounded()
+        assertFalse(coordinator.state.value.pttActive)
+        assertEquals(listOf(false, true), states)
+        coordinator.onForegrounded()
+        coordinator.setPushToTalk(false)
         assertEquals(false, bridge.micEnabled)
     }
 
@@ -216,6 +253,23 @@ class WatchTogetherVoiceStateMachineTest {
 
         coordinator.onPeerLinkChanged("m_b", WatchTogetherVoicePeerLink.FAILED)
         assertEquals(WatchTogetherVoicePeerLink.UNAVAILABLE, coordinator.state.value.peers["m_b"]!!.link)
+    }
+
+    @Test
+    fun statsRunOnlyWithTheRoomPanelVisibleInForeground() {
+        val bridge = FakeVoiceBridge()
+        val coordinator = newCoordinator(bridge, { 1_000L })
+        coordinator.requestConnectAudio("me", listOf("peer"), pushToTalk = false)
+        coordinator.onMicPermissionResult(true, listOf("peer"))
+        coordinator.setStatsVisible(true)
+        coordinator.setStatsVisible(true)
+        coordinator.onBackgrounded()
+        coordinator.onForegrounded()
+        coordinator.setStatsVisible(false)
+        assertEquals(
+            listOf("stats:true", "stats:false", "stats:true", "stats:false"),
+            bridge.opLog().filter { it.startsWith("stats:") },
+        )
     }
 
     @Test

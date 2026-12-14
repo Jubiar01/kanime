@@ -1,11 +1,33 @@
 package com.kanime.app.ui.theme
 
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DevicePerformanceTierTest {
+
+    @Test
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    fun lowTierAndReducedMotionSkipMaterialTransitions() {
+        for (tier in PerformanceTier.entries) {
+            for (reduced in listOf(false, true)) {
+                val motion = kanimeMotionScheme(tier, reduced)
+                val instant = tier == PerformanceTier.LOW || reduced
+                assertEquals(instant, motion.defaultSpatialSpec<Float>() is SnapSpec)
+                assertEquals(instant, motion.fastEffectsSpec<Float>() is SnapSpec)
+            }
+        }
+    }
+
+    @Test
+    fun lowTierBoundsImageDensityWithoutUpscaling() {
+        assertEquals(2f, imageDecodeDensity(3.5f, lowPower = true), 0f)
+        assertEquals(1.5f, imageDecodeDensity(1.5f, lowPower = true), 0f)
+        assertEquals(3.5f, imageDecodeDensity(3.5f, lowPower = false), 0f)
+    }
 
     @Test
     fun lowRamFlagForcesLowTier() {

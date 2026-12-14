@@ -3,18 +3,24 @@ package com.kanime.app.data.watchtogether
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.ui.player.WatchTogetherSheetContent
+import com.kanime.app.ui.player.VoiceInviteBanner
 import com.kanime.app.ui.player.WatchTogetherVideoOverlay
+import com.kanime.app.ui.player.videoOverlayState
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.viewmodel.AnimeViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -493,6 +499,238 @@ class WatchTogetherSessionTest {
     }
 
     @Test
+    fun startingVoiceInvitesOnceAndOnlyParticipantsCreatePeers() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val transport = FakeWatchTogetherTransport()
+        val controller = WatchTogetherController(transport, dispatcher, startSessionLoops = false)
+        val bridge = FakeVoiceBridge()
+        val members = listOf(
+            WatchTogetherMember("me", "Me"),
+            WatchTogetherMember("peer", "Rin"),
+            WatchTogetherMember("viewer", "Viewer"),
+        )
+        fun announcements() = transport.sentEnvelopes.mapNotNull { it.payload as? WatchTogetherPayload.VoiceState }
+        try {
+            controller.attachVoiceEngineFactory { bridge }
+            controller.joinRoom("KR2478", "Me", "wss://relay.example/ws")
+            transport.simulateOpen()
+            transport.simulateMessage(WatchTogetherPayload.RoomJoined("KR2478", "me", "me", members))
+            controller.connectAudio()
+            assertTrue(announcements().isEmpty())
+            controller.onMicPermissionResult(true)
+            assertTrue(announcements().single().invite)
+            assertTrue(controller.state.value.voice.peers.isEmpty())
+            val late = WatchTogetherMember("late", "Late viewer")
+            transport.simulateMessage(WatchTogetherPayload.RoomState(members + late, "me"))
+            val direct = transport.sentEnvelopes.last { it.payload is WatchTogetherPayload.VoiceState }
+            assertEquals("late", direct.to)
+            assertFalse((direct.payload as WatchTogetherPayload.VoiceState).invite)
+            transport.simulateMessage(
+                WatchTogetherPayload.VoiceSignal("me", """{"kind":"offer","sdp":"v=0"}"""),
+                from = "viewer",
+            )
+            assertTrue(bridge.remoteSignals.isEmpty())
+            controller.toggleMicMuted()
+            transport.simulateMessage(WatchTogetherPayload.VoiceState(false), from = "peer")
+            assertEquals(setOf("peer"), controller.state.value.voice.peers.keys)
+            assertFalse(controller.state.value.voice.peers.getValue("peer").micMuted)
+            transport.simulateMessage(WatchTogetherPayload.VoiceState(true), from = "peer")
+            assertEquals(1, bridge.opLog().count { it.startsWith("create:") })
+            assertNull(controller.state.value.voiceInvite)
+            transport.simulateMessage(WatchTogetherPayload.VoiceState(true, inVoice = false), from = "peer")
+            assertTrue(bridge.opLog().contains("close:peer"))
+            transport.simulateDisconnect(willReconnect = true)
+            transport.simulateOpen()
+            transport.simulateMessage(WatchTogetherPayload.RoomJoined("KR2478", "me", "me", members))
+            assertFalse(announcements().last().invite)
+            controller.disconnectAudio()
+            assertFalse(announcements().last().inVoice)
+            assertEquals(1, announcements().count { it.invite })
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun inviteIsOptInExpiresAndAcceptingDoesNotInviteAgain() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val transport = FakeWatchTogetherTransport()
+        val controller = WatchTogetherController(
+            transport, dispatcher, elapsedRealtimeMs = { dispatcher.scheduler.currentTime }, startSessionLoops = false,
+        )
+        val bridge = FakeVoiceBridge()
+        val members = listOf(WatchTogetherMember("me", "Me"), WatchTogetherMember("peer", "Rin"))
+        val invitation = WatchTogetherPayload.VoiceState(false, invite = true)
+        val left = WatchTogetherPayload.VoiceState(true, inVoice = false)
+        try {
+            controller.attachVoiceEngineFactory { bridge }
+            controller.joinRoom("KR2478", "Me", "wss://relay.example/ws")
+            transport.simulateOpen()
+            transport.simulateMessage(WatchTogetherPayload.RoomJoined("KR2478", "me", "peer", members))
+            transport.simulateMessage(invitation, from = "unknown")
+            assertNull(controller.state.value.voiceInvite)
+            controller.setDndMode(true)
+            transport.simulateMessage(invitation, from = "peer")
+            assertNull(controller.state.value.voiceInvite)
+            controller.setDndMode(false)
+            transport.simulateMessage(left, from = "peer")
+            transport.simulateMessage(invitation, from = "peer")
+            assertEquals("Rin", controller.state.value.voiceInvite?.nickname)
+            assertTrue(bridge.opLog().isEmpty())
+            dispatcher.scheduler.advanceTimeBy(30_001L)
+            assertNull(controller.state.value.voiceInvite)
+            assertEquals(1, controller.state.value.voiceParticipantCount)
+            transport.simulateMessage(left, from = "peer")
+            transport.simulateMessage(invitation, from = "peer")
+            controller.dismissVoiceInvite()
+            transport.simulateMessage(invitation, from = "peer")
+            assertNull(controller.state.value.voiceInvite)
+            controller.connectAudio()
+            controller.onMicPermissionResult(true)
+            assertEquals(setOf("peer"), controller.state.value.voice.peers.keys)
+            val presence = transport.sentEnvelopes.mapNotNull { it.payload as? WatchTogetherPayload.VoiceState }
+            assertFalse(presence.single().invite)
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun inviteBannerOffersExplicitJoinAndDismissActions() {
+        var joined = false
+        var dismissed = false
+        composeRule.setContent {
+            KAnimeTheme(darkTheme = true, updateSystemBars = false, animateTransition = false) {
+                VoiceInviteBanner(
+                    sender = WatchTogetherMember("peer", "Rin"),
+                    onJoin = { joined = true },
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Rin").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Dismiss voice invitation").performClick()
+        assertTrue(dismissed)
+        assertFalse(joined)
+        composeRule.onNodeWithText("Join voice").performClick()
+        assertTrue(joined)
+    }
+
+    @Test
+    fun idleSessionParksMaintenanceAndActiveHostStillSendsHeartbeats() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val scheduler = dispatcher.scheduler
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val transport = FakeWatchTogetherTransport()
+        var clockReads = 0
+        val session = WatchTogetherSession(
+            transport = transport,
+            scope = scope,
+            elapsedRealtimeMs = { clockReads++; scheduler.currentTime },
+        )
+        try {
+            val initialReads = clockReads
+            scheduler.advanceTimeBy(10_000L)
+            assertEquals(initialReads, clockReads)
+            session.createRoom("Host", "wss://relay.example/ws", "series", 1, 0L, true, 1f, "KR2478")
+            transport.simulateOpen()
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined("KR2478", "me", "me", listOf(WatchTogetherMember("me", "Host"))),
+            )
+            transport.sentEnvelopes.clear()
+            scheduler.advanceTimeBy(2_001L)
+            assertTrue(transport.sentEnvelopes.any { it.payload is WatchTogetherPayload.HostState })
+            session.leaveRoom()
+            scheduler.advanceTimeBy(1_000L)
+            val afterLeave = clockReads
+            scheduler.advanceTimeBy(10_000L)
+            assertEquals(afterLeave, clockReads)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun reactionBurstIsBoundedAndExpiresWithoutDroppingChatHistory() {
+        val dispatcher = UnconfinedTestDispatcher()
+        val transport = FakeWatchTogetherTransport()
+        val controller = WatchTogetherController(
+            transport = transport,
+            mainDispatcher = dispatcher,
+            elapsedRealtimeMs = { dispatcher.scheduler.currentTime },
+            startSessionLoops = false,
+        )
+        try {
+            controller.joinRoom("KR2478", "Guest", "wss://relay.example/ws")
+            transport.simulateOpen()
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    code = "KR2478",
+                    memberId = "me",
+                    hostId = "me",
+                    members = listOf(WatchTogetherMember("me", "Guest")),
+                ),
+            )
+            repeat(40) { assertTrue(controller.sendReaction("🔥")) }
+            assertEquals(12, controller.state.value.activeReactions.size)
+            dispatcher.scheduler.advanceTimeBy(WatchTogetherController.REACTION_DURATION_MS)
+            dispatcher.scheduler.runCurrent()
+            assertTrue(controller.state.value.activeReactions.isEmpty())
+            assertEquals(40, controller.state.value.chatMessages.size)
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun chatKeepsRejectedDraftAndClosesWhenSheetIsDismissed() {
+        val room = WatchTogetherRoomState(
+            code = "KR2478", localMemberId = "me", hostId = "me",
+            members = listOf(WatchTogetherMember("me", "Guest")),
+        )
+        val state = mutableStateOf(
+            WatchTogetherUiState(
+                phase = WatchTogetherPhase.Active(room),
+                connectionState = WatchTogetherConnectionState.CONNECTED,
+            ),
+        )
+        val visible = mutableStateOf(true)
+        var open = false
+        composeRule.setContent {
+            KAnimeTheme(darkTheme = true, updateSystemBars = false, animateTransition = false) {
+                if (visible.value) {
+                    Box(Modifier.size(340.dp, 440.dp)) {
+                        WatchTogetherSheetContent(
+                            isWide = false,
+                            uiState = state.value,
+                            onCreateRoom = { _, _ -> },
+                            onJoinRoom = { _, _, _ -> },
+                            onLeaveRoom = {},
+                            onCopyCode = {},
+                            onShareCode = {},
+                            onClearError = {},
+                            onSetChatPanelOpen = { open = it },
+                            onSendChat = { false },
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithText("Chat").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("Still here")
+        composeRule.onNodeWithContentDescription("Send message").performClick()
+        composeRule.onNodeWithText("Still here").assertIsDisplayed()
+        composeRule.runOnIdle {
+            assertTrue(open)
+            state.value = state.value.copy(phase = WatchTogetherPhase.Reconnecting(room, 1))
+        }
+        composeRule.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        composeRule.onNodeWithText("Still here").assertIsDisplayed()
+        composeRule.runOnIdle { visible.value = false }
+        composeRule.runOnIdle { assertFalse(open) }
+    }
+
+    @Test
     fun watchTogetherSheetAndOverlayRenderPresenceOverflowAndActions() {
         val members = (1..6).map { idx ->
             WatchTogetherMember(id = "m$idx", nickname = "Member $idx", joinedAtMs = idx * 100L)
@@ -531,7 +769,7 @@ class WatchTogetherSessionTest {
                         onClearError = {},
                     )
                     WatchTogetherVideoOverlay(
-                        uiState = activeState,
+                        room = activeState.videoOverlayState(),
                         controlsVisible = true,
                         controlsLocked = false,
                         compact = true,

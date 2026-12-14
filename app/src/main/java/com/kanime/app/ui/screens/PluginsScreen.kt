@@ -90,6 +90,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -123,6 +124,7 @@ import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.LocalGlassTheme
 import kotlinx.coroutines.launch
 
 @Composable
@@ -898,7 +900,7 @@ internal fun PluginsScreenContent(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = if (LocalGlassTheme.current) Color.Transparent else MaterialTheme.colorScheme.background,
         topBar = {
             KanimeTopAppBar(
                 navigationIcon = {

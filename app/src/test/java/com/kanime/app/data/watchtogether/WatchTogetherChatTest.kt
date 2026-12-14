@@ -40,6 +40,19 @@ class WatchTogetherChatTest {
     }
 
     @Test
+    fun failedSendDoesNotAppendAndClearingRearmsUnread() {
+        assertNull(chat.send(" hello ", "m1", "Me") { text ->
+            assertEquals("hello", text)
+            false
+        })
+        assertTrue(chat.messages.value.isEmpty())
+        chat.setPanelOpen(true)
+        chat.clear()
+        chat.onIncoming("m2", "Rin", "New room")
+        assertEquals(1, chat.unreadCount.value)
+    }
+
+    @Test
     fun sendTrimsToMaxLengthAndKeepsOnlyAllowedCharacters() {
         val noisy = "a\u0000b\u0007${"x".repeat(600)}"
         val sent = chat.send(noisy, "m1", "Me")

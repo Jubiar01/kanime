@@ -12,11 +12,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -36,13 +34,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -90,18 +84,12 @@ private object LandscapeHudTokens {
     val TextMuted: Color
         @Composable @ReadOnlyComposable
         get() = MaterialTheme.colorScheme.onSurfaceVariant
-    val ChipInactive: Color
-        @Composable @ReadOnlyComposable
-        get() = MaterialTheme.colorScheme.surfaceContainerHighest
     val TrackInactive: Color
         @Composable @ReadOnlyComposable
         get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
-    val TrackBuffered: Color
+    val ChipInactive: Color
         @Composable @ReadOnlyComposable
-        get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.44f)
-    val SegmentHighlight: Color
-        @Composable @ReadOnlyComposable
-        get() = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
+        get() = MaterialTheme.colorScheme.surfaceContainerHighest
 }
 
 data class LandscapePillOption(
@@ -475,13 +463,12 @@ fun KanimeLandscapePlayerScreen(
                             ),
                         verticalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 8.dp else 12.dp)
                     ) {
-                        LandscapeSeekBar(
-                            currentPositionMs = state.currentPositionMs,
-                            durationMs = state.durationMs,
-                            bufferedPositionMs = state.bufferedPositionMs,
+                        PlayerSeekBar(
+                            positionProvider = { state.currentPositionMs },
+                            durationProvider = { state.durationMs },
+                            bufferedProvider = { state.bufferedPositionMs },
                             segments = state.seekSegments,
-                            compact = metrics.isCompact,
-                            onSeekTo = onSeekTo,
+                            onSeek = onSeekTo,
                             onScrubbingChanged = onScrubbingChanged
                         )
 
@@ -1204,149 +1191,6 @@ private fun SettingsChoicePill(
 }
 
 @Composable
-private fun LandscapeSeekBar(
-    currentPositionMs: Long,
-    durationMs: Long,
-    bufferedPositionMs: Long,
-    segments: List<LongRange>,
-    compact: Boolean,
-    onSeekTo: (Long) -> Unit,
-    onScrubbingChanged: (Boolean) -> Unit = {}
-) {
-    val safeDuration = durationMs.coerceAtLeast(1L)
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    var trackWidthPx by remember { mutableFloatStateOf(1f) }
-    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
-    DisposableEffect(Unit) {
-        onDispose { latestOnScrubbingChanged(false) }
-    }
-
-    val liveFraction = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val bufferedFraction = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayedFraction = if (isDragging) dragFraction else liveFraction
-    val displayedPosMs = if (isDragging) (dragFraction * safeDuration).toLong() else currentPositionMs
-
-    val timeStyle = TextStyle(
-        fontFamily = GeistFontFamily,
-        fontSize = if (compact) 11.sp else 13.sp,
-        fontWeight = FontWeight.Medium,
-        fontFeatureSettings = "tnum"
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp)
-    ) {
-        Text(
-            text = formatLandscapeTime(displayedPosMs),
-            color = LandscapeHudTokens.TextPrimary,
-            style = timeStyle,
-            maxLines = 1
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(24.dp)
-                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(safeDuration) {
-                    detectTapGestures { offset ->
-                        val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
-                        onSeekTo((frac * safeDuration).toLong())
-                    }
-                }
-                .pointerInput(safeDuration) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            isDragging = true
-                            latestOnScrubbingChanged(true)
-                            dragFraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            dragFraction = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            latestOnScrubbingChanged(false)
-                            onSeekTo((dragFraction * safeDuration).toLong())
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            latestOnScrubbingChanged(false)
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            val trackInactive = LandscapeHudTokens.TrackInactive
-            val trackBuffered = LandscapeHudTokens.TrackBuffered
-            val segmentHighlight = LandscapeHudTokens.SegmentHighlight
-            val accentColor = LandscapeHudTokens.Accent
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isDragging) 6.dp else 4.dp)
-            ) {
-                val trackHeight = size.height
-                val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
-
-                drawRoundRect(
-                    color = trackInactive,
-                    size = size,
-                    cornerRadius = radius
-                )
-
-                if (bufferedFraction > 0f) {
-                    drawRoundRect(
-                        color = trackBuffered,
-                        size = Size(size.width * bufferedFraction, trackHeight),
-                        cornerRadius = radius
-                    )
-                }
-
-                segments.forEach { range ->
-                    val startFrac = (range.first.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                    val endFrac = (range.last.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                    if (endFrac > startFrac) {
-                        drawRoundRect(
-                            color = segmentHighlight,
-                            topLeft = Offset(size.width * startFrac, 0f),
-                            size = Size(size.width * (endFrac - startFrac), trackHeight),
-                            cornerRadius = radius
-                        )
-                    }
-                }
-
-                val activeWidth = (size.width * displayedFraction).coerceIn(0f, size.width)
-                drawRoundRect(
-                    color = accentColor,
-                    size = Size(activeWidth, trackHeight),
-                    cornerRadius = radius
-                )
-
-                val thumbRadius = if (isDragging) 8.dp.toPx() else 5.5.dp.toPx()
-                drawCircle(
-                    color = accentColor,
-                    radius = thumbRadius,
-                    center = Offset(activeWidth, trackHeight / 2f)
-                )
-            }
-        }
-
-        Text(
-            text = formatLandscapeTime(durationMs),
-            color = LandscapeHudTokens.TextMuted,
-            style = timeStyle,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
 private fun LandscapeBottomActionRow(
     state: KanimeLandscapeUiState,
     metrics: LandscapeResponsiveMetrics,
@@ -1647,13 +1491,6 @@ private fun LandscapeGestureIndicator(
             )
         }
     }
-}
-
-private fun formatLandscapeTime(ms: Long): String {
-    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    return "%02d:%02d".format(minutes, seconds)
 }
 
 private fun trimLandscapeSpeed(speed: Float): String {

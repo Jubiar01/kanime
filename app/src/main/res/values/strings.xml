@@ -223,7 +223,20 @@
     <string name="detail_choose_source">Choose Source</string>
     <string name="detail_plugin_label">Plugin</string>
     <string name="detail_switch_plugin">Switch</string>
-    <string name="detail_source_sheet_title">Source</string>
+    <string name="detail_source_sheet_title">Choose plugin</string>
+    <string name="detail_manage_plugins">Manage plugins</string>
+    <string name="detail_source_checking">Checking…</string>
+    <string name="detail_all_plugins">All (%1$d)</string>
+    <string name="detail_ready_plugins">Ready (%1$d)</string>
+    <string name="detail_no_video_plugins">No video plugins found</string>
+    <string name="detail_no_plugin_matches">No matching plugins</string>
+    <string name="detail_no_ready_plugins">No plugins are ready</string>
+    <string name="detail_not_available">Unavailable for this title</string>
+    <string name="detail_verified_plugin">Available for this title</string>
+    <plurals name="detail_available_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
     <string name="detail_source_search_hint">Filter plugins…</string>
     <string name="detail_cast_empty">No cast available</string>
     <string name="detail_media_empty">No media available</string>
@@ -247,7 +260,7 @@
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_back">Back</string>
-    <string name="settings_appearance_desc">Theme, dynamic color, and festive mode</string>
+    <string name="settings_appearance_desc">Light and dark modes, colors, and themes</string>
     <string name="settings_content_discovery">Content &amp; Discovery</string>
     <string name="settings_content_discovery_desc">Plugins, spoiler-free mode, and TMDB</string>
     <string name="settings_discovery">Discovery</string>
@@ -266,6 +279,13 @@
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_dynamic_color">Dynamic color</string>
     <string name="settings_dynamic_color_desc">Match system wallpaper</string>
+    <string name="settings_theme_style">Theme style</string>
+    <string name="settings_classic_style">Classic</string>
+    <string name="settings_classic_style_desc">Default theme</string>
+    <string name="settings_liquid_glass">Liquid Glass</string>
+    <string name="settings_liquid_glass_desc">iOS-style glass with glossy edges and flowing colors</string>
+    <string name="settings_frosted_glass">Frosted Glass</string>
+    <string name="settings_frosted_glass_desc">Translucent panels with soft blue and violet highlights</string>
     <string name="settings_christmas">Christmas theme</string>
     <string name="settings_christmas_desc">Festive colors, falling snow and a holiday seek bar</string>
     <string name="settings_sources">Sources</string>
@@ -377,6 +397,7 @@
     <string name="player_pip">Picture-in-Picture</string>
     <string name="player_next">Next</string>
     <string name="player_previous">Previous</string>
+    <string name="player_seek_bar">Seek bar</string>
     <string name="player_rewind">Rewind 10s</string>
     <string name="player_forward">Forward 10s</string>
     <string name="player_use_kopensubtitle">Use KOpenSubtitle</string>
@@ -497,6 +518,14 @@
     <string name="watch_together_subtitle_active">Room %1$s · %2$d watching</string>
     <string name="watch_together_create_tab">Create Room</string>
     <string name="watch_together_join_tab">Join Room</string>
+    <string name="watch_together_create_help">Start a room for this episode, then share the code with up to 7 friends.</string>
+    <string name="watch_together_join_help">Enter the host’s code to sync with their playback.</string>
+    <string name="watch_together_code_ready">Ready to join</string>
+    <string name="watch_together_room_tab">Room</string>
+    <string name="watch_together_chat_tab">Chat</string>
+    <string name="watch_together_chat_unread">Chat (%1$d)</string>
+    <string name="watch_together_latest">Latest</string>
+    <string name="watch_together_send_failed">Message not sent. Tap send to retry.</string>
     <string name="watch_together_nickname_label">Nickname</string>
     <string name="watch_together_nickname_hint">Your display name</string>
     <string name="watch_together_code_label">Room code</string>
@@ -512,7 +541,7 @@
     <string name="watch_together_disconnected">Disconnected</string>
     <string name="watch_together_create_cta">Create Watch Party</string>
     <string name="watch_together_join_cta">Join Watch Party</string>
-    <string name="watch_together_privacy_note">Only anime ID, episode, timestamp, and reactions are shared. Streams always resolve on your own device.</string>
+    <string name="watch_together_privacy_note">Everyone streams on their own device. Your nickname, playback, chat and reactions are shared with the room.</string>
     <string name="watch_together_role_host">Host</string>
     <string name="watch_together_role_viewer">Synced Viewer</string>
     <string name="watch_together_room_code_heading">Room code</string>
@@ -536,23 +565,33 @@
     <!-- Watch Together v1.5: voice -->
     <string name="watch_together_voice_heading">Voice</string>
     <string name="watch_together_voice_connect">Connect audio</string>
+    <string name="watch_together_voice_invite">Invited you to voice chat</string>
+    <string name="watch_together_voice_join">Join voice</string>
+    <string name="watch_together_voice_join_count">Join voice · %1$d in call</string>
+    <string name="watch_together_voice_invite_dismiss">Dismiss voice invitation</string>
+    <string name="watch_together_voice_waiting">Waiting for others to join voice…</string>
+    <string name="watch_together_voice_unavailable">Couldn’t connect. Leave voice and rejoin to retry.</string>
+    <string name="watch_together_voice_echo_hint">For less echo, use headphones or push to talk.</string>
     <string name="watch_together_voice_retry">Retry audio</string>
     <string name="watch_together_voice_disconnect">Leave voice</string>
     <string name="watch_together_voice_connecting">Connecting audio…</string>
     <string name="watch_together_voice_connected">Voice connected</string>
     <string name="watch_together_voice_listen_only">Listen-only (mic off)</string>
-    <string name="watch_together_voice_opt_in_note">Voice is optional per session — nothing connects until you tap.</string>
+    <string name="watch_together_voice_opt_in_note">Starting voice invites everyone in the room. Each person chooses whether to join.</string>
     <string name="watch_together_mic_mute">Mute microphone</string>
     <string name="watch_together_mic_unmute">Unmute microphone</string>
     <string name="watch_together_mic_muted_badge">Mic muted</string>
-    <string name="watch_together_speaker_on">Switch to earpiece</string>
-    <string name="watch_together_speaker_off">Switch to speaker</string>
+    <string name="watch_together_mic_live">Microphone live</string>
+    <string name="watch_together_speaker_on">Switch to speaker</string>
+    <string name="watch_together_speaker_off">Switch to headphones or earpiece</string>
     <string name="watch_together_ptt">Push to talk</string>
-    <string name="watch_together_voice_ptt_mode">Mode: push-to-talk (hold the mic button) — tap to switch to open mic</string>
-    <string name="watch_together_voice_open_mic_mode">Mode: open mic — tap to switch to push-to-talk</string>
+    <string name="watch_together_open_mic">Open mic</string>
+    <string name="watch_together_hold">Hold to talk</string>
+    <string name="watch_together_talking">Release to mute</string>
     <!-- Watch Together v1.5: DND ("just watching") -->
-    <string name="watch_together_dnd_enable">Just watching mode</string>
-    <string name="watch_together_dnd_active">Just watching — chat &amp; voice hidden. Tap to restore.</string>
+    <string name="watch_together_dnd_enable">Just watching</string>
+    <string name="watch_together_dnd_leave_voice">Leave voice &amp; just watch</string>
+    <string name="watch_together_dnd_active">Just watching · Tap to show chat and voice controls</string>
     <!-- Watch Together v1.5: episode requests -->
     <string name="watch_together_episode_request">Request this episode</string>
     <string name="watch_together_episode_request_pending">%1$s wants EP %2$d</string>

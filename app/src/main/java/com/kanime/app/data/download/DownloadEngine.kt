@@ -1194,13 +1194,32 @@ object DownloadEngine {
             } == true
         }
 
+    private fun downloadPriority(download: Download): Int = when (download.state) {
+        Download.STATE_COMPLETED -> 0
+        Download.STATE_DOWNLOADING -> 1
+        Download.STATE_QUEUED -> 2
+        Download.STATE_RESTARTING -> 3
+        Download.STATE_STOPPED -> 4
+        else -> 5
+    }
+
     private fun pickMostRelevant(matches: List<Download>): Download? =
-        matches.firstOrNull { it.state == Download.STATE_COMPLETED }
-            ?: matches.firstOrNull { it.state == Download.STATE_DOWNLOADING }
-            ?: matches.firstOrNull { it.state == Download.STATE_QUEUED }
-            ?: matches.firstOrNull { it.state == Download.STATE_RESTARTING }
-            ?: matches.firstOrNull { it.state == Download.STATE_STOPPED }
-            ?: matches.firstOrNull()
+        matches.minByOrNull(::downloadPriority)
+
+    /** Parse each download once per snapshot, sharing the single-episode source preference. */
+    internal fun downloadsByEpisode(state: Map<String, Download>, animeId: String): Map<Int, Download> {
+        if (state.isEmpty()) return emptyMap()
+        val result = mutableMapOf<Int, Download>()
+        for (download in state.values) {
+            val id = DownloadIds.parse(download.request.id) ?: continue
+            if (id.animeId != animeId) continue
+            val previous = result[id.episodeNumber]
+            if (previous == null || downloadPriority(download) < downloadPriority(previous)) {
+                result[id.episodeNumber] = download
+            }
+        }
+        return result
+    }
 
     /** The completed download for an episode, regardless of which plugin produced it. */
     fun findCompleted(animeId: String, episodeNumber: Int): Download? {

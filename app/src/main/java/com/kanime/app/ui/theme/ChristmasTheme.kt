@@ -99,11 +99,9 @@ val ChristmasDarkInversePrimary = Color(0xFF2F6B3C)
 val ChristmasDarkSurfaceTint = Color(0xFF9AD49E)
 val ChristmasDarkScrim = Color(0xFF000000)
 
-// Seek bar accents — holly red melting into candle gold, snowball thumb with pine ring.
+// Seek bar accents — holly red melting into candle gold.
 val ChristmasSeekGradientStart = Color(0xFFC8382F)
 val ChristmasSeekGradientEnd = Color(0xFFE9B44C)
-val ChristmasSeekThumbCore = Color(0xFFFFFFFF)
-val ChristmasSeekThumbRing = Color(0xFF2F6B3C)
 val ChristmasSeekBuffered = Color(0x59FFFFFF)
 
 /** True when the Christmas theme (festive palette + snowfall) is active. */

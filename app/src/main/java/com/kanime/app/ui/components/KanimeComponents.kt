@@ -1,8 +1,23 @@
 package com.kanime.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import com.kanime.app.ui.theme.LocalClassicTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItemDefaults
+import androidx.compose.ui.semantics.semantics
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.LocalGlassTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.liquidSelection
+import com.kanime.app.ui.theme.glassBorder
+import com.kanime.app.ui.theme.glassSheen
+import com.kanime.app.ui.theme.glassTint
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.semantics.contentDescription
@@ -20,7 +35,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,9 +42,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -38,7 +51,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +108,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -115,6 +126,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -123,7 +136,6 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.kanime.app.R
 import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.KAnimeTheme
@@ -264,6 +276,21 @@ fun KanimeFilterChip(
 }
 
 @Composable
+internal fun KanimeBrandIcon(modifier: Modifier) {
+    val ocean = colorResource(R.color.kanime_ocean)
+    val midnight = colorResource(R.color.kanime_midnight)
+    val indigo = colorResource(R.color.kanime_indigo)
+    val background = remember(ocean, midnight, indigo) {
+        Brush.linearGradient(listOf(ocean, midnight, indigo))
+    }
+    Image(
+        painter = painterResource(R.drawable.kanime_glass),
+        contentDescription = stringResource(R.string.app_name),
+        modifier = modifier.background(background, RoundedCornerShape(26))
+    )
+}
+
+@Composable
 fun KanimeTopAppBar(
     title: @Composable () -> Unit,
     modifier: Modifier = Modifier,
@@ -275,7 +302,7 @@ fun KanimeTopAppBar(
         navigationIcon = navigationIcon,
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = MaterialTheme.colorScheme.background.glassTint(floating = true),
             titleContentColor = MaterialTheme.colorScheme.onBackground,
             navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
             actionIconContentColor = MaterialTheme.colorScheme.onSurface
@@ -294,13 +321,7 @@ data class KanimeNavItem(
     val iconTint: IconTint = IconTint.GREEN
 )
 
-/**
- * Expanding bottom navigation bar.
- *
- * Only the selected destination shows its label: its pill grows (weighted width) and the label
- * slides in next to the icon, while the other destinations collapse to icon-only targets.
- * The public API is unchanged, so callers don't need to change.
- */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KanimeNavigationBar(
     items: List<KanimeNavItem>,
@@ -309,14 +330,63 @@ fun KanimeNavigationBar(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val haptics = LocalHapticFeedback.current
-    val containerColor = if (isLightTheme) {
-        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    fun select(item: KanimeNavItem) {
+        if (item.id != selectedId) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSelect(item.id)
     }
 
+    val classic = LocalClassicTheme.current
+    val scheme = MaterialTheme.colorScheme
+    if (!classic && !LocalGlassTheme.current) {
+        val showLabels = LocalWindowSizeClass.current.screenWidthDp >=
+            items.size * 68 * LocalDensity.current.fontScale
+        ShortNavigationBar(
+            modifier = modifier,
+            containerColor = scheme.surfaceContainer
+        ) {
+            items.forEach { item ->
+                val selected = item.id == selectedId
+                ShortNavigationBarItem(
+                    selected = selected,
+                    onClick = { select(item) },
+                    modifier = Modifier.semantics { contentDescription = item.label },
+                    icon = { NavBarIcon(item, selected, LocalContentColor.current) },
+                    label = if (showLabels) {
+                        {
+                            Text(
+                                text = item.label,
+                                style = if (selected) MaterialTheme.typography.labelSmallEmphasized
+                                    else MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics {}
+                            )
+                        }
+                    } else null,
+                    colors = ShortNavigationBarItemDefaults.colors(
+                        selectedIndicatorColor = scheme.primary,
+                        selectedIconColor = scheme.onPrimary,
+                        selectedTextColorTopIconPosition = scheme.primary
+                    )
+                )
+            }
+        }
+        return
+    }
+
+    val light = scheme.background.luminance() > 0.5f
+    val container = when {
+        !classic -> scheme.surface.glassTint(floating = true)
+        light -> scheme.surfaceContainerLowest.copy(alpha = 0.94f)
+        else -> scheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    }
+    val liquid = LocalLiquidGlass.current
+    val showLabel = items.size < 5 || (
+        LocalWindowSizeClass.current.screenWidthDp >= (if (liquid) 380 else 360) &&
+            LocalDensity.current.fontScale <= (if (liquid) 1.05f else 1.2f)
+    )
+    val gap = 4.dp
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -327,22 +397,23 @@ fun KanimeNavigationBar(
     ) {
         Surface(
             shape = PillShape,
-            color = containerColor,
-            shadowElevation = 12.dp,
-            tonalElevation = if (isLightTheme) 2.dp else 4.dp,
-            border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLightTheme) 0.42f else 0.28f)
-            ),
+            color = container,
+            shadowElevation = if (classic) 12.dp else 0.dp,
+            tonalElevation = if (!classic) 0.dp else if (light) 2.dp else 4.dp,
+            border = if (classic) BorderStroke(
+                0.8.dp, scheme.outlineVariant.copy(alpha = if (light) 0.42f else 0.28f)
+            ) else glassBorder(),
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .glassSheen(PillShape)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(6.dp)
+                    .liquidSelection(items.indexOfFirst { it.id == selectedId }, items.size, gap),
+                horizontalArrangement = Arrangement.spacedBy(gap),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEach { item ->
@@ -350,13 +421,9 @@ fun KanimeNavigationBar(
                     KanimeNavBarItem(
                         item = item,
                         isSelected = isSelected,
+                        showLabel = showLabel,
                         reducedMotion = reducedMotion,
-                        onClick = {
-                            if (!isSelected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onSelect(item.id)
-                        }
+                        onClick = { select(item) }
                     )
                 }
             }
@@ -368,13 +435,46 @@ fun KanimeNavigationBar(
 private fun RowScope.KanimeNavBarItem(
     item: KanimeNavItem,
     isSelected: Boolean,
+    showLabel: Boolean,
     reducedMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // The selected item claims more of the row; weight animates so neighbours glide aside.
+    if (LocalLiquidGlass.current) {
+        // Only the shared highlight animates, even when switching several tabs in a row.
+        val colors = MaterialTheme.colorScheme
+        val tint = if (isSelected) colors.onSurface else colors.onSurfaceVariant
+        Column(
+            modifier = modifier
+                .weight(1f)
+                .heightIn(min = KanimeSpacing.minTouchTarget)
+                .selectable(
+                    selected = isSelected,
+                    interactionSource = null,
+                    indication = null,
+                    role = Role.Tab,
+                    onClick = onClick
+                )
+                .clearAndSetSemantics { contentDescription = item.label },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            NavBarIcon(item, isSelected, tint)
+            if (showLabel) {
+                Text(
+                    text = item.label,
+                    color = tint,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
+
     val weight by animateFloatAsState(
-        targetValue = if (isSelected) 2.4f else 1f,
+        targetValue = if (isSelected && showLabel) 2.4f else 1f,
         animationSpec = if (reducedMotion) snap() else spring(
             dampingRatio = 0.82f,
             stiffness = Spring.StiffnessMediumLow
@@ -446,38 +546,9 @@ private fun RowScope.KanimeNavBarItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            BadgedBox(
-                badge = {
-                    if (item.badgeCount > 0) {
-                        Badge(
-                            containerColor = if (item.isBadgeError) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            contentColor = if (item.isBadgeError) {
-                                MaterialTheme.colorScheme.onError
-                            } else {
-                                MaterialTheme.colorScheme.onPrimary
-                            }
-                        ) {
-                            Text(
-                                text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-            ) {
-                Icon(
-                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = null,
-                    tint = item.iconTint.color,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            NavBarIcon(item, isSelected, item.iconTint.color)
             AnimatedVisibility(
-                visible = isSelected,
+                visible = isSelected && showLabel,
                 enter = labelEnter,
                 exit = labelExit
             ) {
@@ -497,6 +568,40 @@ private fun RowScope.KanimeNavBarItem(
 }
 
 @Composable
+private fun NavBarIcon(item: KanimeNavItem, isSelected: Boolean, tint: Color) {
+    BadgedBox(
+        badge = {
+            if (item.badgeCount > 0) {
+                Badge(
+                    containerColor = if (item.isBadgeError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    contentColor = if (item.isBadgeError) {
+                        MaterialTheme.colorScheme.onError
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    }
+                ) {
+                    Text(
+                        text = if (item.badgeCount > 99) "99+" else "${item.badgeCount}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+    ) {
+        Icon(
+            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
 fun KanimeNavigationRail(
     items: List<KanimeNavItem>,
     selectedId: String,
@@ -505,9 +610,11 @@ fun KanimeNavigationRail(
     header: (@Composable ColumnScope.() -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null
 ) {
+    val useIconTints = LocalClassicTheme.current || (LocalGlassTheme.current && !LocalLiquidGlass.current)
     Row(modifier = modifier.fillMaxHeight()) {
         NavigationRail(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.glassSheen(RectangleShape),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.glassTint(),
             header = header
         ) {
             Column(
@@ -562,10 +669,10 @@ fun KanimeNavigationRail(
                             )
                         },
                         colors = NavigationRailItemDefaults.colors(
-                            selectedIconColor = item.iconTint.color,
+                            selectedIconColor = if (useIconTints) item.iconTint.color else MaterialTheme.colorScheme.onPrimaryContainer,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = item.iconTint.color,
+                            unselectedIconColor = if (useIconTints) item.iconTint.color else MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
@@ -601,7 +708,7 @@ fun KanimeBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.glassTint(floating = true),
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 3.dp,
         sheetMaxWidth = 680.dp,

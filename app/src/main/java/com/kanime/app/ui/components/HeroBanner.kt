@@ -2,7 +2,6 @@ package com.kanime.app.ui.components
 
 import android.app.Activity
 import android.content.res.Configuration
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
@@ -36,6 +36,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -88,16 +92,20 @@ import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowSize
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
 import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.LocalClassicTheme
+import com.kanime.app.ui.theme.LocalGlassTheme
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.glassBorder
+import com.kanime.app.ui.theme.glassSheen
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.absoluteValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val ImmersiveHeroShape = RoundedCornerShape(0.dp)
 private val CardHeroShape = RoundedCornerShape(28.dp)
@@ -223,7 +231,7 @@ fun HeroBannerCarousel(
             pageSize = pageSize,
             contentPadding = PaddingValues(horizontal = horizontalPadding),
             pageSpacing = if (immersive) 0.dp else KanimeSpacing.md,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (LocalLowPowerDevice.current) 0 else 1,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
                 snapPositionalThreshold = 0.35f
@@ -247,8 +255,8 @@ fun HeroBannerCarousel(
                 bottomInset = if (showDots) 30.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer {
-                        if (!reducedMotion && !immersive) {
+                    .then(if (!reducedMotion && !immersive) {
+                        Modifier.graphicsLayer {
                             val rawOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                             val absOffset = rawOffset.absoluteValue.coerceIn(0f, 1f)
                             val scale = lerp(0.96f, 1.0f, 1f - absOffset)
@@ -256,7 +264,7 @@ fun HeroBannerCarousel(
                             scaleY = scale
                             alpha = lerp(0.80f, 1.0f, 1f - absOffset)
                         }
-                    }
+                    } else Modifier)
             )
         }
 
@@ -268,6 +276,10 @@ fun HeroBannerCarousel(
                 inactiveColor = dotInactive,
                 onSelect = { idx ->
                     coroutineScope.launch {
+                        if (reducedMotion) {
+                            pagerState.scrollToPage(idx)
+                            return@launch
+                        }
                         pagerState.animateScrollToPage(
                             page = idx,
                             animationSpec = tween(
@@ -316,6 +328,7 @@ private fun HeroPagerDots(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val staticDots = LocalLowPowerDevice.current || LocalReducedMotion.current
     val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
     Row(
         modifier = modifier,
@@ -323,14 +336,14 @@ private fun HeroPagerDots(
     ) {
         repeat(count) { idx ->
             val isSelected = activePage == idx
-            val dotWidth by animateDpAsState(
-                targetValue = if (isSelected) 28.dp else 8.dp,
+            val targetWidth = if (isSelected) 28.dp else 8.dp
+            val dotWidth = if (staticDots) targetWidth else animateDpAsState(
+                targetValue = targetWidth,
                 animationSpec = KanimeMotion.dotSpring(),
                 label = "HeroDotWidth"
-            )
-            val dotColor by animateColorAsState(
+            ).value
+            val dotColor = kanimeStateColor(
                 targetValue = if (isSelected) activeColor else inactiveColor,
-                animationSpec = tween(KanimeMotion.Short3),
                 label = "HeroDotColor"
             )
             Box(
@@ -357,7 +370,7 @@ private fun HeroPagerDots(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HeroBanner(
     anime: Anime,
@@ -381,7 +394,11 @@ fun HeroBanner(
 
     val height = bannerHeight ?: heroBannerHeight(windowSize)
     val shape = heroBannerShape(immersive)
+    val classic = LocalClassicTheme.current
+    val glass = LocalGlassTheme.current
+    val fontScale = LocalDensity.current.fontScale
     val isShort = height - topInset < 340.dp
+    val compactCaption = (!classic && isShort) || fontScale > 1.25f
     val sidePad = when {
         christmas -> 58.dp
         windowSize.isCompactWidth -> 20.dp
@@ -440,11 +457,19 @@ fun HeroBanner(
     }
 
     val scrimBase = colorScheme.background
-    val scrim = remember(scrimBase, isLight) {
+    val scrim = remember(scrimBase, isLight, glass, classic) {
+        if (glass) return@remember Brush.verticalGradient(
+            0.25f to Color.Transparent,
+            0.84f to scrimBase.copy(alpha = 0.45f),
+            1f to scrimBase
+        )
         Brush.verticalGradient(
             0.00f to Color.Transparent,
-            0.28f to Color.Transparent,
-            0.52f to scrimBase.copy(alpha = if (isLight) 0.70f else 0.60f),
+            (if (classic) 0.28f else 0.22f) to Color.Transparent,
+            (if (classic) 0.52f else 0.48f) to scrimBase.copy(alpha = when {
+                classic -> if (isLight) 0.70f else 0.60f
+                else -> if (isLight) 0.82f else 0.74f
+            }),
             0.74f to scrimBase.copy(alpha = 0.95f),
             1.00f to scrimBase
         )
@@ -477,14 +502,14 @@ fun HeroBanner(
             contentDescription = anime.title,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    if (!reducedMotion && pageOffsetProvider != null) {
+                .then(if (!reducedMotion && pageOffsetProvider != null) {
+                    Modifier.graphicsLayer {
                         val offset = pageOffsetProvider()
                         scaleX = 1.06f
                         scaleY = 1.06f
                         translationX = (-offset * 28.dp.toPx()).coerceIn(-40f, 40f)
                     }
-                },
+                } else Modifier),
             contentScale = ContentScale.Crop
         )
 
@@ -537,39 +562,53 @@ fun HeroBanner(
                     )
                 }
             } else {
-                Spacer(modifier = Modifier.width(1.dp))
+                Spacer(Modifier.width(1.dp))
             }
-
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .border(1.dp, HeroGlassBorder, CircleShape)
-                    .clickable(role = Role.Button, onClick = onToggleWatchlist),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save),
-                    tint = if (isInWatchlist) IconTint.AMBER.onVideo else IconTint.TEAL.onVideo,
-                    modifier = Modifier.size(22.dp)
-                )
+            if (classic) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(1.dp, HeroGlassBorder, CircleShape)
+                        .clickable(role = Role.Button, onClick = onToggleWatchlist),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save),
+                        tint = if (isInWatchlist) IconTint.AMBER.onVideo else IconTint.TEAL.onVideo,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 
+        val captionShape = MaterialTheme.shapes.extraLarge
+        val caption = if (glass) {
+            val inset = sidePad / 2
+            Modifier
+                .padding(horizontal = inset)
+                .padding(bottom = bottomInset + KanimeSpacing.sm)
+                .glassSheen(captionShape)
+                .background(colorScheme.surface.copy(alpha = 0.88f), captionShape)
+                .border(glassBorder(), captionShape)
+                .padding(horizontal = inset, vertical = if (isShort) 8.dp else 14.dp)
+        } else {
+            Modifier.padding(start = sidePad, end = sidePad, bottom = bottomInset + KanimeSpacing.lg)
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .graphicsLayer {
-                    if (!reducedMotion && pageOffsetProvider != null) {
+                .then(if (!reducedMotion && pageOffsetProvider != null) {
+                    Modifier.graphicsLayer {
                         alpha = (1f - pageOffsetProvider().absoluteValue * 1.3f).coerceIn(0f, 1f)
                     }
-                }
-                .padding(start = sidePad, end = sidePad, bottom = bottomInset + KanimeSpacing.lg),
+                } else Modifier)
+                .then(caption),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compactCaption) 6.dp else 10.dp)
         ) {
             if (logoUrl != null) {
                 AsyncImage(
@@ -588,32 +627,33 @@ fun HeroBanner(
             } else {
                 Text(
                     text = anime.title,
-                    style = if (windowSize.isCompactWidth || isShort) {
-                        MaterialTheme.typography.headlineSmall
-                    } else {
-                        MaterialTheme.typography.headlineMedium
+                    style = when {
+                        classic && (windowSize.isCompactWidth || isShort) -> MaterialTheme.typography.headlineSmall
+                        classic -> MaterialTheme.typography.headlineMedium
+                        windowSize.isCompactWidth || isShort -> MaterialTheme.typography.headlineSmallEmphasized
+                        else -> MaterialTheme.typography.headlineLargeEmphasized
                     },
-                    fontWeight = FontWeight.Black,
+                    fontWeight = if (classic) FontWeight.Black else null,
                     color = contentColor,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = if (isShort && !classic) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (metaParts.isNotEmpty()) {
+            if (metaParts.isNotEmpty() && !(isShort && fontScale > 1.25f)) {
                 Text(
                     text = metaText,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = contentColor.copy(alpha = 0.94f),
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = if (classic) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (ageRating != null || statusLabel != null || formattedScore != null) {
+            if (!compactCaption && (ageRating != null || statusLabel != null || formattedScore != null)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -690,7 +730,7 @@ fun HeroBanner(
                 }
             }
 
-            if (!isShort && synopsis.isNotBlank()) {
+            if (!isShort && !compactCaption && (classic || height - topInset >= 490.dp) && synopsis.isNotBlank()) {
                 Text(
                     text = synopsis,
                     style = MaterialTheme.typography.bodyMedium,
@@ -699,6 +739,42 @@ fun HeroBanner(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (!classic) {
+                Row(
+                    modifier = Modifier.widthIn(max = 252.dp).fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                ) {
+                    KanimeFilledButton(
+                        onClick = onWatchClick,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)
+                    ) {
+                        if (fontScale <= 1.3f) {
+                            Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(KanimeSpacing.sm))
+                        }
+                        Text(
+                            text = stringResource(R.string.action_details),
+                            style = MaterialTheme.typography.labelLargeEmphasized,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalIconToggleButton(
+                        checked = isInWatchlist,
+                        onCheckedChange = { onToggleWatchlist() },
+                        modifier = Modifier.size(48.dp),
+                        shape = if (isInWatchlist) MaterialTheme.shapes.medium else CircleShape
+                    ) {
+                        Icon(
+                            imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = stringResource(if (isInWatchlist) R.string.hero_saved else R.string.hero_save)
+                        )
+                    }
+                }
             }
         }
 

@@ -3,6 +3,7 @@ package com.kanime.app.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -12,11 +13,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+internal val LocalClassicTheme = staticCompositionLocalOf { true }
 
 val LightKanimeColorScheme = lightColorScheme(
     primary = LightPrimary,
@@ -174,19 +178,23 @@ val ChristmasDarkColorScheme = darkColorScheme(
     scrim = ChristmasDarkScrim
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KAnimeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
     updateSystemBars: Boolean = true,
     @Suppress("UNUSED_PARAMETER") animateTransition: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    // Christmas overrides everything (including dynamic color) so the festive palette and
-    // snowfall reach every screen, including the player's forced-dark viewport.
-    val christmasActive by ThemePreferences.christmasThemeFlow.collectAsStateWithLifecycle()
+    val style by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
+    val classic = style == ThemeStyle.CLASSIC
     val colorScheme = when {
-        christmasActive ->
+        style == ThemeStyle.LIQUID_GLASS ->
+            if (darkTheme) LiquidDarkColorScheme else LiquidLightColorScheme
+        style == ThemeStyle.FROSTED_GLASS ->
+            if (darkTheme) GlassDarkColorScheme else GlassLightColorScheme
+        style == ThemeStyle.CHRISTMAS ->
             if (darkTheme) ChristmasDarkColorScheme else ChristmasLightColorScheme
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
@@ -197,7 +205,9 @@ fun KAnimeTheme(
     }
 
     val windowSize = rememberKanimeWindowSize()
-    val reducedMotion = rememberReduceMotion()
+    val tier = DevicePerformanceTier.tier(LocalContext.current)
+    val lowPowerDevice = tier == PerformanceTier.LOW
+    val reducedMotion = rememberReduceMotion() || lowPowerDevice
 
     val view = LocalView.current
     if (updateSystemBars && !view.isInEditMode) {
@@ -212,18 +222,21 @@ fun KAnimeTheme(
         }
     }
 
-    val appContext = LocalContext.current
-    val lowPowerDevice = DevicePerformanceTier.isLowTier(appContext)
     CompositionLocalProvider(
         LocalWindowSizeClass provides windowSize,
         LocalReducedMotion provides reducedMotion,
         LocalLowPowerDevice provides lowPowerDevice,
-        LocalChristmasTheme provides christmasActive
+        LocalClassicTheme provides classic,
+        LocalChristmasTheme provides (style == ThemeStyle.CHRISTMAS),
+        LocalGlassTheme provides (style == ThemeStyle.FROSTED_GLASS || style == ThemeStyle.LIQUID_GLASS),
+        LocalLiquidGlass provides (style == ThemeStyle.LIQUID_GLASS)
     ) {
+        // Keep one composition when switching styles so navigation and scroll state survive.
         MaterialTheme(
+            motionScheme = kanimeMotionScheme(tier, reducedMotion, classic),
             colorScheme = colorScheme,
-            typography = Typography,
-            shapes = KanimeShapes,
+            typography = if (classic) ClassicTypography else Typography,
+            shapes = if (classic) ClassicShapes else KanimeShapes,
             content = content
         )
     }

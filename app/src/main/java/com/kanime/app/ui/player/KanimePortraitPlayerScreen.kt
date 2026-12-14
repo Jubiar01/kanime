@@ -9,10 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -53,7 +51,6 @@ import com.kanime.app.R
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.ui.components.EpisodeActionsSheet
 import com.kanime.app.ui.components.EpisodeCountdownChip
-import com.kanime.app.ui.components.KanimeSlider
 import com.kanime.app.ui.components.RevealEpisodeButton
 import com.kanime.app.ui.components.UpcomingEpisodeCountdownCard
 import com.kanime.app.ui.theme.GeistFontFamily
@@ -97,7 +94,9 @@ data class KanimePlayerUiState(
     val totalEpisodes: Int? = null,
     val animeDuration: String = "",
     val animeStudio: String = "",
-    val isUpcomingSeries: Boolean = false
+    val isUpcomingSeries: Boolean = false,
+    val bufferedPositionMs: Long = 0L,
+    val seekSegments: List<LongRange> = emptyList()
 )
 
 /**
@@ -275,6 +274,8 @@ fun KanimePortraitPlayerScreen(
                         isPlaying = state.isPlaying,
                         currentPositionMs = state.currentPositionMs,
                         durationMs = state.durationMs,
+                        bufferedPositionMs = state.bufferedPositionMs,
+                        segments = state.seekSegments,
                         onPlayPauseToggle = onPlayPauseToggle,
                         onRewind10 = onRewind10,
                         onForward10 = onForward10,
@@ -645,23 +646,14 @@ private fun VideoControlsOverlay(
     isPlaying: Boolean,
     currentPositionMs: Long,
     durationMs: Long,
+    bufferedPositionMs: Long,
+    segments: List<LongRange>,
     onPlayPauseToggle: () -> Unit,
     onRewind10: () -> Unit,
     onForward10: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onScrubbingChanged: (Boolean) -> Unit = {}
 ) {
-    val safeDuration = durationMs.coerceAtLeast(1L)
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
-    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
-    DisposableEffect(Unit) {
-        onDispose { latestOnScrubbingChanged(false) }
-    }
-    val liveProgress = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayedProgress = if (isScrubbing) scrubFraction else liveProgress
-    val displayedPositionMs = if (isScrubbing) (scrubFraction * safeDuration).toLong() else currentPositionMs
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -717,51 +709,17 @@ private fun VideoControlsOverlay(
             }
         }
 
-        // Bottom timeline scrubber
-        Row(
+        PlayerSeekBar(
+            positionProvider = { currentPositionMs },
+            durationProvider = { durationMs },
+            bufferedProvider = { bufferedPositionMs },
+            segments = segments,
+            onSeek = onSeekTo,
+            onScrubbingChanged = onScrubbingChanged,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = if (isCompactBox) 10.dp else 14.dp, vertical = if (isCompactBox) 2.dp else 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = formatPlaybackTime(displayedPositionMs),
-                color = Color.White,
-                fontFamily = GeistFontFamily,
-                fontSize = if (isCompactBox) 11.sp else 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-
-            KanimeSlider(
-                value = displayedProgress,
-                onValueChange = { fraction ->
-                    if (!isScrubbing) latestOnScrubbingChanged(true)
-                    isScrubbing = true
-                    scrubFraction = fraction
-                },
-                onValueChangeFinished = {
-                    isScrubbing = false
-                    latestOnScrubbingChanged(false)
-                    onSeekTo((scrubFraction * safeDuration).toLong())
-                },
-                modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                )
-            )
-
-            Text(
-                text = formatPlaybackTime(durationMs),
-                color = Color.White,
-                fontFamily = GeistFontFamily,
-                fontSize = if (isCompactBox) 11.sp else 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
+                .padding(horizontal = if (isCompactBox) 10.dp else 14.dp, vertical = if (isCompactBox) 2.dp else 6.dp)
+        )
     }
 }
 
@@ -1096,13 +1054,6 @@ private fun formatPortraitEpisodeHeading(episodeNumber: Int, rawTitle: String): 
         trimmed.equals("Episode 0$episodeNumber", ignoreCase = true) ||
         trimmed.equals("Ep $episodeNumber", ignoreCase = true)
     return if (isRedundant) "Episode $episodeNumber" else "Ep $episodeNumber • $trimmed"
-}
-
-private fun formatPlaybackTime(ms: Long): String {
-    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    return "%02d:%02d".format(minutes, seconds)
 }
 
 private fun trimSpeed(speed: Float): String {

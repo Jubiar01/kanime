@@ -88,6 +88,7 @@ class UxAndOfflinePlayerUiTest {
     }
 
     @Test
+    @Config(qualifiers = "en-w411dp-h891dp-mdpi")
     fun homeWithFeedAndWatchHistoryDisplaysContinueWatchingSection() {
         val sample = AnimeRepository.sampleAnimes.first()
         val history = listOf(

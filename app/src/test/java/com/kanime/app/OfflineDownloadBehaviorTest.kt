@@ -2,6 +2,8 @@ package com.kanime.app
 
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import android.net.Uri
@@ -9,6 +11,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.DownloadIds
 import com.kanime.app.data.model.Episode
 import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.model.HomeSection
@@ -38,6 +41,29 @@ class OfflineDownloadBehaviorTest {
         WatchHistoryStore.init(context)
         WatchHistoryStore.clearHistory()
         viewModel = AnimeViewModel()
+    }
+
+    @Test
+    fun detailDownloadIndexPreservesSourcePriorityAndExcludesOtherSeries() {
+        fun download(source: String, anime: String, episode: Int, state: Int): Download {
+            val id = DownloadIds.forEpisode(source, anime, episode)
+            val request = DownloadRequest.Builder(id, Uri.parse("https://example.org/video.mp4")).build()
+            return Download(request, state, 0L, 0L, 100L, 0, Download.FAILURE_REASON_NONE)
+        }
+        val all = listOf(
+            download("a", "title", 1, Download.STATE_DOWNLOADING),
+            download("b", "title", 1, Download.STATE_COMPLETED),
+            download("a", "title", 2, Download.STATE_QUEUED),
+            download("b", "title", 2, Download.STATE_DOWNLOADING),
+            download("a", "other", 3, Download.STATE_COMPLETED)
+        ).associateBy { it.request.id }
+        val indexed = DownloadEngine.downloadsByEpisode(all, "title")
+        assertEquals(setOf(1, 2), indexed.keys)
+        assertEquals(Download.STATE_COMPLETED, indexed[1]?.state)
+        assertEquals(Download.STATE_DOWNLOADING, indexed[2]?.state)
+        indexed.forEach { (number, download) ->
+            assertEquals(DownloadEngine.pickFromDownloads(all, "title", number), download)
+        }
     }
 
     @Test

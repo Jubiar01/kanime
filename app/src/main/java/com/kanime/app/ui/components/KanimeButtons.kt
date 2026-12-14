@@ -18,11 +18,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -33,9 +38,9 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -49,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,7 +64,9 @@ import androidx.compose.ui.unit.sp
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KanimeMotion
+import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.LocalClassicTheme
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -67,17 +75,6 @@ import com.kanime.app.ui.theme.PillShape
 object KanimeButtonDefaults {
     val Shape: Shape = PillShape
     val IconButtonSize = 40.dp
-    val MinWidth = 64.dp
-
-    @Composable
-    fun minHeight(): Dp {
-        val window = LocalWindowSizeClass.current
-        return when {
-            window.isCompactWidth -> 42.dp
-            window.widthSizeClass == KanimeWindowWidthSizeClass.Expanded -> 48.dp
-            else -> 44.dp
-        }
-    }
 
     @Composable
     fun filledPadding(): PaddingValues {
@@ -96,78 +93,89 @@ object KanimeButtonDefaults {
         val horizontal = if (window.isCompactWidth) 10.dp else 14.dp
         return PaddingValues(horizontal = horizontal, vertical = 8.dp)
     }
-
-    @Composable
-    fun labelStyle() = MaterialTheme.typography.labelLarge.copy(
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.1.sp
-    )
 }
 
-@Composable
-private fun rememberPressScale(
-    source: MutableInteractionSource,
-    enabled: Boolean,
-    pressedScale: Float
-): State<Float> {
-    val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
-    val pressed by source.collectIsPressedAsState()
-    return animateFloatAsState(
-        targetValue = if (!reducedMotion && enabled && pressed) pressedScale else 1f,
-        animationSpec = KanimeMotion.pressSpring(),
-        label = "KanimePressScale"
-    )
-}
-
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun KanimeButtonBase(
     onClick: () -> Unit,
     modifier: Modifier,
     enabled: Boolean,
     shape: Shape,
-    containerColor: Color,
-    containerBrush: Brush?,
-    contentColor: Color,
+    colors: ButtonColors,
     border: BorderStroke?,
     contentPadding: PaddingValues,
     interactionSource: MutableInteractionSource?,
-    content: @Composable RowScope.() -> Unit
+    content: @Composable RowScope.() -> Unit,
+    classicGradient: Boolean = false
 ) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale by rememberPressScale(source, enabled, 0.97f)
-    val minHeight = KanimeButtonDefaults.minHeight()
-    val useBrush = containerBrush != null && enabled
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .semantics { role = Role.Button },
-        shape = shape,
-        color = if (useBrush) Color.Transparent else containerColor,
-        contentColor = contentColor,
-        border = border,
-        interactionSource = source
-    ) {
-        ProvideTextStyle(KanimeButtonDefaults.labelStyle()) {
-            Row(
-                modifier = Modifier
-                    .then(if (useBrush && containerBrush != null) Modifier.background(containerBrush) else Modifier)
-                    .defaultMinSize(
-                        minWidth = KanimeButtonDefaults.MinWidth,
-                        minHeight = minHeight
-                    )
-                    .padding(contentPadding),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-                content = content
-            )
+    if (LocalClassicTheme.current) {
+        val window = LocalWindowSizeClass.current
+        val minHeight = when {
+            window.isCompactWidth -> 42.dp
+            window.widthSizeClass == KanimeWindowWidthSizeClass.Expanded -> 48.dp
+            else -> 44.dp
         }
+        val source = interactionSource ?: remember { MutableInteractionSource() }
+        val gradient = if (enabled && classicGradient) remember(colors.containerColor) {
+            Brush.verticalGradient(listOf(lerp(colors.containerColor, Color.White, 0.14f), colors.containerColor))
+        } else null
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier.minimumInteractiveComponentSize()
+                .kanimePressScale(source, 0.97f)
+                .semantics { role = Role.Button },
+            shape = shape,
+            color = when {
+                !enabled -> colors.disabledContainerColor
+                gradient != null -> Color.Transparent
+                else -> colors.containerColor
+            },
+            contentColor = if (enabled) colors.contentColor else colors.disabledContentColor,
+            border = border ?: if (gradient != null) remember {
+                BorderStroke(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.Transparent)))
+            } else null,
+            interactionSource = source
+        ) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                Row(
+                    modifier = Modifier
+                        .then(if (gradient != null) Modifier.background(gradient) else Modifier)
+                        .defaultMinSize(minWidth = 64.dp, minHeight = minHeight)
+                        .padding(contentPadding),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content
+                )
+            }
+        }
+    } else if (LocalReducedMotion.current || LocalLowPowerDevice.current || shape != PillShape) {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            shape = shape,
+            colors = colors,
+            elevation = null,
+            border = border,
+            contentPadding = contentPadding,
+            interactionSource = interactionSource,
+            content = content
+        )
+    } else {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            shapes = ButtonDefaults.shapes(),
+            colors = colors,
+            elevation = null,
+            border = border,
+            contentPadding = contentPadding,
+            interactionSource = interactionSource,
+            content = content
+        )
     }
 }
 
@@ -183,37 +191,11 @@ fun KanimeFilledButton(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val disabledContainer = scheme.onSurface.copy(alpha = 0.12f)
-    val disabledContent = scheme.onSurface.copy(alpha = 0.38f)
-    val brush = if (colors == null) {
-        Brush.verticalGradient(listOf(lerp(scheme.primary, Color.White, 0.14f), scheme.primary))
-    } else null
-    val resolvedBorder = border ?: if (colors == null && enabled) {
-        BorderStroke(
-            1.dp,
-            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.Transparent))
-        )
-    } else null
-
     KanimeButtonBase(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        containerColor = when {
-            !enabled -> colors?.disabledContainerColor ?: disabledContainer
-            else -> colors?.containerColor ?: scheme.primary
-        },
-        containerBrush = brush,
-        contentColor = when {
-            !enabled -> colors?.disabledContentColor ?: disabledContent
-            else -> colors?.contentColor ?: scheme.onPrimary
-        },
-        border = resolvedBorder,
-        contentPadding = contentPadding,
-        interactionSource = interactionSource,
-        content = content
+        onClick, modifier, enabled, shape,
+        colors ?: ButtonDefaults.buttonColors(),
+        border, contentPadding, interactionSource, content,
+        classicGradient = colors == null
     )
 }
 
@@ -229,25 +211,13 @@ fun KanimeTonalButton(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     KanimeButtonBase(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        containerColor = when {
-            !enabled -> colors?.disabledContainerColor ?: scheme.onSurface.copy(alpha = 0.12f)
-            else -> colors?.containerColor ?: scheme.secondaryContainer
-        },
-        containerBrush = null,
-        contentColor = when {
-            !enabled -> colors?.disabledContentColor ?: scheme.onSurface.copy(alpha = 0.38f)
-            else -> colors?.contentColor ?: scheme.onSecondaryContainer
-        },
-        border = border ?: BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
-        contentPadding = contentPadding,
-        interactionSource = interactionSource,
-        content = content
+        onClick, modifier, enabled, shape,
+        colors ?: ButtonDefaults.filledTonalButtonColors(),
+        border ?: if (LocalClassicTheme.current) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        } else null,
+        contentPadding, interactionSource, content
     )
 }
 
@@ -263,25 +233,14 @@ fun KanimeOutlinedButton(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     KanimeButtonBase(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        containerColor = Color.Transparent,
-        containerBrush = null,
-        contentColor = when {
-            !enabled -> colors?.disabledContentColor ?: scheme.onSurface.copy(alpha = 0.38f)
-            else -> colors?.contentColor ?: scheme.primary
-        },
-        border = border ?: BorderStroke(
-            1.25.dp,
-            if (enabled) scheme.outline.copy(alpha = 0.6f) else scheme.onSurface.copy(alpha = 0.12f)
-        ),
-        contentPadding = contentPadding,
-        interactionSource = interactionSource,
-        content = content
+        onClick, modifier, enabled, shape,
+        colors ?: ButtonDefaults.outlinedButtonColors(),
+        border ?: if (LocalClassicTheme.current) {
+            val scheme = MaterialTheme.colorScheme
+            BorderStroke(1.25.dp, if (enabled) scheme.outline.copy(alpha = 0.6f) else scheme.onSurface.copy(alpha = 0.12f))
+        } else ButtonDefaults.outlinedButtonBorder(enabled),
+        contentPadding, interactionSource, content
     )
 }
 
@@ -296,23 +255,104 @@ fun KanimeTextButton(
     interactionSource: MutableInteractionSource? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
     KanimeButtonBase(
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = shape,
-        containerColor = Color.Transparent,
-        containerBrush = null,
-        contentColor = when {
-            !enabled -> colors?.disabledContentColor ?: scheme.onSurface.copy(alpha = 0.38f)
-            else -> colors?.contentColor ?: scheme.primary
-        },
-        border = null,
-        contentPadding = contentPadding,
-        interactionSource = interactionSource,
-        content = content
+        onClick, modifier, enabled, shape,
+        colors ?: ButtonDefaults.textButtonColors(),
+        null, contentPadding, interactionSource, content
     )
+}
+
+/** Classic uses separate filter chips. Other styles use a connected single-choice group. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun <T> KanimeChoiceGroup(
+    options: List<T>,
+    selectedOption: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    equalWidths: Boolean = false,
+    icon: ((T) -> ImageVector)? = null,
+    iconTint: (T) -> IconTint = { IconTint.TEAL },
+    label: @Composable (T) -> String
+) {
+    val classic = LocalClassicTheme.current
+    Row(
+        modifier = modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (classic) KanimeSpacing.sm else ButtonGroupDefaults.ConnectedSpaceBetween
+        ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEachIndexed { index, option ->
+            val checked = option == selectedOption
+            if (classic) {
+                KanimeFilterChip(
+                    label = label(option),
+                    leadingIcon = icon?.invoke(option),
+                    iconTint = iconTint(option),
+                    selected = checked,
+                    onClick = { onSelect(option) }
+                )
+                return@forEachIndexed
+            }
+            val shapes = when (index) {
+                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            ToggleButton(
+                checked = checked,
+                onCheckedChange = { if (it) onSelect(option) },
+                shapes = shapes,
+                modifier = Modifier
+                    .then(if (equalWidths) Modifier.weight(1f) else Modifier)
+                    .semantics {
+                        role = Role.RadioButton
+                        selected = checked
+                    },
+                contentPadding = PaddingValues(horizontal = if (equalWidths) 6.dp else 12.dp, vertical = 10.dp)
+            ) {
+                if (icon != null) {
+                    Icon(icon(option), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    label(option),
+                    style = if (checked) MaterialTheme.typography.labelLargeEmphasized
+                        else MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun Modifier.kanimePressScale(source: MutableInteractionSource, pressedScale: Float): Modifier {
+    if (LocalReducedMotion.current || LocalLowPowerDevice.current) return this
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = if (LocalClassicTheme.current) KanimeMotion.pressSpring() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "KanimePressScale"
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun kanimeStateColor(targetValue: Color, label: String): Color {
+    if (LocalReducedMotion.current || LocalLowPowerDevice.current) return targetValue
+    return animateColorAsState(
+        targetValue = targetValue,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = label
+    ).value
 }
 
 @Composable
@@ -327,7 +367,6 @@ private fun KanimeIconButtonBase(
     content: @Composable () -> Unit
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
-    val scale by rememberPressScale(source, enabled, 0.9f)
 
     Surface(
         onClick = onClick,
@@ -335,10 +374,7 @@ private fun KanimeIconButtonBase(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(KanimeButtonDefaults.IconButtonSize)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .kanimePressScale(source, 0.9f)
             .semantics { role = Role.Button },
         shape = CircleShape,
         color = containerColor,
@@ -427,17 +463,16 @@ fun KanimeControlChip(
 ) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val scale by rememberPressScale(source, enabled, 0.95f)
-    val background by animateColorAsState(
+    val background = kanimeStateColor(
         targetValue = if (active) activeContainerColor else containerColor,
         label = "ControlChipBackground"
     )
-    val foreground by animateColorAsState(
+    val foreground = kanimeStateColor(
         targetValue = if (active) activeContentColor else contentColor,
         label = "ControlChipForeground"
     )
     val resolvedForeground = if (enabled) foreground else foreground.copy(alpha = 0.42f)
-    val outline by animateColorAsState(
+    val outline = kanimeStateColor(
         targetValue = when {
             !bordered -> Color.Transparent
             active -> activeContentColor.copy(alpha = 0.24f)
@@ -451,12 +486,9 @@ fun KanimeControlChip(
         enabled = enabled,
         modifier = modifier
             .heightIn(min = height)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .kanimePressScale(source, 0.95f)
             .semantics { role = if (showChevron) Role.DropdownList else Role.Button },
-        shape = CircleShape,
+        shape = if (!LocalClassicTheme.current && active) MaterialTheme.shapes.small else CircleShape,
         color = background,
         contentColor = resolvedForeground,
         border = if (bordered) BorderStroke(1.dp, outline) else null,
@@ -521,12 +553,11 @@ fun KanimePillChip(
     selectedContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
 ) {
     val source = remember { MutableInteractionSource() }
-    val scale by rememberPressScale(source, enabled, 0.95f)
-    val background by animateColorAsState(
+    val background = kanimeStateColor(
         targetValue = if (selected) selectedContainerColor else containerColor,
         label = "PillChipBackground"
     )
-    val foreground by animateColorAsState(
+    val foreground = kanimeStateColor(
         targetValue = if (selected) selectedContentColor else contentColor,
         label = "PillChipForeground"
     )
@@ -536,12 +567,9 @@ fun KanimePillChip(
         enabled = enabled,
         modifier = modifier
             .heightIn(min = if (compact) 32.dp else 38.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .kanimePressScale(source, 0.95f)
             .semantics { role = Role.Button },
-        shape = CircleShape,
+        shape = if (!LocalClassicTheme.current && selected) MaterialTheme.shapes.small else CircleShape,
         color = background,
         contentColor = foreground,
         interactionSource = source
@@ -590,7 +618,6 @@ fun KanimeChoiceChip(
 ) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val scale by rememberPressScale(source, enabled, 0.96f)
     val resolvedLeading: (@Composable () -> Unit)? = leadingIcon ?: if (selected && showCheck) {
         {
             Icon(
@@ -616,7 +643,7 @@ fun KanimeChoiceChip(
         },
         leadingIcon = resolvedLeading,
         trailingIcon = trailingIcon,
-        shape = shape,
+        shape = if (!LocalClassicTheme.current && selected && shape == PillShape) MaterialTheme.shapes.small else shape,
         colors = colors ?: FilterChipDefaults.filterChipColors(
             containerColor = scheme.surfaceContainerHigh,
             labelColor = scheme.onSurface,
@@ -635,9 +662,6 @@ fun KanimeChoiceChip(
         interactionSource = source,
         modifier = modifier
             .heightIn(min = 40.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .kanimePressScale(source, 0.96f)
     )
 }

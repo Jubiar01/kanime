@@ -54,14 +54,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -81,16 +79,13 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -107,7 +102,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -175,6 +169,7 @@ import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.rememberBoundedImageRequest
 import com.kanime.app.ui.viewmodel.AnimeUiState
 import com.kanime.app.ui.viewmodel.AnimeViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 internal sealed interface SourceAvailabilityState {
@@ -190,9 +185,8 @@ internal sealed interface SourceAvailabilityState {
 }
 
 private data class CachedPluginLookup(
-    val episodes: List<Episode>?,
-    val availability: SourceAvailabilityState,
-    val checkedTitles: Set<String>
+    val episodes: List<Episode>,
+    val availability: SourceAvailabilityState.Available
 )
 
 private fun openExternalUrl(context: Context, url: String) {
@@ -233,7 +227,6 @@ fun DetailScreen(
         }
     }
 
-    var pluginEpisodes by remember(anime.id) { mutableStateOf<List<Episode>?>(null) }
     val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
     val activeSourceId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
@@ -252,19 +245,26 @@ fun DetailScreen(
     }
 
     val pluginLookupCache = remember(anime.id) { mutableMapOf<String, CachedPluginLookup>() }
+    var pluginEpisodes by remember(anime.id, activePlugin?.id) { mutableStateOf<List<Episode>?>(null) }
+    var refreshRequest by remember(anime.id) { mutableIntStateOf(0) }
+
+    fun refreshPlugin() {
+        activePlugin?.let { pluginLookupCache.remove(it.id) }
+        refreshRequest++
+    }
 
     // Offline downloads: episode cards reflect per-episode download state live.
     val downloads by DownloadEngine.downloads.collectAsStateWithLifecycle()
     val pendingDownloadIds by DownloadEngine.pendingEpisodeIds.collectAsStateWithLifecycle()
     var deleteConfirmEpisode by remember(anime.id) { mutableStateOf<Int?>(null) }
     val isOfflineDownloadsOnly = uiState.isOfflineDownloadsOnly
-    val downloadedEpisodes = remember(downloads, anime.id, anime.episodeList, anime.bannerUrl, anime.coverUrl) {
-        DownloadEngine.completedEpisodesForAnime(
-            downloadsMap = downloads,
-            animeId = anime.id,
-            metadataEpisodes = anime.episodeList,
-            fallbackThumbnail = anime.bannerUrl.ifBlank { anime.coverUrl },
-        )
+    val downloadsByEpisode = remember(downloads, anime.id) {
+        DownloadEngine.downloadsByEpisode(downloads, anime.id)
+    }
+    val pendingNumbers = remember(pendingDownloadIds, anime.id) {
+        pendingDownloadIds.mapNotNullTo(mutableSetOf()) { id ->
+            DownloadIds.parse(id)?.takeIf { it.animeId == anime.id }?.episodeNumber
+        }
     }
 
     fun requestEpisodeDownload(episode: Episode, retrying: Boolean = false) {
@@ -299,7 +299,7 @@ fun DetailScreen(
     }
 
     fun handleDownloadTap(episode: Episode, download: Download?) {
-        val pending = DownloadEngine.isEpisodePending(pendingDownloadIds, anime.id, episode.episodeNumber)
+        val pending = episode.episodeNumber in pendingNumbers
         when {
             pending && (download == null || download.state == Download.STATE_FAILED) ->
                 showFeedback(
@@ -335,19 +335,16 @@ fun DetailScreen(
         }
     }
 
-    var sourceAvailability by remember(anime.id) {
+    var sourceAvailability by remember(anime.id, activePlugin?.id) {
         mutableStateOf<SourceAvailabilityState>(
             SourceAvailabilityState.Checking(activePlugin?.name ?: "Source")
         )
     }
 
-    var showSourceSheet by remember { mutableStateOf(false) }
+    var showSourceSheet by remember(anime.id) { mutableStateOf(false) }
 
-    suspend fun fetchPluginEpisodes(forceRefresh: Boolean = false) {
-        val currentPlugin = availablePlugins.firstOrNull { it.id == activeSourceId }
-            ?: availablePlugins.firstOrNull { it.isInstalled && it.isEnabled }
-            ?: availablePlugins.firstOrNull()
-
+    suspend fun fetchPluginEpisodes() {
+        val currentPlugin = activePlugin
         if (currentPlugin == null || !currentPlugin.isInstalled) {
             pluginEpisodes = null
             sourceAvailability = SourceAvailabilityState.NoActivePlugin(
@@ -363,24 +360,15 @@ fun DetailScreen(
             return
         }
 
-        val titleCandidates = listOfNotNull(
-            anime.englishTitle,
-            anime.title,
-            anime.romajiTitle,
-            anime.japaneseTitle
-        ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        val titleSet = titleCandidates.toSet()
-
-        if (forceRefresh) {
-            pluginLookupCache.remove(currentPlugin.id)
-        } else {
-            val cached = pluginLookupCache[currentPlugin.id]
-            if (cached != null && cached.availability is SourceAvailabilityState.Available) {
-                pluginEpisodes = cached.episodes
-                sourceAvailability = cached.availability
-                return
-            }
+        pluginLookupCache[currentPlugin.id]?.let { cached ->
+            pluginEpisodes = cached.episodes
+            sourceAvailability = cached.availability
+            return
         }
+
+        val titleCandidates = listOfNotNull(
+            anime.englishTitle, anime.title, anime.romajiTitle, anime.japaneseTitle
+        ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
         pluginEpisodes = null
         sourceAvailability = SourceAvailabilityState.Checking(currentPlugin.name)
@@ -412,8 +400,7 @@ fun DetailScreen(
                 sourceAvailability = availState
                 pluginLookupCache[currentPlugin.id] = CachedPluginLookup(
                     episodes = mapped,
-                    availability = availState,
-                    checkedTitles = titleSet
+                    availability = availState
                 )
             } else {
                 val otherInstalled = availablePlugins.filter {
@@ -421,8 +408,7 @@ fun DetailScreen(
                 }
                 val verifiedAlts = mutableListOf<AnimeSourcePlugin>()
                 for (alt in otherInstalled) {
-                    val altCached = pluginLookupCache[alt.id]
-                    if (altCached != null && altCached.availability is SourceAvailabilityState.Available) {
+                    if (alt.id in pluginLookupCache) {
                         verifiedAlts.add(alt)
                         continue
                     }
@@ -448,6 +434,8 @@ fun DetailScreen(
                 pluginEpisodes = null
                 sourceAvailability = unavailState
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             e.printStackTrace()
             val otherInstalled = availablePlugins.filter {
@@ -466,6 +454,7 @@ fun DetailScreen(
     LaunchedEffect(
         anime.id,
         isOfflineDownloadsOnly,
+        refreshRequest,
         activePlugin?.id,
         activePlugin?.isInstalled,
         activePlugin?.isEnabled,
@@ -475,7 +464,7 @@ fun DetailScreen(
         anime.japaneseTitle
     ) {
         if (isOfflineDownloadsOnly) return@LaunchedEffect
-        fetchPluginEpisodes(forceRefresh = false)
+        fetchPluginEpisodes()
     }
 
     // Each loader cancels the previous extras job, so the second one waits for the first to finish.
@@ -519,9 +508,20 @@ fun DetailScreen(
             } else pEp
         }
     }
-    val displayEpisodes = remember(isOfflineDownloadsOnly, downloadedEpisodes, onlineEpisodes) {
-        if (isOfflineDownloadsOnly) downloadedEpisodes else onlineEpisodes
-    }
+    val needsOfflineEpisodes = isOfflineDownloadsOnly ||
+        sourceAvailability is SourceAvailabilityState.Unavailable ||
+        sourceAvailability is SourceAvailabilityState.NoActivePlugin
+    val downloadedEpisodes = if (needsOfflineEpisodes) {
+        remember(downloads, anime.id, anime.episodeList, anime.bannerUrl, anime.coverUrl) {
+            DownloadEngine.completedEpisodesForAnime(
+                downloadsMap = downloads,
+                animeId = anime.id,
+                metadataEpisodes = anime.episodeList,
+                fallbackThumbnail = anime.bannerUrl.ifBlank { anime.coverUrl }
+            )
+        }
+    } else emptyList()
+    val displayEpisodes = if (isOfflineDownloadsOnly) downloadedEpisodes else onlineEpisodes
     val effectiveSourceAvailability = if (isOfflineDownloadsOnly) {
         SourceAvailabilityState.Available(
             pluginName = context.getString(R.string.detail_offline_mode_title),
@@ -535,14 +535,7 @@ fun DetailScreen(
     } else {
         activeSourceShortName
     }
-    val downloadedFallbackEpisodes = if (!isOfflineDownloadsOnly &&
-        (effectiveSourceAvailability is SourceAvailabilityState.Unavailable ||
-            effectiveSourceAvailability is SourceAvailabilityState.NoActivePlugin)
-    ) {
-        downloadedEpisodes
-    } else {
-        emptyList()
-    }
+    val downloadedFallbackEpisodes = if (isOfflineDownloadsOnly) emptyList() else downloadedEpisodes
 
     fun requestDownloadAllEpisodes() {
         val plugin = activePlugin
@@ -635,8 +628,12 @@ fun DetailScreen(
         sourceAvailability = effectiveSourceAvailability,
         activeSourceShortName = effectiveSourceShortName,
         availablePlugins = availablePlugins,
-        activeSourceId = activeSourceId,
+        activeSourceId = activePlugin?.id.orEmpty(),
         showSourceSheet = showSourceSheet,
+        onManagePlugins = {
+            showSourceSheet = false
+            viewModel.openPlugins()
+        },
         onShowSourceSheet = { showSourceSheet = it },
         showCharacterSheet = uiState.showCharacterSheet,
         isLoadingCharacter = uiState.isLoadingCharacter,
@@ -648,7 +645,7 @@ fun DetailScreen(
                 viewModel.exitOfflineDownloadsMode()
             } else {
                 viewModel.refreshSelectedAnime()
-                coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
+                refreshPlugin()
             }
         },
         onToggleWatchlist = {
@@ -711,13 +708,8 @@ fun DetailScreen(
         },
         episodeProgress = episodeProgress,
         resumeTarget = resumeTarget,
-        downloadForEpisode = { epNumber ->
-            // Reading the collected `downloads` state here subscribes episode items to live updates.
-            DownloadEngine.pickFromDownloads(downloads, anime.id, epNumber)
-        },
-        isDownloadPending = { epNumber ->
-            DownloadEngine.isEpisodePending(pendingDownloadIds, anime.id, epNumber)
-        },
+        downloadForEpisode = { downloadsByEpisode[it] },
+        isDownloadPending = { it in pendingNumbers },
         onDownloadTap = { ep, download -> handleDownloadTap(ep, download) },
         onDownloadAllEpisodes = { requestDownloadAllEpisodes() },
         inlinePlayerSlots = inlinePlayerSlots,
@@ -726,7 +718,7 @@ fun DetailScreen(
         onViewAllEpisodes = { viewModel.exitOfflineDownloadsMode() },
         onCountdownElapsed = {
             viewModel.refreshNextAiringForSelected()
-            coroutineScope.launch { fetchPluginEpisodes(forceRefresh = true) }
+            refreshPlugin()
         }
     )
 }
@@ -772,13 +764,16 @@ internal fun DetailScreenContent(
     inlinePlayerSlots: InlinePlayerSlots? = null,
     isOfflineDownloadsOnly: Boolean = false,
     downloadedFallbackEpisodes: List<Episode> = emptyList(),
-    onViewAllEpisodes: () -> Unit = {}
+    onViewAllEpisodes: () -> Unit = {},
+    onManagePlugins: () -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
     val lowPowerDevice = LocalLowPowerDevice.current
     var isSynopsisExpanded by remember(anime.id) { mutableStateOf(false) }
     val compactListState = rememberLazyListState()
-    LaunchedEffect(anime.id) { compactListState.scrollToItem(0) }
+    val splitPane = windowSize.useTwoPaneDetail || (inlinePlayerSlots != null && windowSize.isLandscape)
+    val episodeListState = if (splitPane) rememberLazyListState() else compactListState
+    LaunchedEffect(anime.id, splitPane) { episodeListState.scrollToItem(0) }
     val topBarScrimAlpha = remember(compactListState) {
         derivedStateOf {
             if (compactListState.firstVisibleItemIndex > 0) 0.92f
@@ -793,7 +788,7 @@ internal fun DetailScreenContent(
         val targetEp = playingEpisodeNumber ?: resumeTarget?.episode?.episodeNumber
         if (targetEp != null) displayEpisodes.indexOfFirst { it.episodeNumber == targetEp } else -1
     }
-    var episodeWindowLimit by remember(anime.id, displayEpisodes.size, episodePageSize) {
+    var episodeWindowLimit by remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
         val initial = if (displayEpisodes.size <= episodePageSize) {
             displayEpisodes.size
         } else {
@@ -802,21 +797,20 @@ internal fun DetailScreenContent(
         }
         mutableIntStateOf(initial)
     }
-    val loadMoreEpisodes: () -> Unit = remember(displayEpisodes.size, episodePageSize) {
+    val loadMoreEpisodes: () -> Unit = remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
         {
             episodeWindowLimit = (episodeWindowLimit + episodePageSize).coerceAtMost(displayEpisodes.size)
         }
     }
-    LaunchedEffect(compactListState, displayEpisodes.size, selectedTab, windowSize.useTwoPaneDetail) {
-        if (windowSize.useTwoPaneDetail || selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
+    // Only observe the list that is on screen, and emit on crossing the prefetch threshold.
+    LaunchedEffect(episodeListState, selectedTab, loadMoreEpisodes) {
+        if (selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
         snapshotFlow {
-            val info = compactListState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 6 && episodeWindowLimit < displayEpisodes.size) {
-                loadMoreEpisodes()
-            }
+            val info = episodeListState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= 0 && last >= info.totalItemsCount - 6
+        }.collect { nearEnd ->
+            if (nearEnd && episodeWindowLimit < displayEpisodes.size) loadMoreEpisodes()
         }
     }
 
@@ -885,11 +879,11 @@ internal fun DetailScreenContent(
                 ) {
                     DetailTabBar(
                         selectedTab = selectedTab,
-                        episodeCount = displayEpisodes.size,
                         onSelectTab = onSelectTab
                     )
                     Spacer(modifier = Modifier.height(KanimeSpacing.md))
                     LazyColumn(
+                        state = episodeListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 48.dp),
                         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
@@ -917,6 +911,8 @@ internal fun DetailScreenContent(
                             onCountdownElapsed = onCountdownElapsed,
                             horizontalPadding = 0.dp,
                             playingEpisodeNumber = playingEpisodeNumber,
+                            episodeWindowLimit = episodeWindowLimit,
+                            onLoadMoreEpisodes = loadMoreEpisodes,
                             isOfflineDownloadsOnly = isOfflineDownloadsOnly,
                             downloadedFallbackEpisodes = downloadedFallbackEpisodes,
                             onViewAllEpisodes = onViewAllEpisodes
@@ -1017,25 +1013,11 @@ internal fun DetailScreenContent(
                     ) {
                         DetailTabBar(
                             selectedTab = selectedTab,
-                            episodeCount = displayEpisodes.size,
                             onSelectTab = onSelectTab
                         )
                         Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-                        val twoPaneListState = rememberLazyListState()
-                        LaunchedEffect(twoPaneListState, displayEpisodes.size, selectedTab) {
-                            if (selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
-                            snapshotFlow {
-                                val info = twoPaneListState.layoutInfo
-                                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                lastVisible to info.totalItemsCount
-                            }.collect { (lastVisible, total) ->
-                                if (total > 0 && lastVisible >= total - 6 && episodeWindowLimit < displayEpisodes.size) {
-                                    loadMoreEpisodes()
-                                }
-                            }
-                        }
                         LazyColumn(
-                            state = twoPaneListState,
+                            state = episodeListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 32.dp),
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
@@ -1163,14 +1145,13 @@ internal fun DetailScreenContent(
                                 }
                             }
 
-                            DetailMetaChips(anime, displayEpisodes, sourceAvailability, activeSourceShortName, { onShowSourceSheet(true) })
+                            DetailMetaChips(anime, displayEpisodes)
                             DetailLoadingBar(isLoadingDetails)
                             DetailSynopsis(anime, isSynopsisExpanded, { isSynopsisExpanded = !isSynopsisExpanded }, collapsedLines = 2)
                             DetailGenreRow(anime)
 
                             DetailTabBar(
                                 selectedTab = selectedTab,
-                                episodeCount = displayEpisodes.size,
                                 onSelectTab = onSelectTab
                             )
                         }
@@ -1250,7 +1231,6 @@ internal fun DetailScreenContent(
 
                             DetailTabBar(
                                 selectedTab = selectedTab,
-                                episodeCount = displayEpisodes.size,
                                 onSelectTab = onSelectTab
                             )
                             Spacer(modifier = Modifier.height(KanimeSpacing.xs))
@@ -1370,12 +1350,14 @@ internal fun DetailScreenContent(
         }
 
         KanimeBottomSheet(
-            visible = showSourceSheet,
+            visible = showSourceSheet && !isOfflineDownloadsOnly,
             onDismiss = { onShowSourceSheet(false) }
         ) {
             SourcePickerSheetBody(
                 availablePlugins = availablePlugins,
                 activeSourceId = activeSourceId,
+                sourceAvailability = sourceAvailability,
+                onManagePlugins = onManagePlugins,
                 onSelectPlugin = onSwitchPlugin,
                 onDismiss = { onShowSourceSheet(false) }
             )
@@ -1453,15 +1435,8 @@ private fun DetailBackdropCard(
 @Composable
 private fun DetailMetaChips(
     anime: Anime,
-    displayEpisodes: List<Episode>,
-    sourceAvailability: SourceAvailabilityState,
-    activeSourceShortName: String,
-    onOpenSourceSheet: () -> Unit
+    displayEpisodes: List<Episode>
 ) {
-    // Concise wrapping metadata pills: Score (tertiary), Status, Countdown, Year · Episodes, Source chip.
-    // Items are centred on each line: the clickable source chip reserves a 48dp touch target while the
-    // static pills and the "Year · Ep" text are ~26dp, so with the default top alignment the source chip
-    // sat visibly lower and the plain text visibly higher than the pills.
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
@@ -1534,58 +1509,7 @@ private fun DetailMetaChips(
             )
         }
 
-        // Compact Source Availability Chip
-        val isUnavailable = sourceAvailability is SourceAvailabilityState.Unavailable ||
-            sourceAvailability is SourceAvailabilityState.NoActivePlugin
-        val sourceBg = if (isUnavailable) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.primaryContainer
-        }
-        val sourceFg = if (isUnavailable) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        }
-        Surface(
-            onClick = onOpenSourceSheet,
-            color = sourceBg,
-            shape = PillShape
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (sourceAvailability is SourceAvailabilityState.Checking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(11.dp),
-                        strokeWidth = 1.6.dp,
-                        color = sourceFg
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (isUnavailable) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = if (isUnavailable) MaterialTheme.colorScheme.error else IconTint.GREEN.color,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                Text(
-                    text = activeSourceShortName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = sourceFg
-                )
-                Icon(
-                    imageVector = Icons.Default.ExpandMore,
-                    contentDescription = stringResource(R.string.detail_choose_source),
-                    tint = IconTint.TEAL.color,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
     }
-
 }
 
 @Composable
@@ -1765,7 +1689,7 @@ private fun DetailHeroMetaAndActions(
             color = MaterialTheme.colorScheme.onBackground
         )
 
-        DetailMetaChips(anime, displayEpisodes, sourceAvailability, activeSourceShortName, onOpenSourceSheet)
+        DetailMetaChips(anime, displayEpisodes)
         DetailLoadingBar(isLoadingDetails)
         DetailActionRow(
             isInWatchlist = isInWatchlist,
@@ -1837,7 +1761,7 @@ private fun DetailCompactHero(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
-                DetailMetaChips(anime, displayEpisodes, sourceAvailability, activeSourceShortName, onOpenSourceSheet)
+                DetailMetaChips(anime, displayEpisodes)
             }
         }
         DetailSynopsis(anime, isSynopsisExpanded, onToggleSynopsis, collapsedLines = 3)
@@ -1854,140 +1778,6 @@ private fun DetailCompactHero(
             roomy = true
         )
         DetailGenreRow(anime)
-    }
-}
-
-@Composable
-private fun DetailTabBar(
-    selectedTab: Int,
-    @Suppress("UNUSED_PARAMETER") episodeCount: Int,
-    onSelectTab: (Int) -> Unit
-) {
-    val labels = listOf(
-        stringResource(R.string.detail_tab_episodes),
-        stringResource(R.string.detail_tab_details),
-        stringResource(R.string.detail_tab_more_info)
-    )
-
-    PrimaryTabRow(
-        selectedTabIndex = selectedTab.coerceIn(0, labels.lastIndex),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.primary,
-        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)) }
-    ) {
-        labels.forEachIndexed { idx, label ->
-            val selected = selectedTab == idx
-            Tab(
-                selected = selected,
-                onClick = { onSelectTab(idx) },
-                text = {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                selectedContentColor = MaterialTheme.colorScheme.primary,
-                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun DetailSourceSelectorBar(
-    activeSourceShortName: String,
-    sourceAvailability: SourceAvailabilityState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val accentBg = MaterialTheme.colorScheme.primaryContainer
-    val accentFg = MaterialTheme.colorScheme.onPrimaryContainer
-
-    KanimeCard(
-        onClick = onClick,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = accentBg,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (sourceAvailability is SourceAvailabilityState.Checking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = accentFg
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Extension,
-                            contentDescription = null,
-                            tint = IconTint.TEAL.color,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.detail_plugin_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-                Text(
-                    text = activeSourceShortName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Surface(
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SwapHoriz,
-                        contentDescription = null,
-                        tint = IconTint.INDIGO.color,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.detail_switch_plugin),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -2655,181 +2445,6 @@ private fun DetailInfoSection(
                     anime.members?.let { InfoRow("Members", "%,d".format(it)) }
                     anime.malId?.let { InfoRow("MAL", it.toString()) }
                     anime.anilistId?.let { InfoRow("AniList", it.toString()) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourcePickerSheetBody(
-    availablePlugins: List<AnimeSourcePlugin>,
-    activeSourceId: String,
-    onSelectPlugin: (AnimeSourcePlugin) -> Unit,
-    onDismiss: (() -> Unit)? = null
-) {
-    var query by remember { mutableStateOf("") }
-    var filterInstalled by remember { mutableStateOf(false) }
-
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.coerceAtLeast(320) * 0.78f).dp
-    val displayed = remember(availablePlugins, query, filterInstalled) {
-        availablePlugins.filter { p ->
-            val matchesQuery = query.isBlank() ||
-                p.name.contains(query, ignoreCase = true) ||
-                p.description.contains(query, ignoreCase = true)
-            val matchesFilter = !filterInstalled || p.isInstalled
-            matchesQuery && matchesFilter
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxSheetHeight)
-            .padding(horizontal = KanimeSpacing.lg)
-    ) {
-        KanimeBottomSheetHeader(
-            title = stringResource(R.string.detail_source_sheet_title),
-            subtitle = "${displayed.size} ${if (displayed.size == 1) "source" else "sources"}",
-            icon = Icons.Default.Extension,
-            onCloseClick = onDismiss
-        )
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-            KanimeFilterChip(
-                label = stringResource(R.string.filter_all),
-                selected = !filterInstalled,
-                onClick = { filterInstalled = false }
-            )
-            KanimeFilterChip(
-                label = stringResource(R.string.plugins_active),
-                selected = filterInstalled,
-                onClick = { filterInstalled = true }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 46.dp),
-            shape = PillShape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = IconTint.TEAL.color,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.detail_source_search_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (query.isNotEmpty()) {
-                    KanimeIconButton(
-                        onClick = { query = "" },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.action_clear),
-                            tint = IconTint.CORAL.color,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(KanimeSpacing.md))
-
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-            contentPadding = PaddingValues(bottom = 24.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-        ) {
-            items(displayed, key = { it.id }) { plugin ->
-                val isActive = activeSourceId == plugin.id
-                Surface(
-                    onClick = { onSelectPlugin(plugin) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isActive) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    border = BorderStroke(
-                        width = if (isActive) 1.dp else 0.8.dp,
-                        color = if (isActive) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f)
-                        }
-                    ),
-                    modifier = Modifier.fillMaxWidth().christmasCardFrame(RoundedCornerShape(16.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = plugin.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (plugin.isInstalled) "v${plugin.version}" else stringResource(R.string.plugins_not_installed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isActive) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                } else if (!plugin.isInstalled) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                        if (isActive) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = IconTint.GREEN.color,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
                 }
             }
         }
