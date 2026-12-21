@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.theme.liquidPanelGlass
+import com.kanime.app.ui.theme.liquidControlColor
+import com.kanime.app.ui.theme.GlassTone
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
@@ -15,6 +18,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -91,6 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -204,6 +210,8 @@ private fun openExternalUrl(context: Context, url: String) {
 @Composable
 fun DetailScreen(
     anime: Anime,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
     viewModel: AnimeViewModel,
     uiState: AnimeUiState,
     onBackClick: () -> Unit,
@@ -211,7 +219,7 @@ fun DetailScreen(
 ) {
     val context = LocalContext.current
     val snackbar = LocalKanimeSnackbar.current
-    var selectedTab by remember(anime.id) { mutableIntStateOf(0) }
+
     val isInWatchlist = uiState.watchlistIds.contains(anime.id)
     val coroutineScope = rememberCoroutineScope()
 
@@ -386,6 +394,7 @@ fun DetailScreen(
                     Episode(
                         id = ep.id,
                         episodeNumber = ep.num.toInt(),
+                        isSpecial = ep.num <= 0 || ep.num % 1.0 != 0.0,
                         title = ep.title,
                         duration = anime.duration,
                         thumbnail = anime.bannerUrl.ifBlank { anime.coverUrl },
@@ -472,13 +481,13 @@ fun DetailScreen(
     LaunchedEffect(selectedTab, anime.id, anime.malId) {
         when (selectedTab) {
             // Details: cast + recommendations
-            1 -> {
+            2 -> {
                 viewModel.loadCharactersForSelected()
                 withTimeoutOrNull(15_000L) { snapshotFlow { latestExtras.charactersLoaded }.first { it } }
                 viewModel.loadMoreForSelected()
             }
             // More Info: media + platforms / links
-            2 -> {
+            3 -> {
                 viewModel.loadMediaForSelected()
                 withTimeoutOrNull(15_000L) { snapshotFlow { latestExtras.mediaLoaded }.first { it } }
                 viewModel.loadMoreForSelected()
@@ -616,15 +625,26 @@ fun DetailScreen(
         )
     }
 
+    val inParty by remember(viewModel) {
+        viewModel.watchTogetherState.map {
+            it.isSessionActive || it.phase is com.kanime.app.data.watchtogether.WatchTogetherPhase.Joining
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.watchTogetherState.value.let {
+        it.isSessionActive || it.phase is com.kanime.app.data.watchtogether.WatchTogetherPhase.Joining
+    })
     DetailScreenContent(
         anime = anime,
+        allowContinuation = uiState.playingEpisode == null && !inParty,
+        requestedChapter = uiState.continuationChapter,
+        requestChapter = viewModel::requestChapter,
         displayEpisodes = displayEpisodes,
         isInWatchlist = isInWatchlist,
         isLoadingDetails = uiState.isLoadingDetails,
         isLoadingExtras = uiState.isLoadingExtras,
         extras = uiState.selectedAnimeExtras,
         selectedTab = selectedTab,
-        onSelectTab = { selectedTab = it },
+        onSelectTab = onSelectTab,
+        onManageManga = { viewModel.openPlugins(manga = true) },
         sourceAvailability = effectiveSourceAvailability,
         activeSourceShortName = effectiveSourceShortName,
         availablePlugins = availablePlugins,
@@ -765,7 +785,11 @@ internal fun DetailScreenContent(
     isOfflineDownloadsOnly: Boolean = false,
     downloadedFallbackEpisodes: List<Episode> = emptyList(),
     onViewAllEpisodes: () -> Unit = {},
-    onManagePlugins: () -> Unit = {}
+    onManageManga: () -> Unit = {},
+    onManagePlugins: () -> Unit = {},
+    requestedChapter: String? = null,
+    allowContinuation: Boolean = true,
+    requestChapter: (String?) -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
     val lowPowerDevice = LocalLowPowerDevice.current
@@ -781,6 +805,19 @@ internal fun DetailScreenContent(
         }
     }
     val topBarBgColor = MaterialTheme.colorScheme.background
+    var mangaRefresh by remember(anime.id) { mutableIntStateOf(0) }
+    val refreshTab: () -> Unit = if (selectedTab == 1 && !isOfflineDownloadsOnly) {
+        { mangaRefresh++ }
+    } else onRefresh
+    val mangaItems = storyItems(anime, displayEpisodes, selectedTab, requestedChapter, requestChapter,
+        onSelectTab, allowContinuation && inlinePlayerSlots == null) { pending ->
+        key(mangaRefresh) {
+            mangaTabItems(anime, isOfflineDownloadsOnly, onViewAllEpisodes, onManageManga, mangaRefresh > 0,
+                pending = pending, consume = { requestChapter(null) }) {
+                inlinePlayerSlots?.pauseForReading?.invoke()
+            }
+        }
+    }
     val playingEpisodeNumber = inlinePlayerSlots?.playingEpisodeNumber
     var selectedEpisode by remember(anime.id) { mutableStateOf<Episode?>(null) }
     val episodePageSize = if (lowPowerDevice) 40 else 60
@@ -889,6 +926,7 @@ internal fun DetailScreenContent(
                         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                     ) {
                         detailTabItems(
+                            mangaItems = mangaItems,
                             selectedTab = selectedTab,
                             anime = anime,
                             displayEpisodes = displayEpisodes,
@@ -977,7 +1015,7 @@ internal fun DetailScreenContent(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                KanimeIconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                                KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(36.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
@@ -1023,6 +1061,7 @@ internal fun DetailScreenContent(
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                         ) {
                             detailTabItems(
+                                mangaItems = mangaItems,
                                 selectedTab = selectedTab,
                                 anime = anime,
                                 displayEpisodes = displayEpisodes,
@@ -1119,7 +1158,7 @@ internal fun DetailScreenContent(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                KanimeIconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                                KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(38.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = stringResource(R.string.action_refresh),
@@ -1158,6 +1197,7 @@ internal fun DetailScreenContent(
                     }
 
                     detailTabItems(
+                        mangaItems = mangaItems,
                         selectedTab = selectedTab,
                         anime = anime,
                         displayEpisodes = displayEpisodes,
@@ -1239,6 +1279,7 @@ internal fun DetailScreenContent(
                 }
 
                 detailTabItems(
+                    mangaItems = mangaItems,
                     selectedTab = selectedTab,
                     anime = anime,
                     displayEpisodes = displayEpisodes,
@@ -1298,7 +1339,7 @@ internal fun DetailScreenContent(
                         icon = Icons.Default.Refresh,
                         iconTint = IconTint.TEAL,
                         contentDescription = stringResource(R.string.action_refresh),
-                        onClick = onRefresh
+                        onClick = refreshTab
                     )
                     KanimeMediaIconButton(
                         icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
@@ -1445,8 +1486,9 @@ private fun DetailMetaChips(
     ) {
         if (anime.score > 0.0) {
             Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                shape = PillShape
+                color = liquidControlColor(MaterialTheme.colorScheme.tertiaryContainer),
+                shape = PillShape,
+                modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Strong)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1471,8 +1513,9 @@ private fun DetailMetaChips(
 
         if (anime.status.isNotBlank()) {
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = PillShape
+                color = liquidControlColor(MaterialTheme.colorScheme.secondaryContainer),
+                shape = PillShape,
+                modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Normal)
             ) {
                 Text(
                     text = anime.status,
@@ -1650,8 +1693,9 @@ private fun DetailGenreRow(anime: Anime) {
         ) {
             anime.genres.forEach { genre ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = PillShape
+                    color = liquidControlColor(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    shape = PillShape,
+                    modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Normal)
                 ) {
                     Text(
                         text = genre,
@@ -1852,6 +1896,7 @@ private fun OfflineDownloadsBannerBar(
 }
 
 private fun LazyListScope.detailTabItems(
+    mangaItems: LazyListScope.() -> Unit,
     selectedTab: Int,
     anime: Anime,
     displayEpisodes: List<Episode>,
@@ -1882,6 +1927,7 @@ private fun LazyListScope.detailTabItems(
 ) {
     // Tab 0: Episodes
     if (selectedTab == 0) {
+        mangaItems()
         if (isOfflineDownloadsOnly) {
             item(key = "offline_downloads_banner", contentType = "offline_banner") {
                 OfflineDownloadsBannerBar(
@@ -2152,8 +2198,10 @@ private fun LazyListScope.detailTabItems(
         }
     }
 
-    // Tab 1: Details — seasons, movies, cast, recommendations
-    if (selectedTab == 1) {
+    if (selectedTab == 1) mangaItems()
+
+    // Tab 2: Details — seasons, movies, cast, recommendations
+    if (selectedTab == 2) {
         // Seasons row (franchise chain) — only when the anime actually has other seasons / chain entries
         if (extras.seasons.size > 1) {
             item(key = "seasons_row", contentType = "seasons_row") {
@@ -2235,8 +2283,8 @@ private fun LazyListScope.detailTabItems(
         }
     }
 
-    // Tab 2: More Info — info card, media, platforms / links
-    if (selectedTab == 2) {
+    // Tab 3: More Info — info card, media, platforms / links
+    if (selectedTab == 3) {
         item(key = "info_card") {
             DetailInfoSection(
                 anime = anime,

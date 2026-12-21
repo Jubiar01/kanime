@@ -314,7 +314,7 @@ fun OnboardingScreen(
         routedForPermission = routedForPermission,
         isOnline = isOnline,
         pluginFolderName = pluginFolderName,
-        plugins = plugins,
+        plugins = plugins.filterNot { it.isMangaPlugin },
         catalogVersion = catalogVersion,
         isCheckingCatalog = isCheckingCatalog,
         catalogCheckFailed = catalogCheckFailed,

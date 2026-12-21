@@ -1,5 +1,10 @@
 package com.kanime.app.ui.components
 
+import com.kanime.app.ui.theme.liquidControlBackground
+import com.kanime.app.ui.theme.liquidPanelGlass
+import com.kanime.app.ui.theme.liquidControlColor
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.GlassTone
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -185,7 +190,7 @@ fun EpisodeCard(
                             .align(Alignment.Center)
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(colorScheme.primaryContainer.copy(alpha = 0.94f)),
+                            .liquidControlBackground(CircleShape, GlassTone.Strong, colorScheme.primaryContainer.copy(alpha = 0.94f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -367,15 +372,15 @@ fun EpisodeCard(
             Spacer(modifier = Modifier.width(KanimeSpacing.sm))
 
             Surface(
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(38.dp).liquidPanelGlass(CircleShape, if (isPlaying) GlassTone.Strong else GlassTone.Normal),
                 shape = CircleShape,
-                color = if (isPlaying) colorScheme.primary else colorScheme.surfaceContainerHigh
+                color = liquidControlColor(if (isPlaying) colorScheme.primary else colorScheme.surfaceContainerHigh)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.action_play),
-                        tint = if (isPlaying) IconTint.onPrimary else IconTint.CORAL.color,
+                        tint = if (isPlaying && !LocalLiquidGlass.current) IconTint.onPrimary else IconTint.CORAL.color,
                         modifier = Modifier.size(20.dp)
                     )
                 }

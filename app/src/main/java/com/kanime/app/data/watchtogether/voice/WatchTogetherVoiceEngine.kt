@@ -62,6 +62,8 @@ class WatchTogetherVoiceEngine(
         val polite: Boolean,
         val audioTrack: AudioTrack?,
         val observer: PeerConnection.Observer,
+        // Receiver tracks belong to the peer connection, unlike our local microphone track.
+        var remoteTracks: List<AudioTrack> = emptyList(),
         var pendingLocalOffer: Boolean = false,
         var makingOffer: Boolean = false,
         /** Remote description applied -> queued ICE candidates can be flushed. */
@@ -81,6 +83,7 @@ class WatchTogetherVoiceEngine(
     private val peers = ConcurrentHashMap<String, PeerHolder>()
     private val released = AtomicBoolean(false)
     private var micEnabled: Boolean = false
+    private var playbackGain = 1.0
     private var speakerOn = false
     private var previousMode: Int? = null
     private var previousSpeaker = false
@@ -259,6 +262,26 @@ class WatchTogetherVoiceEngine(
         }
     }
 
+    override fun setPlaybackVolume(percent: Int) {
+        runOnVoiceThread {
+            playbackGain = percent.coerceIn(0, 100) / 100.0
+            peers.values.forEach(::applyPlaybackGain)
+        }
+    }
+
+    private fun applyPlaybackGain(holder: PeerHolder) {
+        holder.remoteTracks.forEach { track -> runCatching { track.setVolume(playbackGain) } }
+    }
+
+    private fun refreshRemoteTracks(holder: PeerHolder) {
+        // getReceivers replaces its prior wrappers. Cache the current tracks on the voice
+        // thread and keep receiver lookup failures separate from SDP negotiation.
+        holder.remoteTracks = runCatching {
+            holder.peerConnection.receivers.mapNotNull { it.track() as? AudioTrack }
+        }.getOrDefault(emptyList())
+        applyPlaybackGain(holder)
+    }
+
     override fun setMicEnabled(enabled: Boolean) {
         runOnVoiceThread {
             if (micEnabled == enabled || listenOnly) return@runOnVoiceThread
@@ -412,6 +435,7 @@ class WatchTogetherVoiceEngine(
             pc.setRemoteDescription(sdpObserver(memberId, holder) {
                 holder.pendingLocalOffer = false
                 holder.remoteDescriptionSet = true
+                refreshRemoteTracks(holder)
                 holder.pendingIce.forEach { ice -> runCatching { pc.addIceCandidate(ice) } }
                 holder.pendingIce.clear()
                 if (isOffer) createLocalDescription(memberId, holder, offer = false)
@@ -746,6 +770,11 @@ class WatchTogetherVoiceEngine(
                 -> {
                     holder.everConnected = true
                     handler.removeCallbacksAndMessages(holder)
+                    handler.post {
+                        if (currentPeer() !== holder) return@post
+                        if (holder.remoteTracks.isEmpty()) refreshRemoteTracks(holder)
+                        else applyPlaybackGain(holder)
+                    }
                     reportLink(memberId, holder, WatchTogetherVoicePeerLink.CONNECTED)
                 }
                 PeerConnection.IceConnectionState.FAILED ->

@@ -620,11 +620,13 @@ class KanimeAdaptiveUiTest {
         compose.onNodeWithText("Plugin").assertExists()
         compose.onNodeWithText("Switch").performClick()
         assertTrue(sourceSheetOpened)
+        compose.onNodeWithText("Manga").performClick()
+        assertTrue(tab == 1)
         compose.onNodeWithText("Details").assertExists()
         compose.onNode(
             hasText("More") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
         ).performClick()
-        assertTrue(tab == 2)
+        assertTrue(tab == 3)
     }
 
     @Test
@@ -658,7 +660,7 @@ class KanimeAdaptiveUiTest {
                         isLoadingDetails = false,
                         isLoadingExtras = false,
                         extras = extras,
-                        selectedTab = 1,
+                        selectedTab = 2,
                         onSelectTab = {},
                         sourceAvailability = SourceAvailabilityState.Checking("KAnikoto"),
                         activeSourceShortName = "KAnikoto",
@@ -989,7 +991,7 @@ class KanimeAdaptiveUiTest {
         compose.onAllNodesWithText("Playing").assertCountEquals(2)
         compose.onNodeWithText("Episodes").assertExists()
         compose.onNodeWithText("Details").performClick()
-        assertTrue(tab == 1)
+        assertTrue(tab == 2)
         compose.onNodeWithContentDescription("Fullscreen").performClick()
         assertTrue(fullscreenClicked)
         compose.onNodeWithContentDescription("Close player").performClick()

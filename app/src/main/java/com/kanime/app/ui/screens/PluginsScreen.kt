@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +54,8 @@ import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -81,7 +82,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +107,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
+import com.kanime.app.data.manga.KEI_PACKAGE
+import com.kanime.app.data.manga.MANGA_PILL
+import com.kanime.app.data.manga.MANGA_DEX
+
+import com.kanime.app.data.manga.keiLabels
+import com.kanime.app.data.manga.MangaStore
+import com.kanime.app.data.manga.mangaSource
+import com.kanime.app.data.manga.englishFallback
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.CatalogUpdateInfo
 import com.kanime.app.data.plugin.PluginBridge
@@ -129,14 +137,19 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun PluginsScreen(
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    openManga: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val catalogPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val plugins = remember(catalogPlugins) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) catalogPlugins
+        else catalogPlugins.filterNot { it.packageName == KEI_PACKAGE }
+    }
     val configVersion by PluginManager.pluginConfigVersionFlow.collectAsStateWithLifecycle()
     val lastFetchedCatalog by PluginManager.lastFetchedCatalogFlow.collectAsStateWithLifecycle()
     val dismissedVersion by PluginManager.dismissedCatalogVersionFlow.collectAsStateWithLifecycle()
@@ -234,6 +247,7 @@ fun PluginsScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         PluginsScreenContent(
+            openManga = openManga,
             plugins = plugins,
             configVersion = configVersion,
             hasPendingUpdateBadge = hasPendingCatalogBadge && dismissedVersion > 0 || hasPendingCatalogBadge,
@@ -397,12 +411,15 @@ fun PluginsScreen(
                 }
             },
             confirmButton = {
-                KanimeFilledButton(onClick = {
-                    val p = target
-                    pluginToUpdate = null
-                    startPluginDownload(p)
-                }) {
-                    Text(stringResource(if (target.hasUpdate) R.string.plugins_update_now else R.string.plugins_reinstall))
+                if (target.canDownload) {
+                    KanimeFilledButton(onClick = {
+                        pluginToUpdate = null
+                        startPluginDownload(target)
+                    }) {
+                        Text(stringResource(if (target.hasUpdate) R.string.plugins_update_now else R.string.plugins_reinstall))
+                    }
+                } else {
+                    Text(stringResource(R.string.plugins_local_install, target.apkFileName))
                 }
             },
             dismissButton = {
@@ -756,7 +773,7 @@ internal fun WhatsNewSheetBody(
                                 )
                             }
 
-                            if (plugin.hasUpdate) {
+                            if (plugin.hasUpdate && plugin.canDownload) {
                                 KanimeFilledButton(
                                     onClick = { onUpdatePlugin(plugin) },
                                     enabled = downloadingPluginId == null,
@@ -833,9 +850,21 @@ private fun BulletNotesList(notes: List<String>) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-private enum class PluginFilter { All, Video, Subtitles }
+private enum class PluginFilter(val label: Int, val section: Int, val icon: ImageVector) {
+    All(R.string.plugins_filter_all, R.string.plugins_section_plugins, Icons.Default.Extension),
+    Video(R.string.plugins_filter_video, R.string.plugins_section_video, Icons.Default.PlayCircle),
+    Manga(R.string.detail_tab_manga, R.string.plugins_section_manga, Icons.Default.MenuBook),
+    Subtitles(R.string.plugins_filter_subtitles, R.string.plugins_section_subtitles, Icons.Default.Subtitles);
 
+    fun includes(plugin: AnimeSourcePlugin) = when (this) {
+        All -> true
+        Video -> plugin.isVideoPlugin
+        Manga -> plugin.isMangaPlugin
+        Subtitles -> plugin.isSubtitlePlugin
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PluginsScreenContent(
     plugins: List<AnimeSourcePlugin>,
@@ -856,28 +885,19 @@ internal fun PluginsScreenContent(
     onUninstallPlugin: (AnimeSourcePlugin) -> Unit,
     onUpdateDetailsClick: (AnimeSourcePlugin) -> Unit,
     onTestConnection: (AnimeSourcePlugin) -> Unit,
-    onConfigureClick: () -> Unit
+    onConfigureClick: () -> Unit,
+    openManga: Boolean = false
 ) {
     val updates = remember(plugins) { plugins.filter { it.hasUpdate } }
     val activeCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
-    val hasVideo = remember(plugins) { plugins.any { it.isVideoPlugin } }
-    val hasSubtitle = remember(plugins) { plugins.any { it.isSubtitlePlugin } }
-    val showFilters = hasVideo && hasSubtitle
+    var filter by rememberSaveable(openManga) {
+        mutableStateOf(if (openManga) PluginFilter.Manga else PluginFilter.All)
+    }
+    val groups = remember(plugins, filter) {
+        PluginFilter.entries.filter { it != PluginFilter.All && (filter == PluginFilter.All || filter == it) }
+            .associateWith { type -> plugins.filter(type::includes) }.filterValues { it.isNotEmpty() }
+    }
 
-    var filterOrdinal by rememberSaveable { mutableIntStateOf(0) }
-    val filter = if (showFilters) {
-        PluginFilter.values()[filterOrdinal.coerceIn(0, PluginFilter.values().size - 1)]
-    } else {
-        PluginFilter.All
-    }
-    val visible = remember(plugins, filter) {
-        when (filter) {
-            PluginFilter.All -> plugins
-            PluginFilter.Video -> plugins.filter { it.isVideoPlugin }
-            PluginFilter.Subtitles -> plugins.filter { it.isSubtitlePlugin }
-        }
-    }
-    val grouped = showFilters && filter == PluginFilter.All
 
     @Composable
     fun cardFor(plugin: AnimeSourcePlugin) {
@@ -988,57 +1008,28 @@ internal fun PluginsScreenContent(
                     )
                 }
 
-                if (showFilters) {
-                    item(key = "filters", contentType = "filters") {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
+                item(key = "filters", contentType = "filters") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                        PluginFilter.entries.forEach { type ->
                             KanimeFilterChip(
-                                label = stringResource(R.string.plugins_filter_all),
-                                selected = filter == PluginFilter.All,
-                                onClick = { filterOrdinal = PluginFilter.All.ordinal },
-                                leadingIcon = Icons.Default.Extension
-                            )
-                            KanimeFilterChip(
-                                label = stringResource(R.string.plugins_filter_video),
-                                selected = filter == PluginFilter.Video,
-                                onClick = { filterOrdinal = PluginFilter.Video.ordinal },
-                                leadingIcon = Icons.Default.PlayCircle,
-                                iconTint = IconTint.CORAL
-                            )
-                            KanimeFilterChip(
-                                label = stringResource(R.string.plugins_filter_subtitles),
-                                selected = filter == PluginFilter.Subtitles,
-                                onClick = { filterOrdinal = PluginFilter.Subtitles.ordinal },
-                                leadingIcon = Icons.Default.Subtitles,
-                                iconTint = IconTint.VIOLET
+                                label = stringResource(type.label),
+                                selected = filter == type,
+                                onClick = { filter = type },
+                                leadingIcon = type.icon
                             )
                         }
                     }
                 }
-
-                if (visible.isEmpty()) {
+                if (groups.isEmpty()) {
                     item(key = "empty", contentType = "empty") {
                         PluginsEmptyState(onAddJsonClick = onAddJsonClick)
                     }
-                } else if (grouped) {
-                    val video = visible.filter { it.isVideoPlugin }
-                    val subs = visible.filter { it.isSubtitlePlugin }
-                    if (video.isNotEmpty()) {
-                        item(key = "label_video", contentType = "label") {
-                            PluginSectionLabel(stringResource(R.string.plugins_section_video))
-                        }
-                        items(video, key = { it.id }, contentType = { "plugin_card" }) { cardFor(it) }
+                }
+                groups.forEach { (type, members) ->
+                    item(key = "label_$type", contentType = "label") {
+                        PluginSectionLabel(type, members)
                     }
-                    if (subs.isNotEmpty()) {
-                        item(key = "label_subtitles", contentType = "label") {
-                            PluginSectionLabel(stringResource(R.string.plugins_section_subtitles))
-                        }
-                        items(subs, key = { it.id }, contentType = { "plugin_card" }) { cardFor(it) }
-                    }
-                } else {
-                    items(visible, key = { it.id }, contentType = { "plugin_card" }) { cardFor(it) }
+                    items(members, key = { it.id }, contentType = { "plugin_card" }) { cardFor(it) }
                 }
             }
         }
@@ -1046,13 +1037,119 @@ internal fun PluginsScreenContent(
 }
 
 @Composable
-private fun PluginSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, top = KanimeSpacing.sm)
-    )
+private fun PluginSectionLabel(type: PluginFilter, members: List<AnimeSourcePlugin>) {
+    val context = LocalContext.current
+    val ready = members.filter { it.isInstalled && it.isEnabled }
+    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(type.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text(stringResource(type.section), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(R.string.settings_plugins_active, ready.size),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        if (type == PluginFilter.Manga) {
+            val sources = rememberMangaSources(ready)
+            MangaPreferences(sources.choices)
+            if (sources.hasHost) {
+                val count = sources.choices.count { it.id in keiLabels }
+                KanimeTonalButton(modifier = Modifier.fillMaxWidth(), onClick = openExtensionManager()) {
+                    Icon(Icons.Default.Extension, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Manage extensions · KKeiyoushi")
+                }
+                Text(sources.error ?: when {
+                    sources.loading -> "Checking installed extensions…"
+                    count == 0 -> "Install a supported extension, then trust and enable it under Installed."
+                    count == 1 -> "1 enabled extension"
+                    else -> "$count enabled extensions"
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (type == PluginFilter.Subtitles && ready.any { it.id == "kopensubtitle" }) {
+            var enabled by remember { mutableStateOf(PluginManager.isUseOpenSubtitleInPlayer(context)) }
+            KanimeFilterChip(label = stringResource(R.string.player_use_kopensubtitle),
+                selected = enabled, onClick = {
+                    enabled = !enabled
+                    PluginManager.setUseOpenSubtitleInPlayer(context, enabled)
+                })
+        }
+    }
+}
+
+internal fun mangaLanguageName(code: String): String = mangaLanguages[code]
+    ?: java.util.Locale.forLanguageTag(code).getDisplayName(java.util.Locale.ENGLISH)
+        .ifBlank { code.uppercase() }
+
+private val mangaLanguages = linkedMapOf(
+    "en" to "English", "tl" to "Filipino", "ja" to "Japanese", "es" to "Spanish",
+    "es-la" to "Spanish (Latin America)", "pt-br" to "Portuguese (Brazil)", "pt" to "Portuguese",
+    "fr" to "French", "de" to "German", "it" to "Italian", "id" to "Indonesian",
+    "ms" to "Malay", "vi" to "Vietnamese", "th" to "Thai", "ko" to "Korean",
+    "zh" to "Chinese", "zh-hk" to "Chinese (Traditional)", "ru" to "Russian",
+    "ar" to "Arabic", "tr" to "Turkish", "pl" to "Polish", "hi" to "Hindi"
+)
+
+@Composable
+private fun MangaPreferences(ready: List<AnimeSourcePlugin>) {
+    val context = LocalContext.current
+    val store = remember(context) { MangaStore(context) }
+    var preferred by remember { mutableStateOf(store.source) }
+    var language by remember { mutableStateOf(store.language) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    val current = ready.mangaSource(preferred)
+    var backup by remember { mutableStateOf(store.englishBackup) }
+    val backupChoices = ready.filter { it.id == MANGA_PILL || it.id in keiLabels }
+    KanimeTonalButton(onClick = { showSettings = true }, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Default.Tune, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text(listOfNotNull(stringResource(R.string.manga_settings), current?.name,
+            mangaLanguages[language] ?: language).joinToString(" · "))
+    }
+    if (current != null) ready.englishFallback(current.id, backup)?.let {
+        Text("${it.name} fills missing English chapters from KMangaDex in Auto mode.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text(stringResource(R.string.manga_settings)) },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                    if (ready.isNotEmpty()) {
+                        item { Text(stringResource(R.string.manga_default), style = MaterialTheme.typography.titleSmall) }
+                        items(ready) { source ->
+                            KanimeFilterChip(label = source.name, selected = source.id == current?.id,
+                                onClick = { store.source = source.id; preferred = source.id })
+                        }
+                    }
+                    if (ready.any { it.id == MANGA_DEX }) {
+                        item {
+                            Text("MangaDex English backup", style = MaterialTheme.typography.titleSmall)
+                            Text("Applies in Auto mode. Pinned sources stay independent.",
+                                style = MaterialTheme.typography.bodySmall)
+                            if (backup.isNotEmpty() && backupChoices.none { it.id == backup }) {
+                                Text("Backup unavailable. Enable it or choose another.")
+                            }
+                            KanimeFilterChip(label = "Off", selected = backup.isEmpty(),
+                                onClick = { store.englishBackup = ""; backup = "" })
+                        }
+                        items(backupChoices) { source ->
+                            KanimeFilterChip(label = source.name, selected = backup == source.id,
+                                onClick = { store.englishBackup = source.id; backup = source.id })
+                        }
+                    }
+                    item { Text(stringResource(R.string.manga_language), style = MaterialTheme.typography.titleSmall) }
+                    items(mangaLanguages.keys.toList()) { code ->
+                        KanimeFilterChip(label = mangaLanguages.getValue(code), selected = code == language,
+                            onClick = { store.language = code; language = code })
+                    }
+                }
+            },
+            confirmButton = {
+                KanimeFilledButton(onClick = { showSettings = false }) { Text(stringResource(R.string.action_done)) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1258,6 +1355,7 @@ private fun PluginCard(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = when {
+                                plugin.isMangaPlugin -> Icons.Default.MenuBook
                                 plugin.isSubtitlePlugin -> Icons.Default.Subtitles
                                 isLive -> Icons.Default.PlayCircle
                                 else -> Icons.Default.Extension
@@ -1338,7 +1436,7 @@ private fun PluginCard(
                     verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                 ) {
                     when {
-                        plugin.hasUpdate -> KanimeFilledButton(
+                        plugin.hasUpdate && plugin.canDownload -> KanimeFilledButton(
                             onClick = onUpdateDetails,
                             shape = PillShape,
                             enabled = !anyDownloading,
@@ -1369,6 +1467,11 @@ private fun PluginCard(
                             Text(stringResource(R.string.action_install))
                         }
 
+                        !plugin.canDownload -> Text(
+                            text = stringResource(R.string.plugins_local_install, plugin.apkFileName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         else -> KanimeFilledButton(
                             onClick = onDownload,
                             enabled = !anyDownloading,

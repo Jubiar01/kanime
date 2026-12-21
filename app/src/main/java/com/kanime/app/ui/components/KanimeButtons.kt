@@ -66,7 +66,12 @@ import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.KanimeWindowWidthSizeClass
+import com.kanime.app.ui.theme.GlassTone
 import com.kanime.app.ui.theme.LocalClassicTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.LocalPlayerGlass
+import com.kanime.app.ui.theme.liquidPanelGlass
+import com.kanime.app.ui.theme.playerGlassSheetBorder
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalWindowSizeClass
@@ -107,9 +112,15 @@ private fun KanimeButtonBase(
     contentPadding: PaddingValues,
     interactionSource: MutableInteractionSource?,
     content: @Composable RowScope.() -> Unit,
-    classicGradient: Boolean = false
+    classicGradient: Boolean = false,
+    glassTone: GlassTone = GlassTone.Normal,
+    customColors: Boolean = false
 ) {
-    if (LocalClassicTheme.current) {
+    if (LocalPlayerGlass.current && LocalLiquidGlass.current && !customColors) {
+        PlayerGlassButton(
+            onClick, modifier, enabled, shape, glassTone, contentPadding, interactionSource, content
+        )
+    } else if (LocalClassicTheme.current) {
         val window = LocalWindowSizeClass.current
         val minHeight = when {
             window.isCompactWidth -> 42.dp
@@ -179,6 +190,52 @@ private fun KanimeButtonBase(
     }
 }
 
+/** Frosted button used everywhere inside the player dialog while Liquid Glass is on. */
+@Composable
+private fun PlayerGlassButton(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    shape: Shape,
+    tone: GlassTone,
+    contentPadding: PaddingValues,
+    interactionSource: MutableInteractionSource?,
+    content: @Composable RowScope.() -> Unit
+) {
+    val window = LocalWindowSizeClass.current
+    val minHeight = when {
+        window.isCompactWidth -> 42.dp
+        window.widthSizeClass == KanimeWindowWidthSizeClass.Expanded -> 48.dp
+        else -> 44.dp
+    }
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .kanimePressScale(source, 0.97f)
+            .semantics { role = Role.Button }
+            .liquidPanelGlass(shape, tone),
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.38f),
+        interactionSource = source
+    ) {
+        ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 64.dp, minHeight = minHeight)
+                    .padding(contentPadding),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
+        }
+    }
+}
+
 @Composable
 fun KanimeFilledButton(
     onClick: () -> Unit,
@@ -195,7 +252,9 @@ fun KanimeFilledButton(
         onClick, modifier, enabled, shape,
         colors ?: ButtonDefaults.buttonColors(),
         border, contentPadding, interactionSource, content,
-        classicGradient = colors == null
+        classicGradient = colors == null,
+        glassTone = GlassTone.Strong,
+        customColors = colors != null
     )
 }
 
@@ -217,7 +276,9 @@ fun KanimeTonalButton(
         border ?: if (LocalClassicTheme.current) {
             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         } else null,
-        contentPadding, interactionSource, content
+        contentPadding, interactionSource, content,
+        glassTone = GlassTone.Normal,
+        customColors = colors != null
     )
 }
 
@@ -240,7 +301,9 @@ fun KanimeOutlinedButton(
             val scheme = MaterialTheme.colorScheme
             BorderStroke(1.25.dp, if (enabled) scheme.outline.copy(alpha = 0.6f) else scheme.onSurface.copy(alpha = 0.12f))
         } else ButtonDefaults.outlinedButtonBorder(enabled),
-        contentPadding, interactionSource, content
+        contentPadding, interactionSource, content,
+        glassTone = GlassTone.Outline,
+        customColors = colors != null
     )
 }
 
@@ -258,7 +321,9 @@ fun KanimeTextButton(
     KanimeButtonBase(
         onClick, modifier, enabled, shape,
         colors ?: ButtonDefaults.textButtonColors(),
-        null, contentPadding, interactionSource, content
+        null, contentPadding, interactionSource, content,
+        glassTone = GlassTone.Flat,
+        customColors = colors != null
     )
 }
 
@@ -364,9 +429,11 @@ private fun KanimeIconButtonBase(
     contentColor: Color,
     border: BorderStroke?,
     interactionSource: MutableInteractionSource?,
+    glassTone: GlassTone? = null,
     content: @Composable () -> Unit
 ) {
     val source = interactionSource ?: remember { MutableInteractionSource() }
+    val glass = if (glassTone != null) Modifier.liquidPanelGlass(CircleShape, glassTone) else Modifier
 
     Surface(
         onClick = onClick,
@@ -375,7 +442,8 @@ private fun KanimeIconButtonBase(
             .minimumInteractiveComponentSize()
             .size(KanimeButtonDefaults.IconButtonSize)
             .kanimePressScale(source, 0.9f)
-            .semantics { role = Role.Button },
+            .semantics { role = Role.Button }
+            .then(glass),
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
@@ -426,11 +494,14 @@ fun KanimeTonalIconButton(
     content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val glass = colors == null && LocalPlayerGlass.current && LocalLiquidGlass.current
     KanimeIconButtonBase(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
+        glassTone = if (glass) GlassTone.Normal else null,
         containerColor = when {
+            glass -> Color.Transparent
             !enabled -> colors?.disabledContainerColor ?: scheme.onSurface.copy(alpha = 0.12f)
             else -> colors?.containerColor ?: scheme.secondaryContainer
         },
@@ -438,7 +509,7 @@ fun KanimeTonalIconButton(
             !enabled -> colors?.disabledContentColor ?: scheme.onSurface.copy(alpha = 0.38f)
             else -> colors?.contentColor ?: scheme.onSecondaryContainer
         },
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.3f)),
+        border = if (glass) null else BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.3f)),
         interactionSource = interactionSource,
         content = content
     )
@@ -459,7 +530,8 @@ fun KanimeControlChip(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     activeContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    activeContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+    activeContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    shapeOverride: Shape? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
@@ -472,6 +544,9 @@ fun KanimeControlChip(
         label = "ControlChipForeground"
     )
     val resolvedForeground = if (enabled) foreground else foreground.copy(alpha = 0.42f)
+    // Callers that already paint their own glass pass a transparent container; leave those alone.
+    val panel = LocalPlayerGlass.current && LocalLiquidGlass.current && background.alpha > 0f
+    val chipShape = shapeOverride ?: if (!LocalClassicTheme.current && active) MaterialTheme.shapes.small else CircleShape
     val outline = kanimeStateColor(
         targetValue = when {
             !bordered -> Color.Transparent
@@ -487,11 +562,12 @@ fun KanimeControlChip(
         modifier = modifier
             .heightIn(min = height)
             .kanimePressScale(source, 0.95f)
-            .semantics { role = if (showChevron) Role.DropdownList else Role.Button },
-        shape = if (!LocalClassicTheme.current && active) MaterialTheme.shapes.small else CircleShape,
-        color = background,
+            .semantics { role = if (showChevron) Role.DropdownList else Role.Button }
+            .then(if (panel) Modifier.liquidPanelGlass(chipShape, if (active) GlassTone.Strong else GlassTone.Normal) else Modifier),
+        shape = chipShape,
+        color = if (panel) Color.Transparent else background,
         contentColor = resolvedForeground,
-        border = if (bordered) BorderStroke(1.dp, outline) else null,
+        border = if (bordered && !panel) BorderStroke(1.dp, outline) else null,
         interactionSource = source
     ) {
         Row(
@@ -561,6 +637,8 @@ fun KanimePillChip(
         targetValue = if (selected) selectedContentColor else contentColor,
         label = "PillChipForeground"
     )
+    val panel = LocalPlayerGlass.current && LocalLiquidGlass.current && background.alpha > 0f
+    val chipShape = if (!LocalClassicTheme.current && selected) MaterialTheme.shapes.small else CircleShape
 
     Surface(
         onClick = onClick,
@@ -568,9 +646,10 @@ fun KanimePillChip(
         modifier = modifier
             .heightIn(min = if (compact) 32.dp else 38.dp)
             .kanimePressScale(source, 0.95f)
-            .semantics { role = Role.Button },
-        shape = if (!LocalClassicTheme.current && selected) MaterialTheme.shapes.small else CircleShape,
-        color = background,
+            .semantics { role = Role.Button }
+            .then(if (panel) Modifier.liquidPanelGlass(chipShape, if (selected) GlassTone.Strong else GlassTone.Normal) else Modifier),
+        shape = chipShape,
+        color = if (panel) Color.Transparent else background,
         contentColor = foreground,
         interactionSource = source
     ) {
@@ -653,7 +732,9 @@ fun KanimeChoiceChip(
             selectedLeadingIconColor = IconTint.GREEN.color,
             selectedTrailingIconColor = IconTint.GREEN.color
         ),
-        border = border ?: FilterChipDefaults.filterChipBorder(
+        border = border ?: if (LocalPlayerGlass.current && LocalLiquidGlass.current) {
+            playerGlassSheetBorder()
+        } else FilterChipDefaults.filterChipBorder(
             enabled = enabled,
             selected = selected,
             borderColor = scheme.outlineVariant.copy(alpha = 0.5f),

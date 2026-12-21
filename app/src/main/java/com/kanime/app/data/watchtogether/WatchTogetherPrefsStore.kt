@@ -7,15 +7,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
+/** Local playback gains. They are never broadcast to the room. */
+data class WatchTogetherVolumes(
+    val anime: Int = 100,
+    val voice: Int = 100,
+) {
+    fun bounded() = copy(anime = anime.coerceIn(0, 100), voice = voice.coerceIn(0, 100))
+}
+
 data class WatchTogetherPrefs(
     val lastNickname: String = "",
     val lastRelayUrl: String = WatchTogetherClient.DEFAULT_RELAY_URL,
     val lastJoinCode: String = "",
     val voicePushToTalk: Boolean = false,
+    val volumes: WatchTogetherVolumes = WatchTogetherVolumes(),
 )
 
 /**
- * Persists only the user's last nickname, relay URL, and last join code via SharedPreferences.
+ * Stores connection details, push-to-talk and local playback volumes via SharedPreferences.
  * No message history or room transcripts are ever stored.
  */
 object WatchTogetherPrefsStore {
@@ -48,6 +57,7 @@ object WatchTogetherPrefsStore {
             },
             lastJoinCode = current.lastJoinCode.ifBlank { decoded.lastJoinCode },
             voicePushToTalk = current.voicePushToTalk || decoded.voicePushToTalk,
+            volumes = if (current.volumes == WatchTogetherVolumes()) decoded.volumes else current.volumes,
         )
         _state.value = merged
         prefs = sp
@@ -61,6 +71,7 @@ object WatchTogetherPrefsStore {
         relayUrl: String? = null,
         joinCode: String? = null,
         voicePushToTalk: Boolean? = null,
+        volumes: WatchTogetherVolumes? = null,
     ) {
         val current = _state.value
         val nextNickname = if (nickname != null) {
@@ -83,6 +94,7 @@ object WatchTogetherPrefsStore {
             lastRelayUrl = nextRelayUrl,
             lastJoinCode = nextJoinCode,
             voicePushToTalk = voicePushToTalk ?: current.voicePushToTalk,
+            volumes = volumes?.bounded() ?: current.volumes,
         )
         _state.value = updated
         val targetPrefs = prefs ?: return
@@ -104,6 +116,8 @@ object WatchTogetherPrefsStore {
         put("lastRelayUrl", value.lastRelayUrl)
         put("lastJoinCode", value.lastJoinCode)
         put("voicePushToTalk", value.voicePushToTalk)
+        put("animeVolume", value.volumes.anime)
+        put("voiceVolume", value.volumes.voice)
     }.toString()
 
     internal fun decodePrefs(raw: String?): WatchTogetherPrefs {
@@ -125,6 +139,10 @@ object WatchTogetherPrefsStore {
                 lastRelayUrl = url,
                 lastJoinCode = code,
                 voicePushToTalk = jo.optBoolean("voicePushToTalk", false),
+                volumes = WatchTogetherVolumes(
+                    anime = jo.optInt("animeVolume", 100),
+                    voice = jo.optInt("voiceVolume", 100),
+                ).bounded(),
             )
         }.getOrDefault(WatchTogetherPrefs())
     }

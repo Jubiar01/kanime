@@ -16,12 +16,17 @@ import org.junit.runner.RunWith
 class SoundBoosterTest {
     @Test
     fun neverBoostsTheGlobalMixOrAnUnsetSession() {
-        assertNull(attachSoundBoost(0, SoundBoostLevel.HIGH))
-        assertNull(attachSoundBoost(-1, SoundBoostLevel.HIGH))
+        assertNull(attachSoundBoost(0, SoundBoostLevel(20)))
+        assertNull(attachSoundBoost(-1, SoundBoostLevel(20)))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsGainAboveTwentyDecibels() {
+        SoundBoostLevel(21)
     }
 
     @Test
-    fun appliesEachPresetToThePlaybackTrack() {
+    fun appliesEachSliderLevelToThePlaybackTrack() {
         assumeTrue(AudioEffect.queryEffects().orEmpty().any { it.type == AudioEffect.EFFECT_TYPE_LOUDNESS_ENHANCER })
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
@@ -37,7 +42,8 @@ class SoundBoosterTest {
         try {
             assertTrue(track.audioSessionId > 0)
             assertNull(attachSoundBoost(track.audioSessionId, SoundBoostLevel.OFF))
-            for (level in listOf(SoundBoostLevel.LOW, SoundBoostLevel.MEDIUM, SoundBoostLevel.HIGH)) {
+            for (db in 1..20) {
+                val level = SoundBoostLevel(db)
                 val effect = requireNotNull(attachSoundBoost(track.audioSessionId, level))
                 try {
                     assertTrue(effect.enabled)

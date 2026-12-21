@@ -84,7 +84,9 @@ data class AnimeUiState(
     val trendingAnime: List<Anime> = emptyList(),
     val topAiringAnime: List<Anime> = emptyList(),
     val seasonalAnime: List<Anime> = emptyList(),
-    val showPluginsScreen: Boolean = false
+    val showPluginsScreen: Boolean = false,
+    val openMangaPlugins: Boolean = false,
+    val continuationChapter: String? = null
 )
 
 class AnimeViewModel : ViewModel() {
@@ -356,15 +358,21 @@ class AnimeViewModel : ViewModel() {
         refreshExploreCatalog()
     }
 
-    fun openPlugins() {
-        _uiState.update { it.copy(showPluginsScreen = true) }
+    fun openPlugins(manga: Boolean = false) {
+        _uiState.update { it.copy(showPluginsScreen = true, openMangaPlugins = manga) }
     }
 
     fun closePlugins() {
         _uiState.update { it.copy(showPluginsScreen = false) }
     }
 
-    fun openAnime(anime: Anime) {
+    fun requestChapter(chapter: String?) {
+        _uiState.update { it.copy(continuationChapter = chapter) }
+    }
+
+    fun openAnime(anime: Anime) = openAnimeAtChapter(anime, null)
+
+    internal fun openAnimeAtChapter(anime: Anime, chapter: String?) {
         val cached = knownAnimeMap[anime.id]
         val initial = if (cached != null && cached.isDetailsLoaded) cached else anime
         knownAnimeMap[initial.id] = initial
@@ -378,6 +386,7 @@ class AnimeViewModel : ViewModel() {
             val keepPlayback = it.playingEpisode?.first?.id == initial.id
             it.copy(
                 selectedAnime = initial,
+                continuationChapter = chapter,
                 isOfflineDownloadsOnly = false,
                 isLoadingDetails = !initial.isDetailsLoaded,
                 isLoadingCatalogEpisodes = true,
@@ -817,6 +826,7 @@ class AnimeViewModel : ViewModel() {
             val preserveFullscreen = current.playingEpisode?.first?.id == animeId && current.isPlayerFullscreen
             current.copy(
                 selectedAnime = offlineAnime,
+                continuationChapter = null,
                 isOfflineDownloadsOnly = true,
                 isLoadingDetails = false,
                 isLoadingCatalogEpisodes = false,
@@ -855,6 +865,7 @@ class AnimeViewModel : ViewModel() {
             val keepPlayback = current.playingEpisode?.first?.id == animeId
             current.copy(
                 selectedAnime = offlineAnime,
+                continuationChapter = null,
                 isOfflineDownloadsOnly = true,
                 isLoadingDetails = false,
                 isLoadingCatalogEpisodes = false,
@@ -876,7 +887,7 @@ class AnimeViewModel : ViewModel() {
     fun exitOfflineDownloadsMode() {
         val selected = _uiState.value.selectedAnime ?: return
         val fullAnime = knownAnimeMap[selected.id] ?: selected
-        openAnime(fullAnime)
+        openAnimeAtChapter(fullAnime, _uiState.value.continuationChapter)
     }
 
     fun saveWatchProgress(anime: Anime, episode: Episode, positionMs: Long, durationMs: Long) {

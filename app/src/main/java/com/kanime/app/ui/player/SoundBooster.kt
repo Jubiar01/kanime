@@ -1,6 +1,18 @@
 package com.kanime.app.ui.player
 
-import com.kanime.app.ui.components.KanimeChoiceChip
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import com.kanime.app.ui.components.KanimeCardDefaults
+import com.kanime.app.ui.theme.glassTint
+import androidx.compose.ui.text.style.TextAlign
+import com.kanime.app.ui.components.KanimeIconButton
+import com.kanime.app.ui.components.KanimeSlider
+import kotlin.math.roundToInt
 import com.kanime.app.ui.components.KanimeTextButton
 import com.kanime.app.ui.components.KanimeTonalIconButton
 import android.media.audiofx.AudioEffect
@@ -10,7 +22,6 @@ import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +41,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -42,9 +55,21 @@ import com.kanime.app.R
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.christmasCardFrame
 
-internal enum class SoundBoostLevel(val decibels: Int) {
-    OFF(0), LOW(3), MEDIUM(6), HIGH(9)
+internal data class SoundBoostLevel(val decibels: Int) {
+    init {
+        require(decibels in 0..MAX_DB)
+    }
+
+    companion object {
+        const val MAX_DB = 20
+        val OFF = SoundBoostLevel(0)
+    }
 }
+
+@Composable
+internal fun SoundBoostLevel.label(): String =
+    if (this == SoundBoostLevel.OFF) stringResource(R.string.player_boost_off)
+    else stringResource(R.string.player_boost_decibels, decibels)
 
 /** The caller owns the returned effect and releases it when the playback session ends. */
 internal fun attachSoundBoost(sessionId: Int, level: SoundBoostLevel): LoudnessEnhancer? {
@@ -151,6 +176,27 @@ private fun SessionAudioEffectHost(
     }
 }
 
+// SessionAudioEffectHost owns release. Keep the latest gain for replacement audio sessions.
+private class LiveSoundBoost(private var level: SoundBoostLevel) {
+    private var enhancer: LoudnessEnhancer? = null
+
+    fun attach(sessionId: Int): LoudnessEnhancer? =
+        attachSoundBoost(sessionId, level).also { enhancer = it }
+
+    fun update(next: SoundBoostLevel, onUnavailableChanged: (Boolean) -> Unit) {
+        if (level == next) return
+        level = next
+        val active = enhancer ?: return
+        try {
+            active.setTargetGain(next.decibels * 100)
+            onUnavailableChanged(false)
+        } catch (error: RuntimeException) {
+            Log.w("SoundBooster", "Could not update playback gain", error)
+            onUnavailableChanged(true)
+        }
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun PlayerSoundBoostEffect(
@@ -158,13 +204,16 @@ internal fun PlayerSoundBoostEffect(
     level: SoundBoostLevel,
     onUnavailableChanged: (Boolean) -> Unit
 ) {
+    if (level == SoundBoostLevel.OFF) return
+    val boost = remember(player) { LiveSoundBoost(level) }
     SessionAudioEffectHost(
         player = player,
-        enabled = level != SoundBoostLevel.OFF,
-        effectKey = level,
+        enabled = true,
+        effectKey = boost,
         onUnavailableChanged = onUnavailableChanged,
-        createEffect = { sessionId -> attachSoundBoost(sessionId, level) }
+        createEffect = boost::attach
     )
+    SideEffect { boost.update(level, onUnavailableChanged) }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -184,25 +233,114 @@ internal fun PlayerAudioNightModeEffect(
 }
 
 @Composable
+internal fun SoundBoostSlider(
+    level: SoundBoostLevel,
+    onChange: (SoundBoostLevel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val title = stringResource(R.string.player_sound_booster)
+    val valueLabel = level.label()
+    KanimeSlider(
+        value = level.decibels.toFloat(),
+        valueRange = 0f..SoundBoostLevel.MAX_DB.toFloat(),
+        steps = SoundBoostLevel.MAX_DB - 1,
+        onValueChange = { onChange(SoundBoostLevel(it.roundToInt())) },
+        modifier = modifier.semantics {
+            contentDescription = title
+            stateDescription = valueLabel
+        }
+    )
+}
+
+@Composable
+private fun BoostValueBadge(level: SoundBoostLevel) {
+    val colors = MaterialTheme.colorScheme
+    val enabled = level != SoundBoostLevel.OFF
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (enabled) colors.primaryContainer else colors.surfaceContainerHighest
+    ) {
+        Text(
+            level.label(),
+            color = if (enabled) colors.onPrimaryContainer else colors.onSurface,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(min = 66.dp).padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+internal fun SoundBoosterOverlay(
+    level: SoundBoostLevel,
+    unavailable: Boolean,
+    onChange: (SoundBoostLevel) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.large
+    Surface(
+        modifier = modifier.widthIn(max = 344.dp).fillMaxWidth().christmasCardFrame(shape),
+        shape = shape,
+        color = colors.surfaceContainerHigh.glassTint(floating = true),
+        contentColor = colors.onSurface,
+        border = KanimeCardDefaults.border(),
+        shadowElevation = 6.dp
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.VolumeUp, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                SoundBoostSlider(level, onChange, Modifier.weight(1f).padding(horizontal = 10.dp))
+                BoostValueBadge(level)
+                KanimeIconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = colors.onSurface)
+                }
+            }
+            if (unavailable) {
+                Text(
+                    text = stringResource(R.string.player_boost_unavailable),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun SoundBoosterControls(
     selectedLevel: SoundBoostLevel,
     unavailable: Boolean,
-    onSelect: (SoundBoostLevel) -> Unit
+    onOpen: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.player_sound_booster), style = MaterialTheme.typography.titleSmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoundBoostLevel.entries.forEach { level ->
-                KanimeChoiceChip(
-                    selected = level == selectedLevel,
-                    onClick = { onSelect(level) },
-                    label = {
-                        Text(
-                            if (level == SoundBoostLevel.OFF) stringResource(R.string.player_boost_off)
-                            else stringResource(R.string.player_boost_decibels, level.decibels)
-                        )
-                    }
+        val shape = MaterialTheme.shapes.medium
+        Surface(
+            onClick = onOpen,
+            shape = shape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth().christmasCardFrame(shape)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.VolumeUp, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    stringResource(R.string.player_sound_booster),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium
                 )
+                BoostValueBadge(selectedLevel)
+                Icon(Icons.Default.ChevronRight, null)
             }
         }
         if (unavailable) {

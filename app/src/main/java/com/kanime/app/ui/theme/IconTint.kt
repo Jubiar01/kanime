@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
@@ -30,7 +31,11 @@ enum class IconTint(
 
     @Composable
     @ReadOnlyComposable
-    fun on(container: Color): Color = resolve(container, LocalChristmasTheme.current)
+    fun on(container: Color): Color {
+        // Glass containers are translucent, so judge them by what they look like over the surface.
+        val effective = if (container.alpha < 1f) container.compositeOver(MaterialTheme.colorScheme.surface) else container
+        return resolve(effective, LocalChristmasTheme.current)
+    }
 
     internal fun resolve(container: Color, christmas: Boolean): Color {
         val darkSurface = container.luminance() < 0.3f
@@ -53,6 +58,8 @@ enum class IconTint(
             get() {
                 val content = LocalContentColor.current
                 if (content.alpha < 1f) return content
+                // Player glass buttons are frosted, so keep the label color instead of the dark onPrimary.
+                if (LocalPlayerGlass.current && LocalLiquidGlass.current) return content
                 val scheme = MaterialTheme.colorScheme
                 return lerp(scheme.onPrimary, AMBER.on(scheme.primary), 0.35f)
             }

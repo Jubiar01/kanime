@@ -43,6 +43,9 @@ import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.VolumeUp
+import com.kanime.app.SoundBoosterActivity
+import com.kanime.app.ui.player.label
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -796,6 +799,7 @@ private fun SettingsHub(
                 }
             }
         }
+        if (com.kanime.app.BuildConfig.WRAPPED) SettingsCard { StatisticsSettings() }
     }
 }
 
@@ -1027,7 +1031,18 @@ private fun ContentPage(values: SettingsValues, actions: SettingsActions) {
 
 @Composable
 private fun PlaybackPage(values: SettingsValues, actions: SettingsActions) {
+    val context = LocalContext.current
+    val boost by CatalogConfig.soundBoostLevelFlow.collectAsStateWithLifecycle()
     SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.VolumeUp,
+            iconTint = IconTint.TEAL,
+            title = stringResource(R.string.player_sound_booster),
+            subtitle = boost.label(),
+            onClick = { SoundBoosterActivity.open(context) },
+            trailing = { SettingsChevron() }
+        )
+        SettingsDivider()
         SettingsSwitchRow(
             icon = Icons.Default.PlayCircleOutline,
             iconTint = IconTint.CORAL,

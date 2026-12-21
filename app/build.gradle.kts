@@ -37,6 +37,8 @@ android {
     defaultConfig {
         applicationId = "com.kanime.app"
         minSdk = 24
+        buildConfigField("boolean", "WRAPPED", "true")
+        buildConfigField("boolean", "MANGA_CONTINUATIONS", "true")
         targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
@@ -140,6 +142,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("androidx.test:core:1.5.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

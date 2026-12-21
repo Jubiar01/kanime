@@ -1,5 +1,7 @@
 package com.kanime.app.ui.components
 
+import com.kanime.app.ui.theme.liquidControlBackground
+import com.kanime.app.ui.theme.GlassTone
 import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -124,7 +126,11 @@ internal fun EpisodeDownloadProgressIndicatorContent(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(containerColor)
+            .liquidControlBackground(
+                CircleShape,
+                if (state == Download.STATE_COMPLETED || active) GlassTone.Strong else GlassTone.Normal,
+                containerColor
+            )
             .then(clickableModifier),
         contentAlignment = Alignment.Center,
     ) {

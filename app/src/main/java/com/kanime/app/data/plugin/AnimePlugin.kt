@@ -25,13 +25,24 @@ data class AnimeSourcePlugin(
     val isApkDownloaded: Boolean = false,
     val providerAuthority: String = "com.kanime.plugin.kanikoto.provider",
     val apkDownloadUrl: String? = null,
-    val pluginType: String = "video" // "video" | "subtitle"
+    val pluginType: String = "video" // "video" | "manga" | "subtitle"
 ) {
     val isSubtitlePlugin: Boolean
         get() = pluginType.equals("subtitle", ignoreCase = true)
 
+    val isMangaPlugin: Boolean
+        get() = pluginType.equals("manga", ignoreCase = true)
+
     val isVideoPlugin: Boolean
-        get() = !isSubtitlePlugin
+        get() = pluginType.equals("video", ignoreCase = true)
+
+    val canDownload: Boolean
+        get() = apkDownloadUrl?.let { url ->
+            runCatching {
+                val uri = java.net.URI(url)
+                uri.scheme?.lowercase() in listOf("https", "http") && !uri.host.isNullOrBlank()
+            }.getOrDefault(false)
+        } == true
 
     val resolvedChangelogItems: List<String>
         get() = when {

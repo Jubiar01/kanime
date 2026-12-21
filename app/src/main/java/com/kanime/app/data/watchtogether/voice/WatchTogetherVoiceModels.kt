@@ -87,6 +87,7 @@ interface WatchTogetherVoiceBridge {
     fun closePeer(memberId: String)
     fun handleRemoteSignal(memberId: String, signalJson: String)
     fun setMicEnabled(enabled: Boolean)
+    fun setPlaybackVolume(percent: Int)
     fun setSpeakerphoneEnabled(enabled: Boolean)
     fun setStatsVisible(visible: Boolean)
     fun release()
@@ -132,6 +133,15 @@ class WatchTogetherVoiceCoordinator(
     private var bridge: WatchTogetherVoiceBridge? = null
     private var backgroundedAtElapsedMs: Long? = null
     private var statsVisible = false
+    private var playbackVolume = 100
+
+    /** Affects incoming voice only, including when joined listen-only. */
+    fun setPlaybackVolume(percent: Int) {
+        val bounded = percent.coerceIn(0, 100)
+        if (bounded == playbackVolume) return
+        playbackVolume = bounded
+        bridge?.setPlaybackVolume(bounded)
+    }
 
     fun setStatsVisible(visible: Boolean) {
         if (statsVisible == visible) return
@@ -421,6 +431,7 @@ class WatchTogetherVoiceCoordinator(
         // Announce before any offer/ICE can arrive on the other end.
         sendVoiceState(!_state.value.micEnabled)
         activeBridge.setSpeakerphoneEnabled(_state.value.speakerOn)
+        if (playbackVolume != 100) activeBridge.setPlaybackVolume(playbackVolume)
         if (statsVisible && backgroundedAtElapsedMs == null) activeBridge.setStatsVisible(true)
         var peers = emptyMap<String, WatchTogetherVoicePeer>()
         remoteMemberIds.filter { it != localMemberId }.forEach { memberId ->

@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.semantics
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
+import com.kanime.app.ui.theme.ChristmasSeekGradientStart
 import com.kanime.app.ui.theme.LocalGlassTheme
 import com.kanime.app.ui.theme.LocalLiquidGlass
 import com.kanime.app.ui.theme.liquidSelection
@@ -337,8 +339,11 @@ fun KanimeNavigationBar(
     }
 
     val classic = LocalClassicTheme.current
+    val christmas = LocalChristmasTheme.current
+    // Classic and Christmas share the floating pill dock whose active tab grows to show its label.
+    val solidDock = classic || christmas
     val scheme = MaterialTheme.colorScheme
-    if (!classic && !LocalGlassTheme.current) {
+    if (!solidDock && !LocalGlassTheme.current) {
         val showLabels = LocalWindowSizeClass.current.screenWidthDp >=
             items.size * 68 * LocalDensity.current.fontScale
         ShortNavigationBar(
@@ -377,9 +382,23 @@ fun KanimeNavigationBar(
 
     val light = scheme.background.luminance() > 0.5f
     val container = when {
-        !classic -> scheme.surface.glassTint(floating = true)
+        !solidDock -> scheme.surface.glassTint(floating = true)
+        christmas -> (if (light) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh).copy(alpha = 0.96f)
         light -> scheme.surfaceContainerLowest.copy(alpha = 0.94f)
         else -> scheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    }
+    val lowPower = LocalLowPowerDevice.current
+    // Holly red melting into candle gold, matching the Christmas seek bar. Built once per theme flip.
+    val festiveRim = remember(christmas, light) {
+        if (christmas) BorderStroke(
+            1.dp,
+            Brush.horizontalGradient(
+                listOf(
+                    ChristmasSeekGradientStart.copy(alpha = if (light) 0.55f else 0.7f),
+                    ChristmasSeekGradientEnd.copy(alpha = if (light) 0.75f else 0.85f)
+                )
+            )
+        ) else null
     }
     val liquid = LocalLiquidGlass.current
     val showLabel = items.size < 5 || (
@@ -398,11 +417,16 @@ fun KanimeNavigationBar(
         Surface(
             shape = PillShape,
             color = container,
-            shadowElevation = if (classic) 12.dp else 0.dp,
-            tonalElevation = if (!classic) 0.dp else if (light) 2.dp else 4.dp,
-            border = if (classic) BorderStroke(
-                0.8.dp, scheme.outlineVariant.copy(alpha = if (light) 0.42f else 0.28f)
-            ) else glassBorder(),
+            // Shadows are the costly part of the dock on weak GPUs, so shrink them there.
+            shadowElevation = if (solidDock) (if (lowPower) 4.dp else 12.dp) else 0.dp,
+            tonalElevation = if (!solidDock) 0.dp else if (light) 2.dp else 4.dp,
+            border = when {
+                festiveRim != null -> festiveRim
+                classic -> BorderStroke(
+                    0.8.dp, scheme.outlineVariant.copy(alpha = if (light) 0.42f else 0.28f)
+                )
+                else -> glassBorder()
+            },
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
@@ -989,15 +1013,16 @@ fun KanimeSlider(
     enabled: Boolean = true,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     onValueChangeFinished: (() -> Unit)? = null,
-    colors: SliderColors = SliderDefaults.colors()
+    colors: SliderColors = SliderDefaults.colors(),
+    steps: Int = 0
 ) {
     val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
     val interactionSource = remember { MutableInteractionSource() }
     val isDragged by interactionSource.collectIsDraggedAsState()
-    val sliderState = remember(valueRange) {
+    val sliderState = remember(valueRange, steps) {
         SliderState(
             value = clamped,
-            steps = 0,
+            steps = steps,
             trackRange = valueRange
         )
     }

@@ -1,5 +1,11 @@
 package com.kanime.app
 
+import com.kanime.app.data.manga.mangaSource
+import com.kanime.app.data.manga.extensionSources
+import com.kanime.app.data.manga.KEI_HOST
+import com.kanime.app.data.manga.KEI_TCB
+import com.kanime.app.data.manga.MANGA_DEX
+import com.kanime.app.data.manga.seriesSource
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.PluginBridge
 import com.kanime.app.data.plugin.PluginEpisode
@@ -13,6 +19,64 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PluginCatalogTest {
+    @Test
+    fun onlyRecognizedEnabledExtensionsBecomeMangaSources() {
+        val host = samplePlugin(KEI_HOST).copy(pluginType = "manga")
+        val data = JSONObject("""{"items":[
+            {"id":"$KEI_TCB","language":"en","version":"1.6.1"},
+            {"id":"$KEI_TCB","language":"en","version":"1.6.1"},
+            {"id":"unknown","language":"en","version":"1.6.1"}
+        ]}""")
+        val child = extensionSources(host, data).single()
+        assertEquals(KEI_TCB, child.id)
+        assertEquals(host.providerAuthority, child.providerAuthority)
+        assertEquals("1.6.1", child.installedVersion)
+        assertTrue(child.isMangaPlugin)
+        assertFalse(child.isVideoPlugin || child.isSubtitlePlugin)
+        assertTrue(extensionSources(host.copy(isEnabled = false), data).isEmpty())
+        assertTrue(extensionSources(host.copy(isInstalled = false), data).isEmpty())
+        assertTrue(extensionSources(host.copy(providerAuthority = "other"), data).isEmpty())
+
+        val dex = samplePlugin(MANGA_DEX).copy(pluginType = "manga")
+        val choices = listOf(dex, child)
+        assertEquals(child, choices.seriesSource(MANGA_DEX, null, KEI_TCB)?.backup)
+        assertNull(choices.seriesSource(MANGA_DEX, null, "")?.backup)
+        assertNull(choices.seriesSource(MANGA_DEX, MANGA_DEX, KEI_TCB)?.backup)
+        assertEquals(child, choices.seriesSource(MANGA_DEX, KEI_TCB)?.primary)
+    }
+
+    @Test
+    fun mangaCatalogSurvivesLocalSaveAndRemoteMerge() {
+        val manga = samplePlugin("kmangadex").copy(pluginType = "manga", apkDownloadUrl = null)
+        val custom = samplePlugin("custom")
+        val saved = PluginManager.mergePlugins(listOf(custom), listOf(manga))
+        val doc = PluginManager.parseCatalogDocument(PluginManager.catalogJson(saved, 8).toString()).getOrThrow()
+        assertEquals(8, doc.configVersion)
+        assertEquals(listOf("custom", "kmangadex"), doc.plugins.map { it.id })
+        val restored = doc.plugins.last()
+        assertTrue(restored.isMangaPlugin)
+        assertFalse(restored.isSubtitlePlugin)
+        assertFalse(restored.isVideoPlugin)
+        assertFalse(restored.canDownload)
+        val published = manga.copy(apkDownloadUrl = "https://example.org/manga.apk")
+        val remote = PluginManager.catalogJson(listOf(published), 8).toString()
+        val update = PluginManager.evaluateCatalogUpdate(doc.plugins, 8, remote) { null to false }.getOrThrow()
+        assertTrue(update.catalogUpdateAvailable)
+        val merged = PluginManager.mergePlugins(update.plugins, doc.plugins)
+        assertTrue(merged.first().canDownload)
+        assertEquals(listOf("kmangadex", "custom"), merged.map { it.id })
+    }
+
+    @Test
+    fun preferredMangaSourceFallsBackOnlyToInstalledEnabledManga() {
+        val video = samplePlugin().copy(isInstalled = true)
+        val first = samplePlugin("one").copy(pluginType = "manga", isInstalled = true)
+        val second = samplePlugin("two").copy(pluginType = "MANGA", isInstalled = true)
+        assertEquals(second, listOf(video, first, second).mangaSource("two"))
+        assertEquals(first, listOf(video, first, second.copy(isEnabled = false)).mangaSource("two"))
+        assertNull(listOf(video, first.copy(isInstalled = false)).mangaSource("one"))
+    }
+
 
     private fun samplePlugin(
         id: String = "kanikoto",

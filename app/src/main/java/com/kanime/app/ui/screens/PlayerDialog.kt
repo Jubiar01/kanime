@@ -193,6 +193,7 @@ import com.kanime.app.ui.player.PlayerPictureSheetContent
 import com.kanime.app.ui.player.PlayerScrims
 import com.kanime.app.ui.player.PlayerSettingsHubSheetContent
 import com.kanime.app.ui.player.PlayerSoundBoostEffect
+import com.kanime.app.ui.player.SoundBoosterOverlay
 import com.kanime.app.ui.player.PlayerSourceSheetContent
 import com.kanime.app.ui.player.PlayerSpeedSheetContent
 import com.kanime.app.ui.player.DolbyPassthroughOutputProvider
@@ -204,6 +205,7 @@ import com.kanime.app.ui.player.SecondarySubtitleCue
 import com.kanime.app.ui.player.SecondarySubtitleHelper
 import com.kanime.app.ui.player.SheetEmbeddedAudioTrack
 import com.kanime.app.ui.player.SheetServerAudioOption
+import com.kanime.app.ui.player.SubtitleCueSanitizer
 import com.kanime.app.ui.player.SubtitleOffsetHelper
 import com.kanime.app.ui.player.VideoPictureMode
 import com.kanime.app.ui.player.VideoQualityMode
@@ -229,11 +231,13 @@ import com.kanime.app.ui.theme.DevicePerformanceTier
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.LocalLowPowerDevice
 import com.kanime.app.ui.theme.LocalWindowSizeClass
 import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemePreferences
+import com.kanime.app.ui.theme.liquidHudGlass
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import com.kanime.app.data.watchtogether.WatchTogetherCommand
@@ -248,11 +252,14 @@ import com.kanime.app.ui.player.VoiceInviteBanner
 import com.kanime.app.ui.components.KanimeSnackbarHost
 import com.kanime.app.ui.player.WatchTogetherSheetContent
 import com.kanime.app.ui.player.WatchTogetherVideoOverlay
+import com.kanime.app.ui.player.WatchTogetherVolumeControls
 import com.kanime.app.ui.player.videoOverlayState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 sealed interface StreamResolutionState {
@@ -850,6 +857,7 @@ fun PlayerSessionHost(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var showSoundBooster by remember { mutableStateOf(false) }
     var showEnhanceSheet by remember { mutableStateOf(false) }
     var showPictureSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -874,9 +882,6 @@ fun PlayerSessionHost(
         derivedStateOf {
             wtSnapshot.value.voice.peers.values.any { it.link != WatchTogetherVoicePeerLink.UNAVAILABLE }
         }
-    }
-    val wtMicLive by remember(wtSnapshot) {
-        derivedStateOf { wtSnapshot.value.voice.let { it.micEnabled && it.connectedPeerCount > 0 } }
     }
     val reducePartyMotion = LocalReducedMotion.current
     val lowPowerDevice = LocalLowPowerDevice.current
@@ -1163,7 +1168,15 @@ fun PlayerSessionHost(
     val latestAutoPlayNext by rememberUpdatedState(autoPlayNext)
     val latestOnNextEpisode by rememberUpdatedState(onNextEpisode)
     // The outgoing player can save once more after autoplay selects the next episode.
-    val latestOnSaveProgress by key(anime.id, episode.episodeNumber) { rememberUpdatedState(onSaveProgress) }
+    val progressCallback by key(anime.id, episode.episodeNumber) { rememberUpdatedState(onSaveProgress) }
+    val tracker = remember(anime.id, episode.episodeNumber) {
+        arrayOfNulls<com.kanime.app.data.stats.PlaybackTracker>(1)
+    }
+    SideEffect { tracker[0]?.anime = anime }
+    val latestOnSaveProgress: ((Long, Long) -> Unit)? = { position, duration ->
+        tracker[0]?.progress(position, duration)
+        progressCallback?.invoke(position, duration)
+    }
 
     LaunchedEffect(wtActive, wtHost) {
         if (!wtActive || wtHost) {
@@ -1990,7 +2003,7 @@ fun PlayerSessionHost(
                         liveRenderState.targetFrameRate = detectedVideoFrameRate
                     }
 
-                    val exoPlayer = remember(streamUrl, animeRebuildGeneration, videoEffectsDisabledByError) {
+                    val exoPlayer = remember(streamUrl, anime.id, episode.episodeNumber, animeRebuildGeneration, videoEffectsDisabledByError) {
                         // Drop any TrackGroup reference captured from a previous ExoPlayer instance.
                         pendingVideoTrackSelection = null
                         val validSourceSubtitles = filterPlayableSourceSubtitles(stream.subtitles)
@@ -2703,6 +2716,7 @@ fun PlayerSessionHost(
                         showSpeedSheet = false
                         showSubtitlesSheet = false
                         showAudioSheet = false
+                        showSoundBooster = false
                         showEnhanceSheet = false
                         showPictureSheet = false
                         showSettingsSheet = false
@@ -3064,10 +3078,27 @@ fun PlayerSessionHost(
                     }
 
                     DisposableEffect(exoPlayer) {
+                        if (com.kanime.app.BuildConfig.WRAPPED) {
+                            tracker[0] = com.kanime.app.data.stats.PlaybackTracker(exoPlayer, anime, episode.episodeNumber)
+                        }
                         playbackBridge.activeExoPlayer = exoPlayer
                         playerView.player = exoPlayer
+                        fun filterCurrentCues() {
+                            val filtered = SubtitleCueSanitizer.filterCues(exoPlayer.currentCues.cues) ?: return
+                            playerView.subtitleView?.setCues(filtered)
+                        }
+                        // onEvents runs after PlayerView's onCues. A posted update could
+                        // otherwise overwrite a newer subtitle after a seek or track switch.
+                        val cueFilter = object : Player.Listener {
+                            override fun onEvents(player: Player, events: Player.Events) {
+                                if (events.contains(Player.EVENT_CUES)) filterCurrentCues()
+                            }
+                        }
+                        exoPlayer.addListener(cueFilter)
+                        filterCurrentCues()
                         playerView.onResume()
                         onDispose {
+                            exoPlayer.removeListener(cueFilter)
                             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val dur = exoPlayer.duration.coerceAtLeast(0L)
                             if (pos > 0L) resumePositionRef.longValue = pos
@@ -3081,17 +3112,27 @@ fun PlayerSessionHost(
                             if (playerView.player === exoPlayer) {
                                 playerView.player = null
                             }
+                            tracker[0]?.close()
+                            tracker[0] = null
                             exoPlayer.release()
                         }
                     }
 
-                    // The episode is a separate audio stream outside the WebRTC echo reference.
-                    // Attenuate only this player while transmitting. Never touch system volume.
-                    if (wtMicLive) {
-                        DisposableEffect(exoPlayer) {
+                    // Keep the local mix through mute, PTT and reconnects. The slider updates
+                    // ExoPlayer directly without recomposing the player or changing system volume.
+                    if (wtActive && wtController != null) {
+                        val volumeScope = rememberCoroutineScope()
+                        DisposableEffect(exoPlayer, wtController) {
                             val previousVolume = exoPlayer.volume
-                            exoPlayer.volume = previousVolume * 0.35f
-                            onDispose { exoPlayer.volume = previousVolume }
+                            val volumeJob = volumeScope.launch {
+                                wtController.volumes.map { it.anime }.distinctUntilChanged().collect { percent ->
+                                    exoPlayer.volume = previousVolume * (percent / 100f)
+                                }
+                            }
+                            onDispose {
+                                volumeJob.cancel()
+                                exoPlayer.volume = previousVolume
+                            }
                         }
                     }
 
@@ -3468,6 +3509,10 @@ fun PlayerSessionHost(
     val inlineSlots = if (shouldRenderInline) {
         InlinePlayerSlots(
             playingEpisodeNumber = episode.episodeNumber,
+            pauseForReading = {
+                playbackBridge.pause()
+                if (isPlaying) wtController?.onLocalPause(livePositionRef.get().coerceAtLeast(0L))
+            },
             viewport = { slotModifier ->
                 InlinePlayerViewport(
                     state = inlineUiState,
@@ -3559,7 +3604,8 @@ fun PlayerSessionHost(
                 darkTheme = true,
                 dynamicColor = dynamicColor,
                 updateSystemBars = false,
-                animateTransition = false
+                animateTransition = false,
+                playerGlass = true
             ) {
                 Box(
                     modifier = Modifier
@@ -4406,7 +4452,8 @@ fun PlayerSessionHost(
             darkTheme = if (isFullscreenMode) true else appDarkTheme,
             dynamicColor = dynamicColor,
             updateSystemBars = false,
-            animateTransition = false
+            animateTransition = false,
+            playerGlass = true
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
 
@@ -4422,11 +4469,13 @@ fun PlayerSessionHost(
                     .padding(top = 70.dp)
                     .zIndex(25f)
             ) {
+                val liquidToast = LocalLiquidGlass.current
                 Surface(
                     shape = PillShape,
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                    shadowElevation = 4.dp
+                    color = if (liquidToast) Color.Transparent else MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = if (liquidToast) Color.White else MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = if (liquidToast) 0.dp else 4.dp,
+                    modifier = Modifier.liquidHudGlass(PillShape)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -4901,7 +4950,11 @@ fun PlayerSessionHost(
                     PlayerAudioSheetContent(
                         soundBoostLevel = soundBoostLevel,
                         soundBoostUnavailable = soundBoostUnavailable,
-                        onBoostChange = CatalogConfig::setSoundBoostLevel,
+                        onOpenSoundBooster = {
+                            showAudioSheet = false
+                            showControls = false
+                            showSoundBooster = true
+                        },
                         nightModeAudio = nightModeAudio,
                         nightModeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
                         nightModeUnavailable = nightModeUnavailable,
@@ -5181,16 +5234,19 @@ fun PlayerSessionHost(
 
             // Floating compact Split-Screen Compare slider pill when inspecting fullscreen
             if (!effectiveInPip && splitCompareEnabled && !showEnhanceSheet) {
+                val liquidCompare = LocalLiquidGlass.current
                 Surface(
                     shape = PillShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                    shadowElevation = 8.dp,
+                    color = if (liquidCompare) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    contentColor = if (liquidCompare) Color.White else MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = if (liquidCompare) 0.dp else 8.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 18.dp)
                         .widthIn(max = 420.dp)
                         .zIndex(14f)
+                        .liquidHudGlass(PillShape)
                 ) {
                     Row(
                         modifier = Modifier
@@ -5300,6 +5356,21 @@ fun PlayerSessionHost(
                         onSendChat = { text -> wtController?.sendChat(text) == true },
                         onSetChatPanelOpen = { open -> wtController?.setChatPanelOpen(open) },
                         onVoicePanelVisible = { visible -> wtController?.voiceCoordinator?.setStatsVisible(visible) },
+                        volumeControls = { showVoice ->
+                            if (wtController != null) {
+                                val levels by wtController.volumes.collectAsStateWithLifecycle()
+                                DisposableEffect(wtController) {
+                                    onDispose { wtController.saveVolumes() }
+                                }
+                                WatchTogetherVolumeControls(
+                                    levels = levels,
+                                    showVoice = showVoice,
+                                    onAnimeChange = { wtController.setVolumes(anime = it) },
+                                    onVoiceChange = { wtController.setVolumes(voice = it) },
+                                    onFinished = wtController::saveVolumes,
+                                )
+                            }
+                        },
                         onToggleDnd = { wtController?.setDndMode(!(wtController?.state?.value?.dndMode ?: false)) },
                         onConnectAudio = { connectPartyAudio() },
                         onDisconnectAudio = { wtController?.disconnectAudio() },
@@ -5347,9 +5418,29 @@ fun PlayerSessionHost(
         }
         }
 
+        // Use the app's selected palette outside the fullscreen player's dark theme.
+        if (showSoundBooster && !effectiveInPip) {
+            Box(Modifier.fillMaxSize().zIndex(33f)) {
+                Box(Modifier.matchParentSize().pointerInput(Unit) {
+                    detectTapGestures { showSoundBooster = false }
+                })
+                SoundBoosterOverlay(
+                    level = soundBoostLevel,
+                    unavailable = soundBoostUnavailable || audioPassthroughEnabled || wtVoiceActive,
+                    onChange = CatalogConfig::setSoundBoostLevel,
+                    onDismiss = { showSoundBooster = false },
+                    modifier = Modifier
+                        .align(if (isFullscreenMode || isLandscape) Alignment.TopEnd else Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(12.dp)
+                )
+            }
+        }
+
         // Registered last inside PlayerSessionHost so it handles Back ahead of DetailScreen.
         BackHandler {
             when {
+                showSoundBooster -> showSoundBooster = false
                 showCountdownSheet -> showCountdownSheet = false
                 showWatchTogetherSheet -> showWatchTogetherSheet = false
                 showPlaybackSettingsModal -> showPlaybackSettingsModal = false
@@ -5683,11 +5774,13 @@ private fun BoxScope.AutoSkipUndoOverlay(
             .zIndex(9f)
     ) {
         val current = undoState ?: return@AnimatedVisibility
+        val liquidUndo = LocalLiquidGlass.current
         Surface(
             onClick = { onUndo(current) },
             shape = PillShape,
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            color = if (liquidUndo) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+            contentColor = if (liquidUndo) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.liquidHudGlass(PillShape)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -5731,11 +5824,13 @@ private fun BoxScope.SkipSegmentOverlay(
             .zIndex(8f)
     ) {
         val current = segment ?: return@AnimatedVisibility
+        val liquidSkip = LocalLiquidGlass.current
         Surface(
             onClick = { onSkip(current) },
             shape = PillShape,
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            color = if (liquidSkip) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+            contentColor = if (liquidSkip) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.liquidHudGlass(PillShape, highlighted = true)
         ) {
             Row(
                 modifier = Modifier.padding(
@@ -5775,10 +5870,12 @@ private fun BoxScope.DoubleTapSeekOverlay(
             .align(if (side == "left") Alignment.CenterStart else Alignment.CenterEnd)
             .padding(horizontal = if (compact) 24.dp else 64.dp)
     ) {
+        val liquidSeek = LocalLiquidGlass.current
         Surface(
             shape = PillShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-            contentColor = MaterialTheme.colorScheme.onSurface
+            color = if (liquidSeek) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            contentColor = if (liquidSeek) Color.White else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.liquidHudGlass(PillShape)
         ) {
             Row(
                 modifier = Modifier.padding(

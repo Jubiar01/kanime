@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -20,6 +22,7 @@ import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.ui.player.WatchTogetherSheetContent
 import com.kanime.app.ui.player.VoiceInviteBanner
 import com.kanime.app.ui.player.WatchTogetherVideoOverlay
+import com.kanime.app.ui.player.WatchTogetherVolumeControls
 import com.kanime.app.ui.player.videoOverlayState
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.viewmodel.AnimeViewModel
@@ -496,6 +499,75 @@ class WatchTogetherSessionTest {
 
         vm.closePlayer()
         assertNull(vm.uiState.value.playingEpisode)
+    }
+
+    @Test
+    fun roomVolumesAreLocalIndependentAndSavedWhenAdjustmentFinishes() {
+        val transport = FakeWatchTogetherTransport()
+        val controller = WatchTogetherController(transport, UnconfinedTestDispatcher(), startSessionLoops = false)
+        val bridge = FakeVoiceBridge()
+        try {
+            controller.attachVoiceEngineFactory { bridge }
+            controller.joinRoom("KR2478", "Me", "wss://relay.example/ws")
+            transport.simulateOpen()
+            transport.simulateMessage(
+                WatchTogetherPayload.RoomJoined(
+                    "KR2478", "me", "peer", listOf(WatchTogetherMember("me", "Me"), WatchTogetherMember("peer", "Rin")),
+                ),
+            )
+            transport.simulateMessage(WatchTogetherPayload.VoiceState(false), from = "peer")
+            controller.setVolumes(anime = 72, voice = 24)
+            controller.connectAudio()
+            controller.onMicPermissionResult(false)
+            assertTrue(bridge.opLog().contains("playback:24"))
+            val before = transport.sentEnvelopes.size
+            bridge.ops.clear()
+            controller.setVolumes(anime = 0)
+            assertEquals(WatchTogetherVolumes(0, 24), controller.volumes.value)
+            assertTrue(bridge.opLog().isEmpty())
+            controller.setVolumes(voice = 0)
+            assertEquals(listOf("playback:0"), bridge.opLog())
+            assertEquals(false, bridge.micEnabled)
+            assertEquals(before, transport.sentEnvelopes.size)
+            assertEquals(WatchTogetherVolumes(), WatchTogetherPrefsStore.get().volumes)
+            controller.setVolumes(anime = 64, voice = 88)
+            controller.saveVolumes()
+            val saved = WatchTogetherPrefsStore.encodePrefs(WatchTogetherPrefsStore.get())
+            assertEquals(WatchTogetherVolumes(64, 88), WatchTogetherPrefsStore.decodePrefs(saved).volumes)
+        } finally {
+            controller.dispose()
+        }
+    }
+
+    @Test
+    fun volumePreferencesDefaultToFullAndClampOutOfRangeValues() {
+        assertEquals(WatchTogetherVolumes(100, 100), WatchTogetherPrefsStore.decodePrefs("{}").volumes)
+        val invalid = """{"animeVolume":-10,"voiceVolume":150}"""
+        assertEquals(WatchTogetherVolumes(0, 100), WatchTogetherPrefsStore.decodePrefs(invalid).volumes)
+    }
+
+    @Test
+    fun slidersAdjustOnlyTheirOwnChannelAndResetRestoresBoth() {
+        val levels = mutableStateOf(WatchTogetherVolumes())
+        composeRule.setContent {
+            KAnimeTheme(darkTheme = true, updateSystemBars = false, animateTransition = false) {
+                WatchTogetherVolumeControls(
+                    levels = levels.value,
+                    showVoice = true,
+                    onAnimeChange = { levels.value = levels.value.copy(anime = it) },
+                    onVoiceChange = { levels.value = levels.value.copy(voice = it) },
+                    onFinished = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Anime volume")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(62f) }
+        composeRule.runOnIdle { assertEquals(WatchTogetherVolumes(62, 100), levels.value) }
+        composeRule.onNodeWithContentDescription("Voice chat volume")
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+        composeRule.runOnIdle { assertEquals(WatchTogetherVolumes(62, 0), levels.value) }
+        composeRule.onNodeWithText("Reset").performClick()
+        composeRule.runOnIdle { assertEquals(WatchTogetherVolumes(), levels.value) }
     }
 
     @Test

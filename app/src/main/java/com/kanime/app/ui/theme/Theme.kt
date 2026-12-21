@@ -185,6 +185,7 @@ fun KAnimeTheme(
     dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
     updateSystemBars: Boolean = true,
     @Suppress("UNUSED_PARAMETER") animateTransition: Boolean = true,
+    playerGlass: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val style by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
@@ -237,7 +238,7 @@ fun KAnimeTheme(
             colorScheme = colorScheme,
             typography = if (classic) ClassicTypography else Typography,
             shapes = if (classic) ClassicShapes else KanimeShapes,
-            content = content
+            content = { if (playerGlass) PlayerGlassTheme(content) else content() }
         )
     }
 }

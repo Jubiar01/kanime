@@ -137,7 +137,11 @@ import com.kanime.app.ui.screens.formatShortSubtitleLabel
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.PillShape
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.LocalPlayerGlass
 import com.kanime.app.ui.theme.christmasCardFrame
+import com.kanime.app.ui.theme.playerGlassSheetBorder
+import com.kanime.app.ui.theme.playerGlassSheetColor
 import java.util.Locale
 import kotlin.math.abs
 
@@ -237,16 +241,18 @@ internal fun PlayerModalSheetShell(
             Modifier.heightIn(max = boundedMaxHeight)
         }
 
+        val glass = LocalPlayerGlass.current && LocalLiquidGlass.current
+        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(heightModifier)
                 .pointerInput(Unit) { detectTapGestures { } },
-            color = colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.28f)),
-            tonalElevation = 4.dp,
-            shadowElevation = 20.dp
+            color = if (glass) playerGlassSheetColor() else colorScheme.surfaceContainerHigh,
+            shape = sheetShape,
+            border = if (glass) playerGlassSheetBorder() else BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.28f)),
+            tonalElevation = if (glass) 0.dp else 4.dp,
+            shadowElevation = if (glass) 0.dp else 20.dp
         ) {
             Column(
                 modifier = Modifier
@@ -311,6 +317,7 @@ internal fun PlayerCountdownModalCard(
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val glass = LocalPlayerGlass.current && LocalLiquidGlass.current
     Surface(
         modifier = modifier
             .widthIn(max = 620.dp)
@@ -318,11 +325,11 @@ internal fun PlayerCountdownModalCard(
             .safeDrawingPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .christmasCardFrame(RoundedCornerShape(28.dp)),
-        color = colorScheme.surfaceContainerHigh,
+        color = if (glass) playerGlassSheetColor() else colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.28f)),
-        tonalElevation = 4.dp,
-        shadowElevation = 20.dp
+        border = if (glass) playerGlassSheetBorder() else BorderStroke(0.8.dp, colorScheme.outlineVariant.copy(alpha = 0.28f)),
+        tonalElevation = if (glass) 0.dp else 4.dp,
+        shadowElevation = if (glass) 0.dp else 20.dp
     ) {
         Column(
             modifier = Modifier
@@ -1147,9 +1154,9 @@ internal fun PlayerSubtitlesSheetContent(
                         .background(
                             Brush.linearGradient(
                                 listOf(
-                                    Color(0xFF141822),
-                                    Color(0xFF202636),
-                                    Color(0xFF10131B)
+                                    Color(0xFF161619),
+                                    Color(0xFF242428),
+                                    Color(0xFF101012)
                                 )
                             )
                         )
@@ -1473,7 +1480,7 @@ internal fun PlayerSubtitlesSheetContent(
 internal fun PlayerAudioSheetContent(
     soundBoostLevel: SoundBoostLevel,
     soundBoostUnavailable: Boolean,
-    onBoostChange: (SoundBoostLevel) -> Unit,
+    onOpenSoundBooster: () -> Unit,
     nightModeAudio: Boolean,
     nightModeSupported: Boolean,
     nightModeUnavailable: Boolean,
@@ -1495,7 +1502,7 @@ internal fun PlayerAudioSheetContent(
         modifier = Modifier.fillMaxWidth()
     ) {
         item(key = "sound_booster") {
-            SoundBoosterControls(soundBoostLevel, soundBoostUnavailable, onBoostChange)
+            SoundBoosterControls(soundBoostLevel, soundBoostUnavailable, onOpenSoundBooster)
         }
         item(key = "night_mode_audio") {
             NightModeAudioRow(

@@ -265,6 +265,9 @@ internal fun WatchlistScreenContent(
     }
 
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var includeStats by remember(showClearHistoryDialog) { mutableStateOf(false) }
+    var stats by rememberSaveable { mutableStateOf(false) }
+    if (stats && com.kanime.app.BuildConfig.WRAPPED) StatsScreen { stats = false }
     var showClearDownloadsDialog by remember { mutableStateOf(false) }
     var deleteDownloadTarget by remember { mutableStateOf<DownloadLibraryEntry?>(null) }
 
@@ -297,9 +300,12 @@ internal fun WatchlistScreenContent(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.semantics { heading() }
+                        modifier = Modifier.weight(1f).semantics { heading() }
                     )
 
+                    if (com.kanime.app.BuildConfig.WRAPPED) {
+                        KanimeTextButton(onClick = { stats = true }) { Text("Your stats") }
+                    }
                     if (showClearAction) {
                         KanimeTextButton(
                             onClick = {
@@ -361,6 +367,9 @@ internal fun WatchlistScreenContent(
                     }
                 }
 
+                if (!showHeaderTitle && com.kanime.app.BuildConfig.WRAPPED) {
+                    KanimeTextButton(onClick = { stats = true }) { Text("Your stats") }
+                }
                 if (!showHeaderTitle && showClearAction) {
                     KanimeIconButton(
                         onClick = {
@@ -677,9 +686,21 @@ internal fun WatchlistScreenContent(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = MaterialTheme.shapes.extraLarge,
             title = { Text(stringResource(R.string.library_clear_history_title)) },
-            text = { Text(stringResource(R.string.library_clear_history_body)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.library_clear_history_body))
+                    if (com.kanime.app.BuildConfig.WRAPPED) {
+                        Text("Statistics are kept unless selected below. Deletion cannot be undone.")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(includeStats, { includeStats = it })
+                            Text("Also delete statistics and stop tracking")
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 KanimeFilledButton(onClick = {
+                    if (includeStats) com.kanime.app.data.stats.ActivityRepository.delete()
                     onClearHistory()
                     showClearHistoryDialog = false
                 }) {

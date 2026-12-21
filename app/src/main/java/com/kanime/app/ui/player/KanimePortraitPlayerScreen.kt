@@ -3,6 +3,8 @@ package com.kanime.app.ui.player
 import com.kanime.app.ui.components.KanimeTonalButton
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeControlChip
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.liquidHudGlass
 import com.kanime.app.ui.components.KanimeIconButton
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -682,18 +684,21 @@ private fun VideoControlsOverlay(
                 )
             }
 
+            val liquid = LocalLiquidGlass.current
             Surface(
                 onClick = onPlayPauseToggle,
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(playCircleSize)
+                color = if (liquid) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                contentColor = if (liquid) Color.White else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .size(playCircleSize)
+                    .liquidHudGlass(CircleShape, highlighted = true)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = IconTint.GREEN.color,
+                        tint = if (liquid) Color.White else IconTint.GREEN.color,
                         modifier = Modifier.size(playIconSize)
                     )
                 }

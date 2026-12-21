@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_plugin"
+        android:label="KMangaDex Plugin"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Minimal info activity (not in launcher) for transparency & dynamic discovery -->
+        <activity
+            android:name="com.kanime.plugin.kmangadex.PluginInfoActivity"
+            android:exported="true"
+            android:label="KMangaDex Plugin">
+            <intent-filter>
+                <action android:name="com.kanime.plugin.SOURCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- KMangaDex ContentProvider for manga lookup and reading -->
+        <provider
+            android:name="com.kanime.plugin.kmangadex.KMangaDexContentProvider"
+            android:authorities="com.kanime.plugin.kmangadex.provider"
+            android:exported="true">
+            <meta-data
+                android:name="kanime.plugin.id"
+                android:value="kmangadex" />
+            <meta-data
+                android:name="kanime.plugin.name"
+                android:value="KMangaDex" />
+            <meta-data
+                android:name="kanime.plugin.type"
+                android:value="manga" />
+            <meta-data
+                android:name="kanime.plugin.version"
+                android:value="1.1.0" />
+            <meta-data
+                android:name="kanime.plugin.lang"
+                android:value="MULTI" />
+        </provider>
+    </application>
+
+</manifest>

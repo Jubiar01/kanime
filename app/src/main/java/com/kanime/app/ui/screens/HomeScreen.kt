@@ -155,6 +155,9 @@ fun HomeScreen(
         topAiring = uiState.topAiringAnime,
         seasonal = uiState.seasonalAnime,
         watchHistory = uiState.watchHistory,
+        readingShelf = rememberReadingShelf(isTabActive, openSaved = { item ->
+            viewModel.openAnimeAtChapter(item.anime, item.target?.chapter)
+        }) { viewModel.openPlugins(manga = true) },
         watchlistIds = uiState.watchlistIds,
         isLoading = uiState.isLoadingHome,
         isRefreshing = uiState.isRefreshingHome,
@@ -197,6 +200,7 @@ internal fun HomeScreenContent(
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp,
     isTabActive: Boolean = true,
+    readingShelf: ReadingShelf? = null,
     onBannerVisibleChange: (Boolean) -> Unit = {}
 ) {
     val windowSize = LocalWindowSizeClass.current
@@ -284,7 +288,7 @@ internal fun HomeScreenContent(
                 contentPadding = PaddingValues(top = listTopPadding, bottom = bottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
             ) {
-                if (!isLoading && !hasAnyCatalog) {
+                if (!isLoading && !hasAnyCatalog && readingShelf == null) {
                     item(key = "home_offline_empty", contentType = "offline_empty") {
                         Box(
                             modifier = Modifier
@@ -312,7 +316,7 @@ internal fun HomeScreenContent(
                         }
                     }
                 } else {
-                    if (isOfflineFallback) {
+                    if (isOfflineFallback || (!isLoading && !hasAnyCatalog)) {
                         item(key = "home_offline_banner", contentType = "status_banner") {
                             HomeOfflineBanner(
                                 onRetryClick = onRetryClick,
@@ -334,7 +338,7 @@ internal fun HomeScreenContent(
                                 watchlistIds = watchlistIds,
                                 onWatchClick = onOpenAnime,
                                 onToggleWatchlist = onToggleWatchlist,
-                                isActive = isTabActive,
+                                isActive = isTabActive && readingShelf?.readerOpen != true,
                                 statusBarInset = heroStatusInset
                             )
                         }
@@ -355,6 +359,12 @@ internal fun HomeScreenContent(
                                 onRemoveHistory = onRemoveHistory,
                                 onSeeAllClick = onOpenWatchHistory
                             )
+                        }
+                    }
+
+                    if (readingShelf != null) {
+                        item(key = "row_continue_reading", contentType = "reading_row") {
+                            ContinueReadingSection(readingShelf, horizontalPad)
                         }
                     }
 

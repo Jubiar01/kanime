@@ -213,6 +213,24 @@
     <string name="detail_more">More</string>
     <string name="detail_less">Less</string>
     <string name="detail_tab_episodes">Episodes</string>
+    <string name="detail_tab_manga">Manga</string>
+    <string name="manga_source_title">Choose manga source</string>
+    <string name="manga_source_auto">Auto</string>
+    <string name="manga_source_auto_hint">Use the default source and enabled backups</string>
+    <string name="manga_reading_history">Reading history</string>
+    <plurals name="manga_available_chapters">
+        <item quantity="one">%1$d readable chapter</item>
+        <item quantity="other">%1$d readable chapters</item>
+    </plurals>
+    <string name="plugins_section_manga">Manga sources</string>
+    <string name="plugins_local_install">Install %1$s on this device or place it in your selected plugin folder.</string>
+    <string name="manga_install">Install Manga Plugin</string>
+    <string name="manga_enable">Enable Manga Plugin</string>
+    <string name="manga_change">Change Manga</string>
+    <string name="manga_continue">Continue Reading</string>
+    <string name="manga_settings">Manga settings</string>
+    <string name="manga_language">Translation language</string>
+    <string name="manga_default">Default manga source</string>
     <string name="detail_tab_cast">Cast</string>
     <string name="detail_tab_media">Media</string>
     <string name="detail_tab_info">Info</string>
@@ -380,6 +398,8 @@
     <string name="player_audio_language">Language</string>
     <string name="player_audio_options">%1$s · Sound booster</string>
     <string name="player_sound_booster">Sound booster</string>
+    <string name="player_boost_hint">Applies to video playback. Start with low volume and increase gradually. Higher levels may distort the sound.</string>
+    <string name="player_boost_reset">Turn off boost</string>
     <string name="player_boost_off">Off</string>
     <string name="player_boost_decibels">+%1$d dB</string>
     <string name="player_boost_unavailable">Sound booster is unavailable on this audio output.</string>
@@ -564,6 +584,11 @@
     <string name="watch_together_chat_counter">%1$d/%2$d</string>
     <!-- Watch Together v1.5: voice -->
     <string name="watch_together_voice_heading">Voice</string>
+    <string name="watch_together_volume_heading">Volume on this device</string>
+    <string name="watch_together_anime_volume">Anime volume</string>
+    <string name="watch_together_voice_volume">Voice chat volume</string>
+    <string name="watch_together_volume_percent">%1$d%%</string>
+    <string name="watch_together_volume_reset">Reset</string>
     <string name="watch_together_voice_connect">Connect audio</string>
     <string name="watch_together_voice_invite">Invited you to voice chat</string>
     <string name="watch_together_voice_join">Join voice</string>

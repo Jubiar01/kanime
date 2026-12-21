@@ -246,7 +246,7 @@ object CatalogConfig {
         _autoPlayNext.value = sp.getBoolean(KEY_AUTO_PLAY_NEXT, true)
         _spoilerFree.value = sp.getBoolean(KEY_SPOILER_FREE, false)
         val boostDb = sp.getInt(KEY_SOUND_BOOST_DB, 0)
-        _soundBoostLevel.value = SoundBoostLevel.entries.firstOrNull { it.decibels == boostDb } ?: SoundBoostLevel.OFF
+        _soundBoostLevel.value = SoundBoostLevel(if (boostDb in 0..SoundBoostLevel.MAX_DB) boostDb else 0)
         _animeUpscaleEnabled.value = sp.getBoolean(KEY_ANIME4K_UPSCALE, false)
         _animeLineSharpening.value = sp.getBoolean(KEY_LINE_SHARPENING, false)
         _animeUpscaleQuality.value = AnimeUpscaleQuality.fromId(sp.getString(KEY_ANIME4K_QUALITY, null))

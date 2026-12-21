@@ -1,5 +1,9 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.ui.theme.liquidControlBackground
+import com.kanime.app.ui.theme.liquidPanelGlass
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.GlassTone
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
@@ -69,7 +74,7 @@ import com.kanime.app.ui.theme.glassBorder
 import com.kanime.app.ui.theme.glassTint
 
 private val detailLabels = intArrayOf(
-    R.string.detail_tab_episodes, R.string.detail_tab_details, R.string.detail_tab_more_info
+    R.string.detail_tab_episodes, R.string.detail_tab_manga, R.string.detail_tab_details, R.string.detail_tab_more_info
 )
 
 @Composable
@@ -84,8 +89,8 @@ internal fun DetailTabBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
         // Use the pane width, not the screen width, on foldables and in landscape.
         BoxWithConstraints(Modifier.padding(4.dp)) {
             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val scroll = maxWidth < 240.dp * scale
-            val showIcons = maxWidth >= 342.dp * scale
+            val scroll = maxWidth < 320.dp * scale
+            val showIcons = maxWidth >= 440.dp * scale
             Row(
                 modifier = Modifier.fillMaxWidth().selectableGroup()
                     .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
@@ -93,13 +98,21 @@ internal fun DetailTabBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
             ) {
                 detailLabels.forEachIndexed { index, label ->
                     val selected = selectedTab == index
-                    val ink = if (selected) colors.onPrimary else colors.onSurfaceVariant
+                    val liquid = LocalLiquidGlass.current
+                    val ink = when {
+                        selected && liquid -> colors.onSurface
+                        selected -> colors.onPrimary
+                        else -> colors.onSurfaceVariant
+                    }
                     Row(
                         modifier = Modifier
                             .then(if (scroll) Modifier else Modifier.weight(1f))
                             .heightIn(min = KanimeSpacing.minTouchTarget)
                             .clip(PillShape)
-                            .background(if (selected) colors.primary else Color.Transparent)
+                            .then(
+                                if (liquid && selected) Modifier.liquidPanelGlass(PillShape, GlassTone.Strong)
+                                else Modifier.background(if (selected && !liquid) colors.primary else Color.Transparent)
+                            )
                             .selectable(selected = selected, role = Role.Tab, onClick = { onSelectTab(index) })
                             .padding(horizontal = if (scroll) 16.dp else 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -108,7 +121,8 @@ internal fun DetailTabBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                         if (showIcons) {
                             val icon = when (index) {
                                 0 -> Icons.AutoMirrored.Rounded.FormatListBulleted
-                                1 -> Icons.Rounded.Info
+                                1 -> Icons.Rounded.MenuBook
+                                2 -> Icons.Rounded.Info
                                 else -> Icons.Rounded.MoreHoriz
                             }
                             Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
@@ -132,7 +146,9 @@ internal fun DetailSourceSelectorBar(
     activeSourceShortName: String,
     sourceAvailability: SourceAvailabilityState,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    manga: Boolean = false,
+    statusLabel: String? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val available = sourceAvailability as? SourceAvailabilityState.Available
@@ -152,11 +168,12 @@ internal fun DetailSourceSelectorBar(
         ) {
             if (!largeText) {
                 Box(
-                    modifier = Modifier.size(40.dp).background(colors.primaryContainer, CircleShape),
+                    modifier = Modifier.size(40.dp).liquidControlBackground(CircleShape, GlassTone.Normal, colors.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        if (available == null) Icons.Rounded.HourglassEmpty else Icons.Rounded.Extension,
+                        if (available == null && statusLabel == null) Icons.Rounded.HourglassEmpty
+                        else if (manga) Icons.Rounded.MenuBook else Icons.Rounded.Extension,
                         contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(21.dp)
                     )
                 }
@@ -174,7 +191,7 @@ internal fun DetailSourceSelectorBar(
                         stringResource(R.string.detail_plugin_label),
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant
                     )
-                    val status = if (available != null) {
+                    val status = statusLabel ?: if (available != null) {
                         pluralStringResource(R.plurals.detail_available_episodes, available.episodeCount, available.episodeCount)
                     } else stringResource(R.string.detail_source_checking)
                     Text(
@@ -184,7 +201,7 @@ internal fun DetailSourceSelectorBar(
                 }
             }
             Row(
-                modifier = Modifier.background(colors.primaryContainer, PillShape)
+                modifier = Modifier.liquidControlBackground(PillShape, GlassTone.Strong, colors.primaryContainer)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -208,7 +225,8 @@ internal fun SourcePickerSheetBody(
     sourceAvailability: SourceAvailabilityState,
     onSelectPlugin: (AnimeSourcePlugin) -> Unit,
     onDismiss: () -> Unit,
-    onManagePlugins: () -> Unit
+    onManagePlugins: () -> Unit,
+    onAuto: (() -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var readyOnly by remember { mutableStateOf(false) }
@@ -241,8 +259,8 @@ internal fun SourcePickerSheetBody(
             .padding(horizontal = KanimeSpacing.lg)
     ) {
         KanimeBottomSheetHeader(
-            title = stringResource(R.string.detail_source_sheet_title),
-            icon = Icons.Rounded.Extension,
+            title = stringResource(if (onAuto == null) R.string.detail_source_sheet_title else R.string.manga_source_title),
+            icon = if (onAuto == null) Icons.Rounded.Extension else Icons.Rounded.MenuBook,
             onCloseClick = onDismiss,
             trailingAction = {
                 IconButton(onClick = onManagePlugins) {
@@ -293,11 +311,22 @@ internal fun SourcePickerSheetBody(
                     }
                 }
             }
+            if (onAuto != null && query.isBlank()) {
+                item(key = "auto") {
+                    SourceOptionRow(
+                        name = stringResource(R.string.manga_source_auto),
+                        subtitle = stringResource(R.string.manga_source_auto_hint),
+                        selected = activeSourceId.isEmpty(), enabled = true, verified = false,
+                        onSelect = onAuto
+                    )
+                }
+            }
             if (visible.isEmpty()) {
                 item(key = "empty", contentType = "empty") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             stringResource(when {
+                                ordered.isEmpty() && onAuto != null -> R.string.manga_install
                                 ordered.isEmpty() -> R.string.detail_no_video_plugins
                                 query.isNotBlank() -> R.string.detail_no_plugin_matches
                                 else -> R.string.detail_no_ready_plugins
@@ -331,8 +360,6 @@ private fun PluginOption(
     unavailable: Boolean,
     onSelect: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
     val status = when {
         !plugin.isInstalled -> R.string.plugins_not_installed
         !plugin.isEnabled -> R.string.plugins_disabled
@@ -343,15 +370,24 @@ private fun PluginOption(
     }
     val version = plugin.installedVersion ?: plugin.version
     val subtitle = stringResource(status) + if (plugin.isInstalled && version.isNotBlank()) " · v$version" else ""
+    SourceOptionRow(plugin.name.removeSuffix(" Extractor").trim(), subtitle, selected, plugin.ready, verified, onSelect)
+}
+
+@Composable
+internal fun SourceOptionRow(
+    name: String, subtitle: String, selected: Boolean, enabled: Boolean, verified: Boolean, onSelect: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
     val ink = when {
         selected -> colors.onPrimaryContainer
-        !plugin.ready -> colors.onSurfaceVariant
+        !enabled -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
     Row(
         modifier = Modifier.fillMaxWidth().clip(shape)
             .background(if (selected) colors.primaryContainer else colors.surfaceContainer)
-            .selectable(selected = selected, enabled = plugin.ready, role = Role.RadioButton, onClick = onSelect)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -364,7 +400,7 @@ private fun PluginOption(
         )
         Column(Modifier.weight(1f)) {
             Text(
-                plugin.name.removeSuffix(" Extractor").trim(), color = ink,
+                name, color = ink,
                 style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -373,6 +409,6 @@ private fun PluginOption(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        RadioButton(selected = selected, enabled = plugin.ready, onClick = null)
+        RadioButton(selected = selected, enabled = enabled, onClick = null)
     }
 }

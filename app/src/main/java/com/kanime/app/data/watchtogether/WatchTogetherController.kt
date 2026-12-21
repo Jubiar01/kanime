@@ -125,6 +125,22 @@ class WatchTogetherController(
     )
 
     private val initialPrefs = WatchTogetherPrefsStore.get()
+    // Slider updates are independent of room state so dragging cannot invalidate the whole player.
+    private val _volumes = MutableStateFlow(initialPrefs.volumes)
+    val volumes: StateFlow<WatchTogetherVolumes> = _volumes.asStateFlow()
+
+    fun setVolumes(anime: Int = volumes.value.anime, voice: Int = volumes.value.voice) {
+        val next = WatchTogetherVolumes(anime, voice).bounded()
+        if (next.voice != volumes.value.voice) voiceCoordinator.setPlaybackVolume(next.voice)
+        _volumes.value = next
+    }
+
+    fun saveVolumes() {
+        if (volumes.value != WatchTogetherPrefsStore.get().volumes) {
+            WatchTogetherPrefsStore.update(volumes = volumes.value)
+        }
+    }
+
     private val _state = MutableStateFlow(
         WatchTogetherUiState(
             nickname = initialPrefs.lastNickname,
@@ -136,8 +152,14 @@ class WatchTogetherController(
     val state: StateFlow<WatchTogetherUiState> = _state.asStateFlow()
 
     init {
+        voiceCoordinator.setPlaybackVolume(initialPrefs.volumes.voice)
         scope.launch {
+            var savedVolumes = initialPrefs.volumes
             WatchTogetherPrefsStore.stateFlow.collect { prefs ->
+                if (prefs.volumes != savedVolumes) {
+                    savedVolumes = prefs.volumes
+                    setVolumes(savedVolumes.anime, savedVolumes.voice)
+                }
                 _state.update { current ->
                     current.copy(
                         nickname = prefs.lastNickname.ifBlank { current.nickname },

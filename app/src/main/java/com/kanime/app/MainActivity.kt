@@ -1,5 +1,6 @@
 package com.kanime.app
 
+import com.kanime.app.ui.theme.PlayerGlassTheme
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeTextButton
 import android.content.BroadcastReceiver
@@ -73,6 +74,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -198,6 +200,7 @@ class MainActivity : ComponentActivity() {
         // Persist + surface crashes from inside the app (popup on next launch + Settings →
         // Diagnostics), no adb needed.
         CrashHandler.install(applicationContext)
+        com.kanime.app.data.stats.ActivityRepository.init(applicationContext)
         DownloadEngine.warmUp(applicationContext)
         // Hydrate large JSON history/prefs caches off the main thread so cold start reaches first frame faster.
         lifecycleScope.launch(Dispatchers.IO) {
@@ -573,16 +576,26 @@ private fun AppContentShell(
             onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
         ) { shellPadding ->
             val selected = uiState.selectedAnime
+            var detailTab by rememberSaveable(selected?.id) {
+                mutableStateOf(if (selected != null && uiState.continuationChapter != null) 1 else 0)
+            }
             if (uiState.showPluginsScreen) {
-                PluginsScreen(onBackClick = { viewModel.closePlugins() })
+                PluginsScreen(onBackClick = { viewModel.closePlugins() }, openManga = uiState.openMangaPlugins)
             } else if (selected != null) {
-                DetailScreen(
-                    anime = selected,
-                    viewModel = viewModel,
-                    uiState = uiState,
-                    onBackClick = { viewModel.closeAnime() },
-                    inlinePlayerSlots = inlinePlayerSlots
-                )
+                PlayerGlassTheme {
+                    DetailScreen(
+                        anime = selected,
+                        selectedTab = detailTab,
+                        onSelectTab = { tab ->
+                            if (tab != 1 && uiState.continuationChapter != null) viewModel.requestChapter(null)
+                            detailTab = tab
+                        },
+                        viewModel = viewModel,
+                        uiState = uiState,
+                        onBackClick = { viewModel.closeAnime() },
+                        inlinePlayerSlots = inlinePlayerSlots
+                    )
+                }
             } else {
                 val showInlineHeader = windowSize.useNavigationRail
                 WarmTabHost(currentTab = uiState.currentTab) { tab, isTabActive ->

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_plugin"
+        android:label="KMangaPill Plugin"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <!-- Minimal info activity (not in launcher) for transparency & dynamic discovery -->
+        <activity
+            android:name="com.kanime.plugin.kmangapill.PluginInfoActivity"
+            android:exported="true"
+            android:label="KMangaPill Plugin">
+            <intent-filter>
+                <action android:name="com.kanime.plugin.SOURCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- KMangaPill ContentProvider for manga lookup and reading -->
+        <provider
+            android:name="com.kanime.plugin.kmangapill.KMangaPillContentProvider"
+            android:authorities="com.kanime.plugin.kmangapill.provider"
+            android:exported="true">
+            <meta-data
+                android:name="kanime.plugin.id"
+                android:value="kmangapill" />
+            <meta-data
+                android:name="kanime.plugin.name"
+                android:value="KMangaPill" />
+            <meta-data
+                android:name="kanime.plugin.type"
+                android:value="manga" />
+            <meta-data
+                android:name="kanime.plugin.version"
+                android:value="1.0.0" />
+            <meta-data
+                android:name="kanime.plugin.lang"
+                android:value="EN" />
+        </provider>
+    </application>
+
+</manifest>

@@ -1,5 +1,6 @@
 package com.kanime.app.data.api
 
+import com.kanime.app.data.manga.MangaRelation
 import com.kanime.app.data.model.ExploreSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -162,6 +163,44 @@ object AniListApi {
                 null
             }
         }
+
+    internal fun hasCachedMangaRelation(anilistId: Int?, malId: Int?): Boolean {
+        val id = anilistId ?: malId ?: return false
+        val field = if (anilistId == null) "idMal" else "id"
+        return !CatalogCache.get<List<MangaRelation>>("manga-relations:$field:$id").isNullOrEmpty()
+    }
+
+    internal suspend fun mangaRelations(anilistId: Int?, malId: Int?): List<MangaRelation> {
+        val id = anilistId ?: malId ?: return emptyList()
+        val field = if (anilistId == null) "idMal" else "id"
+        val key = "manga-relations:$field:$id"
+        CatalogCache.get<List<MangaRelation>>(key)?.let { return it }
+        val query = """
+            query { Media($field: $id, type: ANIME) {
+                relations { edges { relationType node {
+                    type format id idMal isAdult title { english romaji native } synonyms
+                } } }
+            } }
+        """.trimIndent()
+        val edges = executeGraphQl(query)?.optJSONObject("Media")?.optJSONObject("relations")
+            ?.optJSONArray("edges") ?: return emptyList()
+        val matches = buildList {
+            for (i in 0 until edges.length()) {
+                val edge = edges.optJSONObject(i) ?: continue
+                val node = edge.optJSONObject("node") ?: continue
+                if (edge.optString("relationType") != "ADAPTATION" || node.optBoolean("isAdult") ||
+                    node.optString("type") != "MANGA" || node.optString("format") == "NOVEL") continue
+                val title = node.optJSONObject("title") ?: continue
+                val aliases = node.optJSONArray("synonyms")
+                val mangaId = node.optInt("id").takeIf { it > 0 } ?: continue
+                val titles = listOf("english", "romaji", "native").map { title.optString(it) } +
+                    List(minOf(aliases?.length() ?: 0, 4)) { aliases?.optString(it).orEmpty() }
+                add(MangaRelation(mangaId, node.optInt("idMal").takeIf { it > 0 }, titles))
+            }
+        }
+        CatalogCache.set(key, matches)
+        return matches
+    }
 
     private fun parseMedia(obj: JSONObject): AniListMedia {
         val titleObj = obj.optJSONObject("title")

@@ -49,7 +49,9 @@ import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.theme.GeistFontFamily
 import com.kanime.app.ui.theme.IconTint
+import com.kanime.app.ui.theme.LocalLiquidGlass
 import com.kanime.app.ui.theme.LocalReducedMotion
+import com.kanime.app.ui.theme.liquidHudGlass
 import kotlinx.coroutines.delay
 
 /** Theme-matched dark M3 tonal tokens for full-screen video player HUD overlays and modal. */
@@ -522,12 +524,23 @@ private fun LandscapeTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 6.dp else 9.dp)
         ) {
+            val liquid = LocalLiquidGlass.current
             Surface(
                 onClick = onQualityBadgeClick,
-                modifier = Modifier.height(metrics.iconCircleSize.coerceAtLeast(34.dp)),
+                modifier = Modifier
+                    .height(metrics.iconCircleSize.coerceAtLeast(34.dp))
+                    .liquidHudGlass(CircleShape, isVideoEnhanced),
                 shape = CircleShape,
-                color = if (isVideoEnhanced) LandscapeHudTokens.AccentContainer else LandscapeHudTokens.SurfaceContainer,
-                contentColor = if (isVideoEnhanced) LandscapeHudTokens.AccentContainerContent else LandscapeHudTokens.TextPrimary
+                color = when {
+                    liquid -> Color.Transparent
+                    isVideoEnhanced -> LandscapeHudTokens.AccentContainer
+                    else -> LandscapeHudTokens.SurfaceContainer
+                },
+                contentColor = when {
+                    liquid -> Color.White
+                    isVideoEnhanced -> LandscapeHudTokens.AccentContainerContent
+                    else -> LandscapeHudTokens.TextPrimary
+                }
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -687,11 +700,13 @@ private fun LandscapeCountdownPill(
         }
     }
     val compactTime = EpisodeCountdownFormatter.formatCompactCountdown(airingAtSec, nowMs) ?: return
+    val liquid = LocalLiquidGlass.current
     Surface(
         onClick = onClick,
+        modifier = Modifier.liquidHudGlass(CircleShape),
         shape = CircleShape,
-        color = LandscapeHudTokens.AccentContainer,
-        contentColor = LandscapeHudTokens.AccentContainerContent
+        color = if (liquid) Color.Transparent else LandscapeHudTokens.AccentContainer,
+        contentColor = if (liquid) Color.White else LandscapeHudTokens.AccentContainerContent
     ) {
         Row(
             modifier = Modifier.padding(
@@ -704,7 +719,7 @@ private fun LandscapeCountdownPill(
             Icon(
                 imageVector = Icons.Rounded.Schedule,
                 contentDescription = null,
-                tint = IconTint.AMBER.color,
+                tint = if (liquid) IconTint.AMBER.onVideo else IconTint.AMBER.color,
                 modifier = Modifier.size(if (compact) 11.dp else 13.dp)
             )
             Text(
@@ -758,12 +773,15 @@ private fun LandscapeCenterTransport(
             )
         }
 
+        val liquid = LocalLiquidGlass.current
         Surface(
             onClick = onPlayPauseToggle,
-            modifier = Modifier.size(metrics.centerPlaySize),
+            modifier = Modifier
+                .size(metrics.centerPlaySize)
+                .liquidHudGlass(CircleShape, highlighted = true),
             shape = CircleShape,
-            color = LandscapeHudTokens.SurfaceContainerHigh,
-            contentColor = LandscapeHudTokens.TextPrimary
+            color = if (liquid) Color.Transparent else LandscapeHudTokens.SurfaceContainerHigh,
+            contentColor = if (liquid) Color.White else LandscapeHudTokens.TextPrimary
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Crossfade(
@@ -774,7 +792,7 @@ private fun LandscapeCenterTransport(
                     Icon(
                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playing) "Pause" else "Play",
-                        tint = IconTint.GREEN.color,
+                        tint = if (liquid) Color.White else IconTint.GREEN.color,
                         modifier = Modifier.size(if (metrics.isCompact) 30.dp else 38.dp)
                     )
                 }
@@ -1222,8 +1240,7 @@ private fun LandscapeBottomActionRow(
             Row(
                 modifier = Modifier
                     .height(metrics.bottomPillHeight)
-                    .clip(CircleShape)
-                    .background(LandscapeHudTokens.SurfaceContainer),
+                    .hudGroup(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -1241,7 +1258,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "Playback Settings",
-                        tint = if (state.showPlaybackSettings) IconTint.GREEN.color else IconTint.INDIGO.color,
+                        tint = if (state.showPlaybackSettings) IconTint.GREEN.forHud() else IconTint.INDIGO.forHud(),
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1254,8 +1271,11 @@ private fun LandscapeBottomActionRow(
                     active = true,
                     height = metrics.bottomPillHeight,
                     bordered = false,
-                    activeContainerColor = LandscapeHudTokens.AccentContainer,
-                    activeContentColor = LandscapeHudTokens.AccentContainerContent
+                    activeContainerColor = if (LocalLiquidGlass.current) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)
+                    } else LandscapeHudTokens.AccentContainer,
+                    activeContentColor = if (LocalLiquidGlass.current) Color.White else LandscapeHudTokens.AccentContainerContent,
+                    shapeOverride = if (LocalLiquidGlass.current) CircleShape else null
                 )
             }
 
@@ -1287,8 +1307,10 @@ private fun LandscapeBottomActionRow(
                     showChevron = false,
                     height = metrics.bottomPillHeight,
                     bordered = false,
-                    activeContainerColor = LandscapeHudTokens.AccentContainer,
-                    activeContentColor = LandscapeHudTokens.AccentContainerContent
+                    modifier = Modifier.liquidHudGlass(CircleShape, highlighted = true),
+                    activeContainerColor = if (LocalLiquidGlass.current) Color.Transparent else LandscapeHudTokens.AccentContainer,
+                    activeContentColor = if (LocalLiquidGlass.current) Color.White else LandscapeHudTokens.AccentContainerContent,
+                    shapeOverride = if (LocalLiquidGlass.current) CircleShape else null
                 )
             }
         }
@@ -1310,15 +1332,16 @@ private fun LandscapeBottomActionRow(
                 showChevron = false,
                 height = metrics.bottomPillHeight,
                 bordered = false,
-                containerColor = LandscapeHudTokens.SurfaceContainer,
-                contentColor = LandscapeHudTokens.TextPrimary
+                modifier = Modifier.liquidHudGlass(CircleShape),
+                containerColor = if (LocalLiquidGlass.current) Color.Transparent else LandscapeHudTokens.SurfaceContainer,
+                contentColor = if (LocalLiquidGlass.current) Color.White else LandscapeHudTokens.TextPrimary,
+                shapeOverride = if (LocalLiquidGlass.current) CircleShape else null
             )
 
             Row(
                 modifier = Modifier
                     .height(metrics.bottomPillHeight)
-                    .clip(CircleShape)
-                    .background(LandscapeHudTokens.SurfaceContainer)
+                    .hudGroup()
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1331,7 +1354,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.PictureInPictureAlt,
                         contentDescription = "Picture-in-Picture",
-                        tint = IconTint.BLUE.color,
+                        tint = IconTint.BLUE.forHud(),
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1343,7 +1366,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.ScreenRotation,
                         contentDescription = "Rotate screen",
-                        tint = IconTint.TEAL.color,
+                        tint = IconTint.TEAL.forHud(),
                         modifier = Modifier.size(metrics.iconSize)
                     )
                 }
@@ -1355,7 +1378,7 @@ private fun LandscapeBottomActionRow(
                     Icon(
                         imageVector = Icons.Rounded.FullscreenExit,
                         contentDescription = "Exit Fullscreen",
-                        tint = IconTint.GREEN.color,
+                        tint = IconTint.GREEN.forHud(),
                         modifier = Modifier.size(metrics.iconSize + 2.dp)
                     )
                 }
@@ -1391,6 +1414,15 @@ private fun LandscapeBottomActionRow(
     }
 }
 
+/** Rounded HUD cluster: solid tonal pill normally, shared glass capsule on Liquid Glass. */
+@Composable
+private fun Modifier.hudGroup(): Modifier =
+    if (LocalLiquidGlass.current) liquidHudGlass(CircleShape).clip(CircleShape)
+    else clip(CircleShape).background(LandscapeHudTokens.SurfaceContainer)
+
+@Composable
+private fun IconTint.forHud(): Color = if (LocalLiquidGlass.current) onVideo else color
+
 @Composable
 private fun LandscapeDropdownPill(
     icon: ImageVector,
@@ -1400,6 +1432,24 @@ private fun LandscapeDropdownPill(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    if (LocalLiquidGlass.current) {
+        KanimeControlChip(
+            icon = icon,
+            label = label,
+            onClick = onClick,
+            modifier = Modifier.liquidHudGlass(CircleShape, highlighted = active),
+            compact = compact,
+            active = active,
+            height = height,
+            bordered = false,
+            containerColor = Color.Transparent,
+            contentColor = Color.White,
+            activeContainerColor = Color.Transparent,
+            activeContentColor = Color.White,
+            shapeOverride = CircleShape
+        )
+        return
+    }
     KanimeControlChip(
         icon = icon,
         label = label,
@@ -1426,18 +1476,32 @@ private fun LandscapeCircleButton(
     iconTint: IconTint = IconTint.GREEN,
     modifier: Modifier = Modifier
 ) {
+    val liquid = LocalLiquidGlass.current
     Surface(
         onClick = onClick,
-        modifier = modifier.size(size),
+        modifier = modifier.size(size).liquidHudGlass(CircleShape, highlighted),
         shape = CircleShape,
-        color = if (highlighted) LandscapeHudTokens.AccentContainer else LandscapeHudTokens.SurfaceContainer,
-        contentColor = if (highlighted) LandscapeHudTokens.AccentContainerContent else LandscapeHudTokens.TextPrimary
+        color = when {
+            liquid -> Color.Transparent
+            highlighted -> LandscapeHudTokens.AccentContainer
+            else -> LandscapeHudTokens.SurfaceContainer
+        },
+        contentColor = when {
+            liquid -> Color.White
+            highlighted -> LandscapeHudTokens.AccentContainerContent
+            else -> LandscapeHudTokens.TextPrimary
+        }
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (highlighted) IconTint.GREEN.color else iconTint.color,
+                tint = when {
+                    liquid && highlighted -> Color.White
+                    liquid -> iconTint.onVideo
+                    highlighted -> IconTint.GREEN.color
+                    else -> iconTint.color
+                },
                 modifier = Modifier.size(iconSize)
             )
         }

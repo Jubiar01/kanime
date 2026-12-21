@@ -71,6 +71,7 @@ object SubtitleOffsetHelper {
     private val ASS_DRAWING_TAG_REGEX = Regex("""\{[^}]*\\p[1-9][^}]*\}""")
     private val ASS_DRAWING_SPAN_REGEX = Regex("""\{[^}]*\\p[1-9][^}]*\}.*?(?:\{[^}]*\\p0[^}]*\}|$)""")
     private val ASS_OVERRIDE_BLOCK_REGEX = Regex("""\{[^}]*\}""")
+    private val ASS_COMMENT_BLOCK_REGEX = Regex("""\{(?!\\)[^}]*\}""")
 
     internal fun stripBom(text: String): String = text.removePrefix("\uFEFF")
 
@@ -232,6 +233,12 @@ object SubtitleOffsetHelper {
             if (ASS_DRAWING_TAG_REGEX.containsMatchIn(dialogueText)) {
                 dialogueText = ASS_DRAWING_SPAN_REGEX.replace(dialogueText, "")
             }
+            // Drawing cues that lost their \p1 tag (or whose tag sits in a style) are still coordinate soup.
+            if (SubtitleCueSanitizer.isVectorDrawing(dialogueText)) {
+                continue
+            }
+            // `{=63}` style comment blocks are invisible in libass but Media3 prints them as text.
+            dialogueText = ASS_COMMENT_BLOCK_REGEX.replace(dialogueText, "")
             // Strip oversized inline animation/blur/grain override blocks (> 250 chars) while preserving readable text
             dialogueText = ASS_OVERRIDE_BLOCK_REGEX.replace(dialogueText) { m ->
                 if (m.value.length > 250) "" else m.value
@@ -536,7 +543,7 @@ object SubtitleOffsetHelper {
                 parseAssTimestampMs(m.groupValues[2])
             }.sorted()
         }
-        CUE_TIMING_REGEX.findAll(raw)
+        CUE_TIMING_REGEX.findAll(SubtitleCueSanitizer.cleanTimedText(raw))
             .mapNotNull { parseTimestampMs(it.groupValues[1]) }
             .sorted()
             .toList()
@@ -561,7 +568,8 @@ object SubtitleOffsetHelper {
         val processed = if (format == SubtitleFormat.ASS) {
             shiftSubtitleText(sanitizeAssText(raw), offsetMs, scale)
         } else {
-            shiftSubtitleText(normalizeOverlappingCues(raw, format), offsetMs, scale)
+            val cleanedRaw = SubtitleCueSanitizer.cleanTimedText(raw)
+            shiftSubtitleText(normalizeOverlappingCues(cleanedRaw, format), offsetMs, scale)
         }
         val dir = File(context.cacheDir, "subtitles_shifted").apply { mkdirs() }
         val file = File(dir, "sub_${url.hashCode().toUInt()}_${offsetMs}_${(scale * 10000).toLong()}.${format.ext}")

@@ -1,5 +1,9 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.theme.liquidControlBackground
+import com.kanime.app.ui.theme.liquidPanelGlass
+import com.kanime.app.ui.theme.liquidControlColor
+import com.kanime.app.ui.theme.GlassTone
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -82,6 +86,7 @@ import com.kanime.app.ui.theme.PillShape
 @Immutable
 class InlinePlayerSlots(
     val playingEpisodeNumber: Int,
+    val pauseForReading: () -> Unit = {},
     val viewport: @Composable (Modifier) -> Unit,
     val controlsBar: @Composable () -> Unit
 )
@@ -528,8 +533,9 @@ fun InlinePlayerControlsBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                color = colorScheme.primaryContainer,
-                shape = PillShape
+                color = liquidControlColor(colorScheme.primaryContainer),
+                shape = PillShape,
+                modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Strong)
             ) {
                 Text(
                     text = stringResource(R.string.episode_playing),
@@ -640,7 +646,11 @@ private fun InlineControlPill(
         modifier = Modifier
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(50))
-            .background(containerColor)
+            .liquidControlBackground(
+                RoundedCornerShape(50),
+                if (active && enabled) GlassTone.Strong else GlassTone.Normal,
+                containerColor
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

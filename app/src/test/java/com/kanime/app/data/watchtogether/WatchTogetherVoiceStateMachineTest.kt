@@ -48,6 +48,10 @@ internal class FakeVoiceBridge : WatchTogetherVoiceBridge {
         speakerEnabled = enabled
     }
 
+    override fun setPlaybackVolume(percent: Int) {
+        ops += "playback:$percent"
+    }
+
     override fun setStatsVisible(visible: Boolean) {
         ops += "stats:$visible"
     }

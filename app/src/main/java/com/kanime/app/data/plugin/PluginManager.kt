@@ -135,7 +135,7 @@ object PluginManager {
     val activeSourceId: StateFlow<String> = _activeSourceId.asStateFlow()
 
     fun setActiveSource(id: String) {
-        _activeSourceId.value = id
+        if (_plugins.value.any { it.id == id && it.isVideoPlugin }) _activeSourceId.value = id
     }
 
     fun getEnabledSubtitlePlugins(): List<AnimeSourcePlugin> {
@@ -392,7 +392,11 @@ object PluginManager {
             .ifBlank { if (pkgName.isNotBlank()) "$pkgName.provider" else "" }
         val id = obj.optString("id", "plugin_$index")
         val pluginType = obj.optString("pluginType", "").trim().ifBlank {
-            if (id.equals("kopensubtitle", ignoreCase = true) ||
+            if (id.equals("kkeiyoushi", true) || pkgName == "com.kanime.plugin.kkeiyoushi" ||
+                id.equals("kmangadex", true) || id.equals("kmangapill", true) ||
+                pkgName == "com.kanime.plugin.kmangadex" || pkgName == "com.kanime.plugin.kmangapill") {
+                "manga"
+            } else if (id.equals("kopensubtitle", ignoreCase = true) ||
                 pkgName.contains("subtitle", ignoreCase = true)
             ) {
                 "subtitle"
@@ -495,7 +499,11 @@ object PluginManager {
             }
         }
 
-        val catalogUpdateAvailable = (doc.configVersion > localVersion) || newPlugins.isNotEmpty()
+        val downloadAdded = inspectedRemote.any { remote ->
+            remote.isMangaPlugin && remote.canDownload &&
+                localPlugins.any { it.id == remote.id && !it.canDownload }
+        }
+        val catalogUpdateAvailable = doc.configVersion > localVersion || newPlugins.isNotEmpty() || downloadAdded
         val updatedPlugins = inspectedRemote.filter { it.isInstalled && it.hasUpdate }
 
         return Result.success(
@@ -515,14 +523,12 @@ object PluginManager {
         )
     }
 
-    private fun parseConfigVersion(jsonStr: String): Int {
-        return parseCatalogDocument(jsonStr).getOrNull()?.configVersion ?: 0
-    }
+    internal fun mergePlugins(primary: List<AnimeSourcePlugin>, extras: List<AnimeSourcePlugin>) =
+        primary + extras.filter { extra ->
+            primary.none { it.id == extra.id || (extra.packageName.isNotBlank() && it.packageName == extra.packageName) }
+        }
 
-    /**
-     * Loads plugin definitions from filesDir/plugins.json or bundled assets/plugins.json.
-     * Prioritizes newer plugin_config_version from assets if the app was updated.
-     */
+    /** Retain saved and custom sources when a newer app bundles additional plugins. */
     fun loadPluginsFromJson(context: Context): List<AnimeSourcePlugin> {
         val file = File(context.filesDir, PLUGINS_JSON_FILE)
 
@@ -536,37 +542,16 @@ object PluginManager {
             try { file.readText() } catch (_: Exception) { null }
         } else null
 
-        val assetVer = assetContent?.let { parseConfigVersion(it) } ?: 0
-        val fileVer = fileContent?.let { parseConfigVersion(it) } ?: 0
-
-        val jsonContent = if (assetVer > fileVer || fileContent.isNullOrBlank()) {
-            if (!assetContent.isNullOrBlank()) {
-                writeAtomically(file, assetContent)
-            }
-            assetContent
-        } else {
-            fileContent
-        }
-
-        if (jsonContent.isNullOrBlank()) {
-            _pluginConfigVersionFlow.value = 1
-            _appliedReleaseNotesFlow.value = emptyList()
-            return listOf(defaultKanikotoPlugin)
-        }
-
-        val parsed = parseCatalogDocument(jsonContent).getOrNull()
+        val bundled = assetContent?.let { parseCatalogDocument(it).getOrNull() }
+        val saved = fileContent?.let { parseCatalogDocument(it).getOrNull() }
+        val useAsset = bundled != null && (saved == null || bundled.configVersion > saved.configVersion)
+        val parsed = if (useAsset) bundled else saved
         if (parsed == null) {
-            Log.e(TAG, "Malformed plugins.json; falling back to asset or default")
-            val assetParsed = assetContent?.let { parseCatalogDocument(it).getOrNull() }
-            if (assetParsed != null && assetParsed.plugins.isNotEmpty()) {
-                _pluginConfigVersionFlow.value = assetParsed.configVersion
-                _appliedReleaseNotesFlow.value = assetParsed.releaseNotes
-                _appliedReleaseDate = assetParsed.releaseDate
-                _appliedMinAppVersion = assetParsed.minAppVersion
-                return assetParsed.plugins
-            }
+            Log.e(TAG, "No valid plugin catalog, using default")
             _pluginConfigVersionFlow.value = 1
             _appliedReleaseNotesFlow.value = emptyList()
+            _appliedReleaseDate = null
+            _appliedMinAppVersion = null
             return listOf(defaultKanikotoPlugin)
         }
 
@@ -574,7 +559,19 @@ object PluginManager {
         _appliedReleaseNotesFlow.value = parsed.releaseNotes
         _appliedReleaseDate = parsed.releaseDate
         _appliedMinAppVersion = parsed.minAppVersion
-        return if (parsed.plugins.isEmpty()) listOf(defaultKanikotoPlugin) else parsed.plugins
+        val base = parsed.plugins.ifEmpty { listOf(defaultKanikotoPlugin) }
+        val localManga = bundled?.plugins.orEmpty().filter { it.isMangaPlugin }
+        val merged = if (useAsset) mergePlugins(base, saved?.plugins.orEmpty())
+            else mergePlugins(base, localManga).map { entry ->
+                // Refresh a previously bundled local APK without replacing remote or custom metadata.
+                val newer = localManga.firstOrNull {
+                    entry.isMangaPlugin && !entry.canDownload && entry.id == it.id &&
+                        entry.packageName == it.packageName && isNewerVersion(it.version, entry.version)
+                }
+                if (newer == null) entry else entry.copy(version = newer.version, versionCode = newer.versionCode)
+            }
+        if (useAsset || merged != base) savePluginsToJson(context, merged)
+        return merged
     }
 
     private fun writeAtomically(target: File, content: String): Boolean {
@@ -600,51 +597,54 @@ object PluginManager {
         releaseDate: String? = _appliedReleaseDate,
         minAppVersion: String? = _appliedMinAppVersion
     ) {
-        val root = JSONObject().apply {
-            put("plugin_config_version", configVersion)
-            if (!releaseDate.isNullOrBlank()) put("release_date", releaseDate)
-            if (!minAppVersion.isNullOrBlank()) put("min_app_version", minAppVersion)
-            if (releaseNotes.isNotEmpty()) {
-                val notesArr = JSONArray()
-                releaseNotes.forEach { notesArr.put(it) }
-                put("release_notes", notesArr)
-            }
-            val jsonArray = JSONArray()
-            for (p in pluginList) {
-                val jo = JSONObject().apply {
-                    put("id", p.id)
-                    put("name", p.name)
-                    put("packageName", p.packageName)
-                    put("providerAuthority", p.providerAuthority)
-                    if (p.isSubtitlePlugin) {
-                        put("pluginType", p.pluginType)
-                    }
-                    put("version", p.version)
-                    put("versionCode", p.versionCode)
-                    put("author", p.author)
-                    put("description", p.description)
-                    put("sourceUrl", p.sourceUrl)
-                    put("apkFileName", p.apkFileName)
-                    if (!p.apkDownloadUrl.isNullOrBlank()) {
-                        put("apkDownloadUrl", p.apkDownloadUrl)
-                    }
-                    put("apkSize", p.apkSize)
-                    put("isDefault", p.isDefault)
-                    val cl = p.resolvedChangelogItems
-                    if (cl.isNotEmpty()) {
-                        val clArr = JSONArray()
-                        cl.forEach { clArr.put(it) }
-                        put("changelog", clArr)
-                    }
-                    val ca = JSONArray()
-                    p.capabilities.forEach { ca.put(it) }
-                    put("capabilities", ca)
-                }
-                jsonArray.put(jo)
-            }
-            put("plugins", jsonArray)
-        }
+        val root = catalogJson(pluginList, configVersion, releaseNotes, releaseDate, minAppVersion)
         writeAtomically(File(context.filesDir, PLUGINS_JSON_FILE), root.toString(2))
+    }
+
+    internal fun catalogJson(
+        pluginList: List<AnimeSourcePlugin>, configVersion: Int,
+        releaseNotes: List<String> = emptyList(), releaseDate: String? = null, minAppVersion: String? = null
+    ): JSONObject = JSONObject().apply {
+        put("plugin_config_version", configVersion)
+        if (!releaseDate.isNullOrBlank()) put("release_date", releaseDate)
+        if (!minAppVersion.isNullOrBlank()) put("min_app_version", minAppVersion)
+        if (releaseNotes.isNotEmpty()) {
+            val notesArr = JSONArray()
+            releaseNotes.forEach { notesArr.put(it) }
+            put("release_notes", notesArr)
+        }
+        val jsonArray = JSONArray()
+        for (p in pluginList) {
+            val jo = JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("packageName", p.packageName)
+                put("providerAuthority", p.providerAuthority)
+                put("pluginType", p.pluginType)
+                put("version", p.version)
+                put("versionCode", p.versionCode)
+                put("author", p.author)
+                put("description", p.description)
+                put("sourceUrl", p.sourceUrl)
+                put("apkFileName", p.apkFileName)
+                if (!p.apkDownloadUrl.isNullOrBlank()) {
+                    put("apkDownloadUrl", p.apkDownloadUrl)
+                }
+                put("apkSize", p.apkSize)
+                put("isDefault", p.isDefault)
+                val cl = p.resolvedChangelogItems
+                if (cl.isNotEmpty()) {
+                    val clArr = JSONArray()
+                    cl.forEach { clArr.put(it) }
+                    put("changelog", clArr)
+                }
+                val ca = JSONArray()
+                p.capabilities.forEach { ca.put(it) }
+                put("capabilities", ca)
+            }
+            jsonArray.put(jo)
+        }
+        put("plugins", jsonArray)
     }
 
     private fun appendCacheBuster(rawUrl: String): String {
@@ -884,17 +884,7 @@ object PluginManager {
             val targetDate = updateInfo.releaseDate ?: _appliedReleaseDate
             val targetMinApp = updateInfo.minAppVersion ?: _appliedMinAppVersion
 
-            val mergedPlugins = if (updateInfo.plugins.isNotEmpty()) {
-                val customLocalPlugins = currentLocal.filter { local ->
-                    updateInfo.plugins.none { remote ->
-                        remote.id == local.id ||
-                            (local.packageName.isNotBlank() && remote.packageName == local.packageName)
-                    }
-                }
-                updateInfo.plugins + customLocalPlugins
-            } else {
-                currentLocal
-            }
+            val mergedPlugins = mergePlugins(updateInfo.plugins, currentLocal)
 
             savePluginsToJson(
                 context = context,

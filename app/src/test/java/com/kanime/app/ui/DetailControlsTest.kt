@@ -34,7 +34,14 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.kanime.app.data.manga.Chapter
+import com.kanime.app.data.manga.MANGA_DEX
+import com.kanime.app.data.manga.Manga
+import com.kanime.app.data.manga.ReadingEntry
+import com.kanime.app.data.manga.ReadingSeries
 import com.kanime.app.data.plugin.AnimeSourcePlugin
+import com.kanime.app.ui.screens.ContinueReadingSection
+import com.kanime.app.ui.screens.ReadingShelf
 import com.kanime.app.ui.screens.DetailSourceSelectorBar
 import com.kanime.app.ui.screens.DetailTabBar
 import com.kanime.app.ui.screens.SourceAvailabilityState
@@ -87,7 +94,7 @@ class DetailControlsTest {
                 ThemePreferences.setThemeStyle(context, style)
                 dark = style != ThemeStyle.CLASSIC
                 compose.waitForIdle()
-                listOf("Episodes", "Details", "More").forEachIndexed { index, label ->
+                listOf("Episodes", "Manga", "Details", "More").forEachIndexed { index, label ->
                     val tab = compose.onNode(hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
                     tab.assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
                     assertEquals(index, selected)
@@ -118,6 +125,7 @@ class DetailControlsTest {
             }
         }
         capture("narrow")
+        compose.onNodeWithText("Manga").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         compose.onNodeWithText("More").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         compose.onNodeWithText("Episodes").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         compose.onNodeWithText("Switch").performClick()
@@ -129,6 +137,51 @@ class DetailControlsTest {
             name, name, "com.example.$name", "1.0", author = "KAnime", description = "Source $name",
             isInstalled = installed, isEnabled = enabled, sourceUrl = "", apkFileName = "", apkSize = ""
         )
+
+    @Test
+    fun continueReadingShowsSavedPageAndOpensHistorySeparately() {
+        val entry = ReadingEntry(
+            ReadingSeries("anime", MANGA_DEX, Manga("series", "Sample manga"), true),
+            Chapter("chapter", "1", "", "", "", sourceId = MANGA_DEX), 3, 10, null
+        )
+        var opened: ReadingEntry? = null
+        var history = false
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false) {
+                ContinueReadingSection(ReadingShelf(listOf(entry), { opened = it }, { history = true }), 12.dp)
+            }
+        }
+        compose.onNodeWithText("Continue Reading").assertIsDisplayed()
+        compose.onNodeWithText("Page 4 of 10 · EN").assertIsDisplayed()
+        compose.onNodeWithText("Sample manga").performClick()
+        assertEquals(entry, opened)
+        compose.onNodeWithText("Reading history").performClick()
+        assertTrue(history)
+    }
+
+    @Test
+    fun mangaPickerOffersAutoAndOnlyReadyMangaPluginsCanBeSelected() {
+        val ready = plugin("KMangaDex").copy(pluginType = "manga")
+        val disabled = plugin("KMangaPill", enabled = false).copy(pluginType = "manga")
+        var chosen by mutableStateOf("")
+        compose.setContent {
+            KAnimeTheme(updateSystemBars = false) {
+                SourcePickerSheetBody(
+                    listOf(ready, disabled), chosen, SourceAvailabilityState.Checking("Auto"),
+                    onSelectPlugin = { chosen = it.id }, onDismiss = {}, onManagePlugins = {},
+                    onAuto = { chosen = "" }
+                )
+            }
+        }
+        compose.onNodeWithText("Choose manga source").assertIsDisplayed()
+        compose.onNodeWithText("Auto").assertIsSelected()
+        compose.onNodeWithText("KMangaPill").assertIsNotEnabled()
+        compose.onNodeWithText("Ready (1)").performClick()
+        compose.onNodeWithText("KMangaPill").assertDoesNotExist()
+        compose.onNodeWithText("KMangaDex").performClick().assertIsSelected()
+        compose.onNodeWithText("Auto").performClick().assertIsSelected()
+        assertEquals("", chosen)
+    }
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

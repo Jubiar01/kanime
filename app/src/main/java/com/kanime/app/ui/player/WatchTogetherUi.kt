@@ -3,6 +3,7 @@ package com.kanime.app.ui.player
 import com.kanime.app.ui.components.KanimeChoiceGroup
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeOutlinedButton
+import com.kanime.app.ui.components.KanimeSlider
 import com.kanime.app.ui.components.KanimeTextButton
 import com.kanime.app.ui.components.KanimeTonalButton
 import com.kanime.app.ui.components.KanimeTonalIconButton
@@ -104,6 +105,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +127,7 @@ import com.kanime.app.data.watchtogether.WatchTogetherProtocol
 import com.kanime.app.data.watchtogether.WatchTogetherReactionEvent
 import com.kanime.app.data.watchtogether.WatchTogetherRoomState
 import com.kanime.app.data.watchtogether.WatchTogetherUiState
+import com.kanime.app.data.watchtogether.WatchTogetherVolumes
 import com.kanime.app.data.watchtogether.voice.WatchTogetherRttBucket
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePeerLink
 import com.kanime.app.data.watchtogether.voice.WatchTogetherVoicePhase
@@ -135,6 +138,7 @@ import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.PillShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val BINARY_OPTIONS = listOf(false, true)
@@ -153,6 +157,7 @@ internal fun WatchTogetherSheetContent(
     onSendChat: (String) -> Boolean = { false },
     onSetChatPanelOpen: (Boolean) -> Unit = {},
     onVoicePanelVisible: (Boolean) -> Unit = {},
+    volumeControls: @Composable (showVoice: Boolean) -> Unit = {},
     onToggleDnd: () -> Unit = {},
     onConnectAudio: () -> Unit = {},
     onDisconnectAudio: () -> Unit = {},
@@ -219,6 +224,7 @@ internal fun WatchTogetherSheetContent(
                             dndMode = uiState.dndMode,
                             voice = uiState.voice,
                             voiceParticipantCount = uiState.voiceParticipantCount,
+                            volumeControls = volumeControls,
                             pendingEpisodeRequest = uiState.pendingEpisodeRequest,
                             onToggleDnd = onToggleDnd,
                             onConnectAudio = onConnectAudio,
@@ -496,6 +502,7 @@ private fun ActiveWatchTogetherPanel(
     dndMode: Boolean,
     voice: WatchTogetherVoiceState,
     voiceParticipantCount: Int,
+    volumeControls: @Composable (showVoice: Boolean) -> Unit,
     pendingEpisodeRequest: WatchTogetherPendingEpisodeRequest?,
     onToggleDnd: () -> Unit,
     onConnectAudio: () -> Unit,
@@ -729,6 +736,8 @@ private fun ActiveWatchTogetherPanel(
                 onSetPushToTalk = onSetPushToTalk,
             )
         }
+
+        volumeControls(!dndMode)
 
         HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.25f))
 
@@ -997,6 +1006,84 @@ private fun EpisodeRequestSection(
             }
         }
     }
+}
+
+@Composable
+internal fun WatchTogetherVolumeControls(
+    levels: WatchTogetherVolumes,
+    showVoice: Boolean,
+    onAnimeChange: (Int) -> Unit,
+    onVoiceChange: (Int) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.watch_together_volume_heading),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                KanimeTextButton(
+                    enabled = levels.anime != 100 || (showVoice && levels.voice != 100),
+                    onClick = {
+                        onAnimeChange(100)
+                        if (showVoice) onVoiceChange(100)
+                        onFinished()
+                    },
+                ) {
+                    Text(stringResource(R.string.watch_together_volume_reset))
+                }
+            }
+            WatchTogetherVolumeSlider(
+                label = stringResource(R.string.watch_together_anime_volume),
+                percent = levels.anime,
+                onChange = onAnimeChange,
+                onFinished = onFinished,
+            )
+            if (showVoice) {
+                WatchTogetherVolumeSlider(
+                    label = stringResource(R.string.watch_together_voice_volume),
+                    percent = levels.voice,
+                    onChange = onVoiceChange,
+                    onFinished = onFinished,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchTogetherVolumeSlider(
+    label: String,
+    percent: Int,
+    onChange: (Int) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val valueLabel = stringResource(R.string.watch_together_volume_percent, percent)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = valueLabel,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+    KanimeSlider(
+        value = percent.toFloat(),
+        valueRange = 0f..100f,
+        onValueChange = { onChange(it.roundToInt()) },
+        onValueChangeFinished = onFinished,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = label
+            stateDescription = valueLabel
+        },
+    )
 }
 
 @Composable

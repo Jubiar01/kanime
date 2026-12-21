@@ -443,7 +443,7 @@ object DownloadEngine {
 
     private suspend fun reconcileLeases() {
         if (!this::appContext.isInitialized) return
-        val pluginsById = PluginManager.plugins.value.associateBy { it.id }
+        val pluginsById = PluginManager.plugins.value.filter { it.isVideoPlugin }.associateBy { it.id }
         val needed = HashSet<String>()
 
         fun authorityFor(id: String, download: Download?): String? {
@@ -524,6 +524,7 @@ object DownloadEngine {
         episode: Episode,
         servers: List<PluginServer> = emptyList(),
     ): String? = withContext(Dispatchers.IO) {
+        if (!plugin.isVideoPlugin) return@withContext "A video source is required."
         manager(context)
         val id = downloadId(plugin.id, anime.id, episode.episodeNumber)
         retryStates.remove(id)
@@ -564,6 +565,7 @@ object DownloadEngine {
         anime: Anime,
         episodes: List<Episode>,
     ): Int {
+        if (!plugin.isVideoPlugin) return 0
         manager(context)
         val toQueue = mutableListOf<String>()
         val existingMap = _downloads.value
@@ -709,7 +711,7 @@ object DownloadEngine {
             existingCtx != null -> existingCtx
             meta != null && !meta.episodeId.isNullOrBlank() -> {
                 val authority = meta.pluginAuthority
-                    ?: PluginManager.plugins.value.firstOrNull { it.id == meta.pluginId }?.providerAuthority
+                    ?: PluginManager.plugins.value.firstOrNull { it.isVideoPlugin && it.id == meta.pluginId }?.providerAuthority
                     ?: ""
                 if (authority.isNotBlank()) {
                     EpisodeSourceContext(
@@ -1401,7 +1403,7 @@ object DownloadEngine {
                 )
                 return@launch
             }
-            val plugin = PluginManager.plugins.value.firstOrNull { it.id == entry.pluginId }
+            val plugin = PluginManager.plugins.value.firstOrNull { it.isVideoPlugin && it.id == entry.pluginId }
             if (plugin != null && plugin.isInstalled && plugin.isEnabled) {
                 var epId = meta?.episodeId ?: entry.episodeId
                 if (epId.isNullOrBlank()) {

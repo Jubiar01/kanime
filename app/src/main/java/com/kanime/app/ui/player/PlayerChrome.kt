@@ -73,6 +73,8 @@ import com.kanime.app.ui.theme.ChristmasSeekGradientEnd
 import com.kanime.app.ui.theme.ChristmasSeekGradientStart
 import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.LocalChristmasTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
+import com.kanime.app.ui.theme.liquidHudGlass
 import java.util.Locale
 import kotlin.math.abs
 
@@ -123,13 +125,15 @@ fun PlayerIconButton(
     tint: Color? = null
 ) {
     val scheme = MaterialTheme.colorScheme
+    val liquid = LocalLiquidGlass.current
     val targetTint = when {
-        !enabled -> scheme.onSurface.copy(alpha = 0.32f)
+        !enabled -> if (liquid) Color.White.copy(alpha = 0.34f) else scheme.onSurface.copy(alpha = 0.32f)
         tint != null -> tint
         active -> IconTint.GREEN.onVideo
         else -> IconTint.BLUE.onVideo
     }
-    val targetBg = if (active && enabled) scheme.primary.copy(alpha = 0.22f) else Color.Transparent
+    // Liquid Glass paints its own glass (and active spectrum) behind the button instead.
+    val targetBg = if (active && enabled && !liquid) scheme.primary.copy(alpha = 0.22f) else Color.Transparent
     val resolvedTint by animateColorAsState(targetTint, label = "PlayerIconTint")
     val background by animateColorAsState(targetBg, label = "PlayerIconBg")
 
@@ -148,6 +152,7 @@ fun PlayerIconButton(
                 scaleX = scale
                 scaleY = scale
             }
+            .liquidHudGlass(CircleShape, highlighted = active && enabled)
             .clip(CircleShape)
             .background(background)
             .clickable(

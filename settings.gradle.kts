@@ -16,11 +16,21 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.null2264.injekt") }
+        }
     }
 }
 
 rootProject.name = "KAnime"
 include(":app")
+include(":kkeiyoushi-plugin")
+if (file("kmangapill-plugin").exists()) {
+    include(":kmangapill-plugin")
+}
+if (file("kmangadex-plugin").exists()) {
+    include(":kmangadex-plugin")
+}
 if (file("kanikoto-plugin").exists()) {
     include(":kanikoto-plugin")
 }

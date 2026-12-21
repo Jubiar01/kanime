@@ -61,6 +61,9 @@ object SecondarySubtitleHelper {
                 if (cleanedLine.isNotEmpty()) textLines.add(cleanedLine)
                 i++
             }
+            if (textLines.isNotEmpty() && SubtitleCueSanitizer.isVectorDrawing(textLines.joinToString(" "))) {
+                continue
+            }
             if (startMs != null && endMs != null && endMs > startMs && textLines.isNotEmpty()) {
                 result.add(
                     SecondarySubtitleCue(
@@ -85,6 +88,7 @@ object SecondarySubtitleHelper {
             if (endMs <= startMs) continue
             val rawText = parts[9]
             if (rawText.contains("\\p1", ignoreCase = true) || rawText.contains("\\p2", ignoreCase = true)) continue
+            if (SubtitleCueSanitizer.isVectorDrawing(rawText)) continue
             val cleaned = cleanCueText(rawText)
             if (cleaned.isNotEmpty()) {
                 result.add(SecondarySubtitleCue(startMs = startMs, endMs = endMs, text = cleaned))
@@ -96,9 +100,9 @@ object SecondarySubtitleHelper {
     private fun cleanCueText(raw: String): String {
         return raw
             .replace(ASS_LINE_BREAK_REGEX, "\n")
-            .replace("\\h", " ")
             .replace(ASS_TAG_REGEX, "")
             .replace(HTML_TAG_REGEX, "")
+            .let(SubtitleCueSanitizer::normalizeHardSpaces)
             .lines()
             .joinToString("\n") { it.trim() }
             .trim()
@@ -139,6 +143,12 @@ object SecondarySubtitleHelper {
             checked++
         }
         if (active.isEmpty()) return null
-        return active.asReversed().distinct().joinToString("\n")
+        val text = active.asReversed().distinct().joinToString("\n")
+        if ('\n' !in text) return text
+        val lines = text.lines()
+        val hidden = SubtitleCueSanitizer.fragmentLineIndices(lines)
+        if (hidden.isEmpty()) return text
+        return lines.filterIndexed { index, _ -> index !in hidden }
+            .joinToString("\n").takeIf { it.isNotBlank() }
     }
 }

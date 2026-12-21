@@ -85,7 +85,7 @@ Unknown `type` values and extra fields are silently ignored for forward compatib
 - **Connection rate limit**: 30 messages/sec per socket
 - **Room creation throttle**: 10 rooms/minute per IP
 - **Alphabet**: `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (excludes `0`, `O`, `1`, `I`)
-- **Zero PII / zero history**: Client persists only last nickname (<=24 chars), relay URL, and join code in `SharedPreferences`. Relay holds only in-memory `hostId` and member map, drops empty rooms immediately, and logs no message content.
+- **Local preferences** include nickname, relay URL, join code, push-to-talk mode and the two volume levels. The relay keeps room membership in memory and logs no message content.
 - **No stream URLs**: Short-lived plugin stream URLs stay strictly local to each device.
 
 ---
@@ -215,7 +215,7 @@ texts that are empty after stripping are dropped.
 9. **Chat both ways**: Open the room panel, toggle the chat bubble, send "hello" from Device B -> **Expect**: bubble appears on both devices with nickname + relative time; reactions land as compact inline rows.
 10. **Unread badge**: Collapse the chat on Device A, send 3 messages from Device B -> **Expect**: red badge with `3` on the presence pill (video HUD) and the chat toggle; opening the panel clears it.
 11. **Voice invitation** — Tap **Connect audio** on Device B. After the microphone permission decision, Device A should see the caller name and **Join voice**. Dismiss the invitation or wait 30 seconds. Check that no microphone permission prompt appears on A until A chooses to join. A can still join through the room panel. Check that mute changes and reconnects do not invite again.
-12. **Voice and playback** — Join on Device A. Check that the microphone indicator matches mute and push-to-talk. While connected and transmitting, episode volume should drop to 35% of its previous level and recover when muted. Deny microphone permission on a separate run to verify listen-only audio. Leave voice and confirm playback stays in sync.
+12. **Voice and playback** — Open **Watch Together → Room → Volume on this device**. Set **Anime volume** to 60% and **Voice chat volume** to 25%. Mute each by sliding it to 0% and verify the other remains audible. Mic mute, push-to-talk, and reconnecting should preserve both levels. Verify listen-only playback with mic permission denied. Leaving the room restores normal anime playback volume. Rejoin to check the saved levels, then tap **Reset** to restore both to 100%.
 13. **Echo and routing** — Use two devices in separate rooms. Try headphones, earpiece and speaker, then unplug headphones while talking. Check for an audible repeat of your own voice and for episode audio leaking through the other microphone. Close the room panel and confirm the call continues.
 14. **One side on cellular + TURN**: Put Device B on cellular with the relay deployed behind `TURN_*` env vars -> **Expect**: `room-joined` carries `turnConfig`, voice connects through the relayed candidate; the room-panel dot reflects the RTT bucket (no numbers shown).
 15. **Host migration while voice active**: Force-close Device A's app during a call -> **Expect**: earliest-joined member becomes host; voice peers are untouched (topology is membership-based, not host-based), chat/reactions continue.
