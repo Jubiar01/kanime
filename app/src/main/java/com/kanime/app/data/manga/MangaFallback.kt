@@ -5,16 +5,20 @@ import java.io.IOException
 
 internal const val MANGA_DEX = "kmangadex"
 internal const val MANGA_PILL = "kmangapill"
+internal const val MANGA_FIRE = "kmangafire"
+
+internal fun String.isEnglishBackup() = this == MANGA_PILL || this == MANGA_FIRE || this in keiLabels
 
 internal fun List<AnimeSourcePlugin>.englishFallback(
     primaryId: String, preferred: String = MANGA_PILL
 ): AnimeSourcePlugin? {
-    if (primaryId != MANGA_DEX || (preferred != MANGA_PILL && preferred !in keiLabels)) return null
+    if (primaryId != MANGA_DEX || !preferred.isEnglishBackup()) return null
     return firstOrNull { it.id == preferred && it.isMangaPlugin && it.isInstalled && it.isEnabled }
 }
 
 internal fun Chapter.sourceLabel(defaultName: String): String = when (sourceId) {
     MANGA_PILL -> "MangaPill"
+    MANGA_FIRE -> "MangaFire"
     MANGA_DEX -> "MangaDex"
     else -> keiLabels[sourceId]?.let { "$it · Keiyoushi" } ?: defaultName
 }
@@ -57,7 +61,7 @@ internal fun combinedCatalog(primary: ChapterCatalog?, fallback: ChapterCatalog?
     val repeated = main.mapNotNull { it.numeric?.stripTrailingZeros() }
         .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     val extra = fallback.slots.filter { it.numeric != null && it.numeric.stripTrailingZeros() !in repeated }
-        .flatMap { it.readable }.filter { it.language == "en" && (it.sourceId == MANGA_PILL || it.sourceId in keiLabels) }
+        .flatMap { it.readable }.filter { it.language == "en" && it.sourceId.isEnglishBackup() }
     return chapterCatalog(main.flatMap { it.releases } + extra, primary?.truncated == true || fallback.truncated)
 }
 
@@ -66,7 +70,7 @@ internal fun ChapterCatalog.alternateFor(chapter: Chapter): Chapter? {
     if (chapter.sourceId != MANGA_DEX || chapter.language != "en") return null
     val slot = slotOf(chapter) ?: return null
     return slot.readable.firstOrNull {
-        it.language == chapter.language && (it.sourceId == MANGA_PILL || it.sourceId in keiLabels) &&
+        it.language == chapter.language && it.sourceId.isEnglishBackup() &&
             (chapter.volume.isBlank() || it.volume.isBlank() || it.volume == chapter.volume)
     }
 }

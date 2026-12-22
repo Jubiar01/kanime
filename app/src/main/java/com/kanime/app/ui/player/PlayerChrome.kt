@@ -78,6 +78,73 @@ import com.kanime.app.ui.theme.liquidHudGlass
 import java.util.Locale
 import kotlin.math.abs
 
+enum class PlaybackHold { FORWARD, REWIND }
+
+internal fun rewindPosition(startMs: Long, elapsedMs: Long): Long =
+    (startMs - 2L * elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+/** Shared physical left/right zones for inline, portrait and fullscreen playback. */
+@Composable
+internal fun Modifier.playerTapGestures(
+    onTap: () -> Unit,
+    onDoubleTapLeft: () -> Unit,
+    onDoubleTapRight: () -> Unit,
+    onPlayPauseToggle: () -> Unit,
+    onSpeedLongPress: (PlaybackHold?) -> Unit,
+    playbackGesturesEnabled: Boolean = true
+): Modifier {
+    val tap by rememberUpdatedState(onTap)
+    val seekBack by rememberUpdatedState(onDoubleTapLeft)
+    val seekForward by rememberUpdatedState(onDoubleTapRight)
+    val toggle by rememberUpdatedState(onPlayPauseToggle)
+    val changeSpeed by rememberUpdatedState(onSpeedLongPress)
+    return pointerInput(playbackGesturesEnabled) {
+        var holding = false
+        fun releaseHold() {
+            if (holding) {
+                holding = false
+                changeSpeed(null)
+            }
+        }
+        try {
+            detectTapGestures(
+                onPress = {
+                    try {
+                        tryAwaitRelease()
+                    } finally {
+                        releaseHold()
+                    }
+                },
+                onTap = { tap() },
+                onLongPress = { offset ->
+                    if (playbackGesturesEnabled) {
+                        val direction = when {
+                            offset.x < size.width * 0.45f -> PlaybackHold.REWIND
+                            offset.x > size.width * 0.55f -> PlaybackHold.FORWARD
+                            else -> null
+                        }
+                        if (direction != null) {
+                            holding = true
+                            changeSpeed(direction)
+                        }
+                    }
+                },
+                onDoubleTap = { offset ->
+                    if (playbackGesturesEnabled) {
+                        when {
+                            offset.x < size.width * 0.45f -> seekBack()
+                            offset.x > size.width * 0.55f -> seekForward()
+                            else -> toggle()
+                        }
+                    }
+                }
+            )
+        } finally {
+            releaseHold()
+        }
+    }
+}
+
 /**
  * Soft top + bottom gradient scrims for the player HUD. Replaces the old flat 40% black wash so the
  * video stays visible in the middle while the glass controls keep their contrast at the edges.

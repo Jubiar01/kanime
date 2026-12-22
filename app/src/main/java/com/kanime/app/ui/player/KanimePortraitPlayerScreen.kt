@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -200,6 +198,7 @@ fun KanimePortraitPlayerScreen(
     onRatingBadgeClick: () -> Unit = {},
     onCountdownElapsed: () -> Unit = {},
     onScrubbingChanged: (Boolean) -> Unit = {},
+    onSpeedLongPress: (PlaybackHold?) -> Unit = {},
     watchTogetherActive: Boolean = false,
     onWatchTogetherClick: (() -> Unit)? = null,
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
@@ -252,18 +251,10 @@ fun KanimePortraitPlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { onToggleControls() },
-                                onDoubleTap = { offset ->
-                                    when {
-                                        offset.x < size.width * 0.45f -> onDoubleTapLeft()
-                                        offset.x > size.width * 0.55f -> onDoubleTapRight()
-                                        else -> onPlayPauseToggle()
-                                    }
-                                }
-                            )
-                        }
+                        .playerTapGestures(
+                            onToggleControls, onDoubleTapLeft, onDoubleTapRight,
+                            onPlayPauseToggle, onSpeedLongPress
+                        )
                 )
 
                 androidx.compose.animation.AnimatedVisibility(

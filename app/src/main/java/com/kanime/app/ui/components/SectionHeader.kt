@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -32,6 +33,7 @@ import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeSpacing
 import com.kanime.app.ui.theme.LocalClassicTheme
+import com.kanime.app.ui.theme.LocalLiquidGlass
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -75,7 +77,20 @@ fun SectionHeader(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            if (classic) {
+            if (LocalLiquidGlass.current) {
+                KanimeCard(
+                    modifier = target,
+                    shape = CircleShape,
+                    onClick = onActionClick
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = content
+                    )
+                }
+            } else if (classic) {
                 KanimeTextButton(onActionClick, target, contentPadding = padding, content = content)
             } else {
                 KanimeTonalButton(onActionClick, target, contentPadding = padding, content = content)

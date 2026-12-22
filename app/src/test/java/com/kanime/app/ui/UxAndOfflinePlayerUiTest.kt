@@ -17,6 +17,7 @@ import com.kanime.app.data.model.ExploreSort
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.player.PlayerStreamsSheetContent
+import com.kanime.app.ui.screens.DetailScreenArgs
 import com.kanime.app.ui.screens.DetailScreenContent
 import com.kanime.app.ui.screens.ExploreScreenContent
 import com.kanime.app.ui.screens.HomeScreenContent
@@ -171,35 +172,37 @@ class UxAndOfflinePlayerUiTest {
                 CompositionLocalProvider(LocalWindowSizeClass provides tabletWindowSize) {
                     Box(modifier = Modifier.size(width = 1024.dp, height = 768.dp)) {
                         DetailScreenContent(
-                            anime = sample.copy(episodeList = downloadedOnlyEps),
-                            displayEpisodes = downloadedOnlyEps,
-                            isInWatchlist = false,
-                            isLoadingDetails = false,
-                            isLoadingExtras = false,
-                            extras = AnimeExtras(),
-                            selectedTab = 0,
-                            onSelectTab = {},
-                            sourceAvailability = SourceAvailabilityState.Available("Offline downloads", downloadedOnlyEps.size),
-                            activeSourceShortName = "Offline",
-                            availablePlugins = emptyList<AnimeSourcePlugin>(),
-                            activeSourceId = "",
-                            showSourceSheet = false,
-                            onShowSourceSheet = {},
-                            showCharacterSheet = false,
-                            isLoadingCharacter = false,
-                            selectedCharacter = null,
-                            selectedCharacterPictures = emptyList(),
-                            onBackClick = {},
-                            onRefresh = {},
-                            onToggleWatchlist = {},
-                            onPlayEpisode = {},
-                            onSwitchPlugin = {},
-                            onOpenCharacter = {},
-                            onCloseCharacter = {},
-                            onOpenAnimeByMalId = { _, _, _ -> },
-                            onOpenExternalUrl = {},
-                            isOfflineDownloadsOnly = true,
-                            onViewAllEpisodes = { viewAllClicked = true },
+                            DetailScreenArgs(
+                                anime = sample.copy(episodeList = downloadedOnlyEps),
+                                displayEpisodes = downloadedOnlyEps,
+                                isInWatchlist = false,
+                                isLoadingDetails = false,
+                                isLoadingExtras = false,
+                                extras = AnimeExtras(),
+                                selectedTab = 0,
+                                onSelectTab = {},
+                                sourceAvailability = SourceAvailabilityState.Available("Offline downloads", downloadedOnlyEps.size),
+                                activeSourceShortName = "Offline",
+                                availablePlugins = emptyList<AnimeSourcePlugin>(),
+                                activeSourceId = "",
+                                showSourceSheet = false,
+                                onShowSourceSheet = {},
+                                showCharacterSheet = false,
+                                isLoadingCharacter = false,
+                                selectedCharacter = null,
+                                selectedCharacterPictures = emptyList(),
+                                onBackClick = {},
+                                onRefresh = {},
+                                onToggleWatchlist = {},
+                                onPlayEpisode = {},
+                                onSwitchPlugin = {},
+                                onOpenCharacter = {},
+                                onCloseCharacter = {},
+                                onOpenAnimeByMalId = { _, _, _ -> },
+                                onOpenExternalUrl = {},
+                                isOfflineDownloadsOnly = true,
+                                onViewAllEpisodes = { viewAllClicked = true },
+                            )
                         )
                     }
                 }

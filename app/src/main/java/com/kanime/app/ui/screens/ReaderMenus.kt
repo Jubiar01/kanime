@@ -41,6 +41,7 @@ internal fun MangaSourceButton(
         activeSourceShortName = name, sourceAvailability = state, onClick = { expanded = true },
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         manga = true,
+        packageName = selection.primary.packageName,
         statusLabel = when {
             error -> stringResource(R.string.detail_not_available)
             count != null -> pluralStringResource(R.plurals.manga_available_chapters, count, count)
@@ -69,23 +70,6 @@ private fun SourceOption(name: String, detail: String, selected: Boolean, select
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.titleSmall)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-internal fun ReadingModeMenu(mode: ReadingMode, dismiss: () -> Unit, select: (ReadingMode) -> Unit) {
-    KanimeBottomSheet(visible = true, onDismiss = dismiss) {
-        LazyColumn(Modifier.fillMaxWidth().selectableGroup()) {
-            item { Text("Reading mode", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge) }
-            items(ReadingMode.entries.toList()) { option ->
-                val help = when (option) {
-                    ReadingMode.SCROLL -> "Scroll down through the chapter."
-                    ReadingMode.LEFT_TO_RIGHT -> "Swipe left for the next page."
-                    ReadingMode.RIGHT_TO_LEFT -> "Swipe right for the next page."
-                }
-                SourceOption(option.label, help, option == mode) { select(option) }
-            }
         }
     }
 }

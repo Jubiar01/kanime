@@ -23,6 +23,11 @@ class MangaFallbackTest {
         assertNull(listOf(plugin.copy(pluginType = "video")).englishFallback(MANGA_DEX))
         assertNull(listOf(plugin).englishFallback(MANGA_PILL))
 
+        val fire = plugin.copy(id = MANGA_FIRE, name = "KMangaFire")
+        assertEquals(plugin, listOf(fire, plugin).englishFallback(MANGA_DEX))
+        assertEquals(fire, listOf(fire, plugin).englishFallback(MANGA_DEX, MANGA_FIRE))
+        assertNull(listOf(fire).englishFallback(MANGA_DEX))
+
         val default = plugin.copy(id = MANGA_DEX)
         val sources = listOf(default, plugin)
         assertEquals(SourceSelection(default, plugin, false), sources.seriesSource(MANGA_DEX, null))
@@ -30,6 +35,16 @@ class MangaFallbackTest {
         assertEquals(SourceSelection(plugin, null, true), sources.seriesSource(MANGA_DEX, MANGA_PILL))
         assertEquals(SourceSelection(default, null, false),
             listOf(default, plugin.copy(isEnabled = false)).seriesSource(MANGA_DEX, MANGA_PILL))
+    }
+
+    @Test
+    fun mangaFireAddsMissingEnglishChaptersAndProvidesAnAlternate() {
+        val first = pill.copy(sourceId = MANGA_FIRE, id = "fire-1")
+        val second = first.copy(id = "fire-2", number = "2")
+        val catalog = combinedCatalog(chapterCatalog(listOf(dex)), chapterCatalog(listOf(first, second)))
+        assertEquals(listOf(dex, second), catalog.readingOrder(dex))
+        assertEquals(first, catalog.alternateFor(dex))
+        assertEquals("MangaFire", second.sourceLabel("MangaDex"))
     }
 
     @Test
@@ -77,7 +92,7 @@ class MangaFallbackTest {
     @Test
     fun switchesOnceOnMissingPagesAndKeepsWorkingPrimary() = runBlocking {
         val calls = mutableListOf<String>()
-        val pages = ChapterPages(listOf("https://example.org/1.jpg"))
+        val pages = ChapterPages(listOf(RemotePage("https://example.org/1.jpg", null)))
         val first = resolveChapter(dex, pill) {
             calls.add(it.sourceId)
             pages

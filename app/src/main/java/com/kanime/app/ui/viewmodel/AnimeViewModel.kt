@@ -85,6 +85,7 @@ data class AnimeUiState(
     val topAiringAnime: List<Anime> = emptyList(),
     val seasonalAnime: List<Anime> = emptyList(),
     val showPluginsScreen: Boolean = false,
+    val openExtensions: Boolean = false,
     val openMangaPlugins: Boolean = false,
     val continuationChapter: String? = null
 )
@@ -358,8 +359,10 @@ class AnimeViewModel : ViewModel() {
         refreshExploreCatalog()
     }
 
-    fun openPlugins(manga: Boolean = false) {
-        _uiState.update { it.copy(showPluginsScreen = true, openMangaPlugins = manga) }
+    fun openPlugins(manga: Boolean = false, extensions: Boolean = false) {
+        _uiState.update {
+            it.copy(showPluginsScreen = true, openMangaPlugins = manga, openExtensions = extensions)
+        }
     }
 
     fun closePlugins() {

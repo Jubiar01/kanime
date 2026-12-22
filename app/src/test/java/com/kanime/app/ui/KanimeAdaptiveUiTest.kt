@@ -29,9 +29,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -43,6 +49,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -85,6 +92,7 @@ import com.kanime.app.ui.player.PlayerSpeedSheetContent
 import com.kanime.app.ui.player.PlayerSubtitlesSheetContent
 import com.kanime.app.ui.player.anime.AnimeSharpenStrength
 import com.kanime.app.ui.player.anime.AnimeUpscaleQuality
+import com.kanime.app.ui.screens.DetailScreenArgs
 import com.kanime.app.ui.screens.DetailScreenContent
 import com.kanime.app.ui.screens.ExploreScreenContent
 import com.kanime.app.ui.screens.HomeScreenContent
@@ -441,6 +449,10 @@ class KanimeAdaptiveUiTest {
         compose.onNodeWithText("Library").assertDoesNotExist()
         compose.onNodeWithText("Saved").assertExists()
         compose.onNodeWithText("Saved (${samples.size})").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("missing-title-52341")
+        compose.onNodeWithText("No matching titles").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.onNodeWithText("No matching titles").assertDoesNotExist()
         compose.onNodeWithText("History").performClick()
         compose.onNodeWithText("No watch history").assertExists()
         compose.onNodeWithText("Watched episodes appear here").assertDoesNotExist()
@@ -530,6 +542,7 @@ class KanimeAdaptiveUiTest {
         }
 
         compose.onNodeWithText("Settings").assertDoesNotExist()
+        compose.onNodeWithText("AniList").assertIsDisplayed()
         compose.onNodeWithText("MAL · AniList · TMDB").assertDoesNotExist()
         compose.onNodeWithText("Anime4K v4").assertDoesNotExist()
         if (!twoPane) compose.onNodeWithText("Appearance").performClick()
@@ -584,33 +597,35 @@ class KanimeAdaptiveUiTest {
             KAnimeTheme(updateSystemBars = false, animateTransition = false) {
                 CompositionLocalProvider(LocalWindowSizeClass provides tabletWindow) {
                     DetailScreenContent(
-                        anime = sample,
-                        displayEpisodes = eps,
-                        isInWatchlist = false,
-                        isLoadingDetails = false,
-                        isLoadingExtras = false,
-                        extras = AnimeExtras(),
-                        selectedTab = tab,
-                        onSelectTab = { tab = it },
-                        sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
-                        activeSourceShortName = "KAnikoto",
-                        availablePlugins = emptyList(),
-                        activeSourceId = "kanikoto",
-                        showSourceSheet = false,
-                        onShowSourceSheet = { if (it) sourceSheetOpened = true },
-                        showCharacterSheet = false,
-                        isLoadingCharacter = false,
-                        selectedCharacter = null,
-                        selectedCharacterPictures = emptyList(),
-                        onBackClick = {},
-                        onRefresh = {},
-                        onToggleWatchlist = {},
-                        onPlayEpisode = {},
-                        onSwitchPlugin = {},
-                        onOpenCharacter = {},
-                        onCloseCharacter = {},
-                        onOpenAnimeByMalId = { _, _, _ -> },
-                        onOpenExternalUrl = {}
+                        DetailScreenArgs(
+                            anime = sample,
+                            displayEpisodes = eps,
+                            isInWatchlist = false,
+                            isLoadingDetails = false,
+                            isLoadingExtras = false,
+                            extras = AnimeExtras(),
+                            selectedTab = tab,
+                            onSelectTab = { tab = it },
+                            sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
+                            activeSourceShortName = "KAnikoto",
+                            availablePlugins = emptyList(),
+                            activeSourceId = "kanikoto",
+                            showSourceSheet = false,
+                            onShowSourceSheet = { if (it) sourceSheetOpened = true },
+                            showCharacterSheet = false,
+                            isLoadingCharacter = false,
+                            selectedCharacter = null,
+                            selectedCharacterPictures = emptyList(),
+                            onBackClick = {},
+                            onRefresh = {},
+                            onToggleWatchlist = {},
+                            onPlayEpisode = {},
+                            onSwitchPlugin = {},
+                            onOpenCharacter = {},
+                            onCloseCharacter = {},
+                            onOpenAnimeByMalId = { _, _, _ -> },
+                            onOpenExternalUrl = {}
+                        )
                     )
                 }
             }
@@ -654,33 +669,35 @@ class KanimeAdaptiveUiTest {
             KAnimeTheme(updateSystemBars = false, animateTransition = false) {
                 CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
                     DetailScreenContent(
-                        anime = sample,
-                        displayEpisodes = emptyList(),
-                        isInWatchlist = false,
-                        isLoadingDetails = false,
-                        isLoadingExtras = false,
-                        extras = extras,
-                        selectedTab = 2,
-                        onSelectTab = {},
-                        sourceAvailability = SourceAvailabilityState.Checking("KAnikoto"),
-                        activeSourceShortName = "KAnikoto",
-                        availablePlugins = emptyList(),
-                        activeSourceId = "",
-                        showSourceSheet = false,
-                        onShowSourceSheet = {},
-                        showCharacterSheet = false,
-                        isLoadingCharacter = false,
-                        selectedCharacter = null,
-                        selectedCharacterPictures = emptyList(),
-                        onBackClick = {},
-                        onRefresh = {},
-                        onToggleWatchlist = {},
-                        onPlayEpisode = {},
-                        onSwitchPlugin = {},
-                        onOpenCharacter = {},
-                        onCloseCharacter = {},
-                        onOpenAnimeByMalId = { malId, _, _ -> openedMovieMalId = malId },
-                        onOpenExternalUrl = {}
+                        DetailScreenArgs(
+                            anime = sample,
+                            displayEpisodes = emptyList(),
+                            isInWatchlist = false,
+                            isLoadingDetails = false,
+                            isLoadingExtras = false,
+                            extras = extras,
+                            selectedTab = 2,
+                            onSelectTab = {},
+                            sourceAvailability = SourceAvailabilityState.Checking("KAnikoto"),
+                            activeSourceShortName = "KAnikoto",
+                            availablePlugins = emptyList(),
+                            activeSourceId = "",
+                            showSourceSheet = false,
+                            onShowSourceSheet = {},
+                            showCharacterSheet = false,
+                            isLoadingCharacter = false,
+                            selectedCharacter = null,
+                            selectedCharacterPictures = emptyList(),
+                            onBackClick = {},
+                            onRefresh = {},
+                            onToggleWatchlist = {},
+                            onPlayEpisode = {},
+                            onSwitchPlugin = {},
+                            onOpenCharacter = {},
+                            onCloseCharacter = {},
+                            onOpenAnimeByMalId = { malId, _, _ -> openedMovieMalId = malId },
+                            onOpenExternalUrl = {}
+                        )
                     )
                 }
             }
@@ -813,6 +830,7 @@ class KanimeAdaptiveUiTest {
         compose.onNodeWithContentDescription("Close playback settings").assertExists()
     }
 
+    @Config(sdk = [35], qualifiers = "en-w844dp-h844dp-mdpi")
     @Test
     fun portraitFullscreenShowsAllFullscreenControlsAndRotateButton() {
         val portraitFullscreenState = KanimeLandscapeUiState(
@@ -830,21 +848,28 @@ class KanimeAdaptiveUiTest {
             hasPreviousEpisode = true,
             hasNextEpisode = true
         )
-        var rotated = false
+        var portrait by mutableStateOf(false)
+        var toggled = false
+        var paused = false
 
         compose.setContent {
             KAnimeTheme(darkTheme = true, updateSystemBars = false, animateTransition = false) {
-                Box(modifier = Modifier.size(width = 390.dp, height = 844.dp)) {
+                Box(
+                    Modifier.testTag("fullscreen").size(
+                        width = if (portrait) 390.dp else 844.dp,
+                        height = if (portrait) 844.dp else 390.dp
+                    )
+                ) {
                     KanimeLandscapePlayerScreen(
                         state = portraitFullscreenState,
                         videoSurface = {},
                         onBack = {},
-                        onToggleControls = {},
+                        onToggleControls = { toggled = true },
                         onDoubleTapLeft = {},
                         onDoubleTapRight = {},
                         onVerticalDragStart = {},
                         onVerticalDragDelta = {},
-                        onPlayPauseToggle = {},
+                        onPlayPauseToggle = { paused = true },
                         onRewind10 = {},
                         onForward10 = {},
                         onPreviousEpisode = {},
@@ -869,18 +894,24 @@ class KanimeAdaptiveUiTest {
                         onSelectSpeedOption = {},
                         onSelectAudioOption = {},
                         onToggleEnhancementSwitch = {},
-                        onRotateScreenClick = { rotated = true }
+                        onRotateScreenClick = { portrait = !portrait }
                     )
                 }
             }
         }
 
+        compose.onNodeWithContentDescription("Rotate screen").performTouchInput { click() }
+        compose.runOnIdle { assertTrue(portrait) }
+        compose.onNodeWithTag("fullscreen").performTouchInput { click(Offset(center.x, height * 0.32f)) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Pause").performTouchInput { click() }
+        compose.runOnIdle { assertTrue(toggled && paused) }
         compose.onNodeWithContentDescription("Previous episode").assertExists()
         compose.onNodeWithContentDescription("Next episode").assertExists()
         compose.onNodeWithContentDescription("Picture-in-Picture").assertExists()
-        compose.onNodeWithContentDescription("Rotate screen").performClick()
-        assertTrue(rotated)
         compose.onNodeWithContentDescription("Exit Fullscreen").assertExists()
+        compose.onNodeWithContentDescription("Rotate screen").performTouchInput { click() }
+        compose.runOnIdle { assertFalse(portrait) }
     }
 
     @Config(sdk = [35], qualifiers = "en-w390dp-h844dp")
@@ -953,34 +984,36 @@ class KanimeAdaptiveUiTest {
                 CompositionLocalProvider(LocalWindowSizeClass provides compactPhoneWindow) {
                     Box(modifier = Modifier.size(width = 390.dp, height = 844.dp)) {
                         DetailScreenContent(
-                            anime = sample,
-                            displayEpisodes = eps,
-                            isInWatchlist = false,
-                            isLoadingDetails = false,
-                            isLoadingExtras = false,
-                            extras = AnimeExtras(),
-                            selectedTab = tab,
-                            onSelectTab = { tab = it },
-                            sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
-                            activeSourceShortName = "KAnikoto",
-                            availablePlugins = emptyList(),
-                            activeSourceId = "kanikoto",
-                            showSourceSheet = false,
-                            onShowSourceSheet = {},
-                            showCharacterSheet = false,
-                            isLoadingCharacter = false,
-                            selectedCharacter = null,
-                            selectedCharacterPictures = emptyList(),
-                            onBackClick = {},
-                            onRefresh = {},
-                            onToggleWatchlist = {},
-                            onPlayEpisode = {},
-                            onSwitchPlugin = {},
-                            onOpenCharacter = {},
-                            onCloseCharacter = {},
-                            onOpenAnimeByMalId = { _, _, _ -> },
-                            onOpenExternalUrl = {},
-                            inlinePlayerSlots = inlineSlots
+                            DetailScreenArgs(
+                                anime = sample,
+                                displayEpisodes = eps,
+                                isInWatchlist = false,
+                                isLoadingDetails = false,
+                                isLoadingExtras = false,
+                                extras = AnimeExtras(),
+                                selectedTab = tab,
+                                onSelectTab = { tab = it },
+                                sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
+                                activeSourceShortName = "KAnikoto",
+                                availablePlugins = emptyList(),
+                                activeSourceId = "kanikoto",
+                                showSourceSheet = false,
+                                onShowSourceSheet = {},
+                                showCharacterSheet = false,
+                                isLoadingCharacter = false,
+                                selectedCharacter = null,
+                                selectedCharacterPictures = emptyList(),
+                                onBackClick = {},
+                                onRefresh = {},
+                                onToggleWatchlist = {},
+                                onPlayEpisode = {},
+                                onSwitchPlugin = {},
+                                onOpenCharacter = {},
+                                onCloseCharacter = {},
+                                onOpenAnimeByMalId = { _, _, _ -> },
+                                onOpenExternalUrl = {},
+                                inlinePlayerSlots = inlineSlots
+                            )
                         )
                     }
                 }
@@ -1056,34 +1089,36 @@ class KanimeAdaptiveUiTest {
                 CompositionLocalProvider(LocalWindowSizeClass provides window) {
                     Box(modifier = Modifier.size(width = window.screenWidthDp.dp, height = window.screenHeightDp.dp)) {
                         DetailScreenContent(
-                            anime = sample,
-                            displayEpisodes = eps,
-                            isInWatchlist = false,
-                            isLoadingDetails = false,
-                            isLoadingExtras = false,
-                            extras = AnimeExtras(),
-                            selectedTab = 0,
-                            onSelectTab = {},
-                            sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
-                            activeSourceShortName = "KAnikoto",
-                            availablePlugins = emptyList(),
-                            activeSourceId = "kanikoto",
-                            showSourceSheet = false,
-                            onShowSourceSheet = {},
-                            showCharacterSheet = false,
-                            isLoadingCharacter = false,
-                            selectedCharacter = null,
-                            selectedCharacterPictures = emptyList(),
-                            onBackClick = {},
-                            onRefresh = {},
-                            onToggleWatchlist = {},
-                            onPlayEpisode = {},
-                            onSwitchPlugin = {},
-                            onOpenCharacter = {},
-                            onCloseCharacter = {},
-                            onOpenAnimeByMalId = { _, _, _ -> },
-                            onOpenExternalUrl = {},
-                            inlinePlayerSlots = inlineSlots
+                            DetailScreenArgs(
+                                anime = sample,
+                                displayEpisodes = eps,
+                                isInWatchlist = false,
+                                isLoadingDetails = false,
+                                isLoadingExtras = false,
+                                extras = AnimeExtras(),
+                                selectedTab = 0,
+                                onSelectTab = {},
+                                sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
+                                activeSourceShortName = "KAnikoto",
+                                availablePlugins = emptyList(),
+                                activeSourceId = "kanikoto",
+                                showSourceSheet = false,
+                                onShowSourceSheet = {},
+                                showCharacterSheet = false,
+                                isLoadingCharacter = false,
+                                selectedCharacter = null,
+                                selectedCharacterPictures = emptyList(),
+                                onBackClick = {},
+                                onRefresh = {},
+                                onToggleWatchlist = {},
+                                onPlayEpisode = {},
+                                onSwitchPlugin = {},
+                                onOpenCharacter = {},
+                                onCloseCharacter = {},
+                                onOpenAnimeByMalId = { _, _, _ -> },
+                                onOpenExternalUrl = {},
+                                inlinePlayerSlots = inlineSlots
+                            )
                         )
                     }
                 }

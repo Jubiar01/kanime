@@ -14,8 +14,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.snap
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Subtitles
+import com.kanime.app.ui.components.KanimeFilledButton
+import com.kanime.app.data.anilist.AniListAccount
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +40,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -76,14 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -99,7 +95,6 @@ import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeButton
 import com.kanime.app.ui.components.KanimeButtonStyle
 import com.kanime.app.ui.components.KanimeBrandIcon
-import com.kanime.app.ui.theme.IconTint
 import com.kanime.app.ui.theme.KAnimeTheme
 import com.kanime.app.ui.theme.KanimeMotion
 import com.kanime.app.ui.theme.KanimeSpacing
@@ -109,7 +104,6 @@ import com.kanime.app.ui.theme.PillShape
 import com.kanime.app.ui.theme.ThemeMode
 import com.kanime.app.ui.theme.ThemeStyle
 import com.kanime.app.ui.theme.ThemePreferences
-import com.kanime.app.ui.theme.christmasCardFrame
 import com.kanime.app.ui.theme.LocalGlassTheme
 import com.kanime.app.ui.theme.glassBackdrop
 import kotlinx.coroutines.launch
@@ -182,6 +176,7 @@ fun OnboardingScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
+    val account by AniListAccount.state.collectAsStateWithLifecycle()
     val themeMode by ThemePreferences.themeModeFlow.collectAsStateWithLifecycle()
     val themeStyle by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
     val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
@@ -341,6 +336,7 @@ fun OnboardingScreen(
         onInstallAllPending = { pendingList, goToPermissions ->
             ensureFolderThenDownload(pendingList, goToPermissions)
         },
+        accountName = account.name.takeIf { account.viewer > 0 && !account.expired }.orEmpty(),
         onFinish = onFinished
     )
 }
@@ -376,7 +372,8 @@ internal fun OnboardingContent(
     onDownloadOrInstallPlugin: (AnimeSourcePlugin, goToPermissions: () -> Unit) -> Unit,
     onInstallAllPending: (List<AnimeSourcePlugin>, goToPermissions: () -> Unit) -> Unit,
     onFinish: () -> Unit,
-    initialPage: Int = STEP_WELCOME
+    initialPage: Int = STEP_WELCOME,
+    accountName: String = ""
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { TOTAL_STEPS })
     val coroutineScope = rememberCoroutineScope()
@@ -397,338 +394,139 @@ internal fun OnboardingContent(
         }
     }
 
+    val page = pagerState.currentPage
+    val wide = windowSize.screenWidthDp >= 760
+    val colors = MaterialTheme.colorScheme
+    val pending = remember(plugins) { plugins.filter { !it.isInstalled || it.hasUpdate } }
+    val canWatch = plugins.any { it.isVideoPlugin && it.isInstalled && it.isEnabled }
+    val headerWidth = if (wide) 944.dp else 520.dp
+    BackHandler(enabled = page > STEP_WELCOME) { goToStep(page - 1) }
+
     Surface(
         modifier = Modifier.fillMaxSize().glassBackdrop(),
-        color = if (LocalGlassTheme.current) Color.Transparent else MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground
+        color = if (LocalGlassTheme.current) Color.Transparent else colors.background,
+        contentColor = colors.onBackground
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .displayCutoutPadding()
-                .padding(vertical = KanimeSpacing.md),
+            Modifier.fillMaxSize()
+                .background(Brush.verticalGradient(listOf(colors.primary.copy(alpha = .09f), Color.Transparent)))
+                .statusBarsPadding().navigationBarsPadding().displayCutoutPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: Back (when > 0) + Skip (when < last step)
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = KanimeSpacing.lg)
-                    .heightIn(min = KanimeSpacing.minTouchTarget),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (pagerState.currentPage > STEP_WELCOME) {
-                    KanimeIconButton(onClick = { goToStep(pagerState.currentPage - 1) }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = IconTint.GREEN.color
-                        )
+            Column(Modifier.padding(horizontal = 16.dp).widthIn(max = headerWidth).fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (page > STEP_WELCOME) {
+                        KanimeIconButton(onClick = { goToStep(page - 1) }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back))
+                        }
+                    } else {
+                        KanimeBrandIcon(Modifier.size(32.dp))
+                        Spacer(Modifier.width(12.dp))
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(KanimeSpacing.minTouchTarget))
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.onboarding_setup), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.onboarding_step_cd, page + 1, TOTAL_STEPS),
+                            style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    }
+                    if (page < STEP_DONE) KanimeTextButton(onClick = onFinish) {
+                        Text(stringResource(R.string.action_skip))
+                    }
                 }
-
-                if (pagerState.currentPage < STEP_DONE) {
-                    KanimeTextButton(
-                        onClick = onFinish,
-                        modifier = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_skip),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(TOTAL_STEPS) { index ->
+                        Box(Modifier.weight(1f).height(5.dp).background(
+                            if (index <= page) colors.primary else colors.outlineVariant, PillShape))
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(KanimeSpacing.minTouchTarget))
                 }
             }
 
-            // Strictly clipped full-bleed HorizontalPager — adjacent steps never peek into current step
             HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 0,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clipToBounds()
-            ) { page ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = KanimeSpacing.lg)
-                        .graphicsLayer {
-                            if (!reduceMotion) {
-                                val offset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                                val absOffset = offset.absoluteValue.coerceIn(0f, 1f)
-                                alpha = lerp(0f, 1f, 1f - absOffset)
-                                val scale = lerp(0.95f, 1f, 1f - absOffset)
-                                scaleX = scale
-                                scaleY = scale
+                state = pagerState, beyondViewportPageCount = 0,
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
+            ) { step ->
+                Box(Modifier.fillMaxSize().padding(horizontal = KanimeSpacing.lg).graphicsLayer {
+                    if (!reduceMotion) {
+                        val distance = ((pagerState.currentPage - step) + pagerState.currentPageOffsetFraction)
+                            .absoluteValue.coerceIn(0f, 1f)
+                        alpha = 1f - distance
+                        scaleX = lerp(1f, .96f, distance)
+                        scaleY = scaleX
+                    }
+                }, contentAlignment = Alignment.Center) {
+                    when (step) {
+                        STEP_WELCOME, STEP_DONE -> {
+                            val done = step == STEP_DONE
+                            val title = when {
+                                done -> stringResource(R.string.onboarding_done_title)
+                                accountName.isNotBlank() -> stringResource(R.string.onboarding_welcome_user, accountName)
+                                else -> stringResource(R.string.onboarding_welcome_title)
                             }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val isLandscapeLayout = windowSize.isLandscape && windowSize.screenHeightDp < 560
-                    when (page) {
-                        STEP_WELCOME -> OnboardingStepFrame(
-                            icon = null,
-                            isLandscape = isLandscapeLayout
-                        ) {
-                            WelcomeStepBody(onGetStarted = { goToStep(STEP_APPEARANCE) })
+                            SetupPage(title, stringResource(when {
+                                !done -> R.string.onboarding_welcome_tagline
+                                canWatch -> R.string.onboarding_done_subtitle
+                                else -> R.string.onboarding_done_later
+                            }), if (done) Icons.Default.CheckCircle else null, wide) {
+                                SetupOverview(accountName.isNotBlank(), themeStyle, themeMode, pluginFolderName,
+                                    plugins.count { it.isInstalled }, plugins.size,
+                                    appearance = { goToStep(STEP_APPEARANCE) },
+                                    permissions = { goToStep(STEP_PERMISSIONS) },
+                                    plugins = { goToStep(STEP_PLUGIN) })
+                            }
                         }
-
-                        STEP_APPEARANCE -> OnboardingStepFrame(
-                            icon = Icons.Default.Palette,
-                            isLandscape = isLandscapeLayout
-                        ) {
-                            AppearanceStepBody(
-                                themeMode = themeMode,
-                                themeStyle = themeStyle,
-                                onThemeStyleChange = onThemeStyleChange,
-                                dynamicColor = dynamicColor,
-                                supportsDynamicColor = supportsDynamicColor,
-                                onThemeModeChange = onThemeModeChange,
-                                onDynamicColorChange = onDynamicColorChange,
-                                onNext = { goToStep(STEP_PERMISSIONS) }
-                            )
+                        STEP_APPEARANCE -> SetupPage(stringResource(R.string.onboarding_appearance_title),
+                            stringResource(R.string.onboarding_appearance_subtitle), Icons.Default.Palette, wide) {
+                            SetupAppearance(themeMode, themeStyle, dynamicColor, supportsDynamicColor,
+                                onThemeModeChange, onThemeStyleChange, onDynamicColorChange)
                         }
-
-                        STEP_PERMISSIONS -> OnboardingStepFrame(
-                            icon = Icons.Default.Security,
-                            isLandscape = isLandscapeLayout
-                        ) {
-                            PermissionsStepBody(
-                                supportsPerAppInstallPerm = supportsPerAppInstallPerm,
-                                installPermGranted = installPermGranted,
-                                showOpenSettingsFallback = showOpenSettingsFallback,
-                                routedForPermission = routedForPermission,
-                                isOnline = isOnline,
-                                pluginFolderName = pluginFolderName,
-                                onRequestInstallPermission = onRequestInstallPermission,
-                                onOpenAppSettings = onOpenAppSettings,
-                                onChoosePluginFolder = onChoosePluginFolder,
-                                onNext = { goToStep(STEP_PLUGIN) }
-                            )
+                        STEP_PERMISSIONS -> SetupPage(stringResource(R.string.onboarding_permissions_title),
+                            stringResource(R.string.onboarding_permissions_subtitle), Icons.Default.Security, wide) {
+                            PermissionsStepBody(supportsPerAppInstallPerm, installPermGranted, showOpenSettingsFallback,
+                                routedForPermission, isOnline, pluginFolderName, onRequestInstallPermission,
+                                onOpenAppSettings, onChoosePluginFolder)
                         }
-
-                        STEP_PLUGIN -> OnboardingStepFrame(
-                            icon = Icons.Default.Extension,
-                            isLandscape = isLandscapeLayout
-                        ) {
-                            PluginStepBody(
-                                plugins = plugins,
-                                catalogVersion = catalogVersion,
-                                isCheckingCatalog = isCheckingCatalog,
-                                catalogCheckFailed = catalogCheckFailed,
-                                pendingCatalogUpdate = pendingCatalogUpdate,
-                                pluginFolderName = pluginFolderName,
-                                downloadingPluginId = downloadingPluginId,
-                                downloadProgress = downloadProgress,
-                                downloadErrorPluginId = downloadErrorPluginId,
-                                onChoosePluginFolder = onChoosePluginFolder,
-                                onCheckCatalog = onCheckCatalog,
-                                onApplyCatalogUpdate = onApplyCatalogUpdate,
-                                onPluginAction = { target ->
-                                    onDownloadOrInstallPlugin(target) {
-                                        goToStep(STEP_PERMISSIONS)
-                                    }
-                                },
-                                onInstallAllPending = { list ->
-                                    onInstallAllPending(list) {
-                                        goToStep(STEP_PERMISSIONS)
-                                    }
-                                },
-                                onLater = { goToStep(STEP_DONE) },
-                                onContinue = { goToStep(STEP_DONE) }
-                            )
-                        }
-
-                        STEP_DONE -> OnboardingStepFrame(
-                            icon = Icons.Default.CheckCircle,
-                            isLandscape = isLandscapeLayout
-                        ) {
-                            DoneStepBody(onStartWatching = onFinish)
+                        STEP_PLUGIN -> SetupPage(stringResource(R.string.onboarding_plugin_title),
+                            stringResource(R.string.onboarding_plugin_subtitle), Icons.Default.Extension, wide) {
+                            PluginStepBody(plugins, catalogVersion, isCheckingCatalog, catalogCheckFailed,
+                                pendingCatalogUpdate, pluginFolderName, downloadingPluginId, downloadProgress,
+                                downloadErrorPluginId, onCheckCatalog) { plugin ->
+                                onDownloadOrInstallPlugin(plugin) { goToStep(STEP_PERMISSIONS) }
+                            }
                         }
                     }
                 }
             }
 
-            // Minimal dot indicator
-            val stepCd = stringResource(R.string.onboarding_step_cd, pagerState.currentPage + 1, TOTAL_STEPS)
-            Row(
-                modifier = Modifier
-                    .padding(vertical = KanimeSpacing.md)
-                    .semantics { contentDescription = stepCd },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(TOTAL_STEPS) { idx ->
-                    val selected = pagerState.currentPage == idx
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (selected) 24.dp else 7.dp,
-                        animationSpec = if (reduceMotion) snap() else KanimeMotion.dotSpring(),
-                        label = "OnboardingDot"
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).widthIn(max = 520.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (page == STEP_PLUGIN) {
+                    if (pending.isNotEmpty() || pendingCatalogUpdate != null) {
+                        KanimeTextButton(onClick = { goToStep(STEP_DONE) }) {
+                            Text(stringResource(R.string.action_later))
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        PluginAction(pending, plugins.isNotEmpty(), downloadingPluginId, pluginFolderName,
+                            pendingCatalogUpdate, onChoosePluginFolder, onApplyCatalogUpdate,
+                            onInstallAllPending = { targets ->
+                                onInstallAllPending(targets) { goToStep(STEP_PERMISSIONS) }
+                            }, onContinue = { goToStep(STEP_DONE) })
+                    }
+                } else {
+                    KanimeButton(
+                        text = stringResource(when (page) {
+                            STEP_WELCOME -> R.string.onboarding_get_started
+                            STEP_DONE -> if (canWatch) R.string.onboarding_start_watching else R.string.onboarding_done_browse
+                            else -> R.string.action_next
+                        }),
+                        icon = if (page == STEP_DONE) Icons.Default.PlayArrow else Icons.AutoMirrored.Filled.ArrowForward,
+                        style = KanimeButtonStyle.Primary,
+                        onClick = { if (page == STEP_DONE) onFinish() else goToStep(page + 1) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                     )
-                    Box(
-                        modifier = Modifier
-                            .height(6.dp)
-                            .width(dotWidth)
-                            .clip(PillShape)
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
-                            )
-                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun OnboardingStepFrame(
-    icon: ImageVector?,
-    isLandscape: Boolean,
-    content: @Composable () -> Unit
-) {
-    if (isLandscape) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = KanimeSpacing.md),
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xl),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier.weight(0.36f),
-                contentAlignment = Alignment.Center
-            ) {
-                StepIconHero(icon = icon)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(0.64f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-            ) {
-                content()
-            }
-        }
-    } else {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = KanimeSpacing.md),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
-        ) {
-            StepIconHero(icon = icon)
-            content()
-        }
-    }
-}
-
-@Composable
-private fun StepIconHero(icon: ImageVector?) {
-    if (icon == null) {
-        KanimeBrandIcon(Modifier.size(88.dp))
-        return
-    }
-    Surface(
-        modifier = Modifier.size(80.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = IconTint.GREEN.color,
-                modifier = Modifier.size(36.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun WelcomeStepBody(onGetStarted: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-    ) {
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Black)) {
-                    append("K")
-                }
-                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)) {
-                    append("anime")
-                }
-            },
-            style = MaterialTheme.typography.displayMedium,
-            modifier = Modifier.semantics { heading() }
-        )
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        KanimeButton(
-            text = stringResource(R.string.onboarding_get_started),
-            icon = Icons.Default.PlayArrow,
-            style = KanimeButtonStyle.Primary,
-            onClick = onGetStarted,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-private fun AppearanceStepBody(
-    themeMode: ThemeMode,
-    themeStyle: ThemeStyle,
-    onThemeStyleChange: (ThemeStyle) -> Unit,
-    dynamicColor: Boolean,
-    supportsDynamicColor: Boolean,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    onDynamicColorChange: (Boolean) -> Unit,
-    onNext: () -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-    ) {
-        Text(
-            text = stringResource(R.string.onboarding_appearance_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() }
-        )
-
-        AppearanceOptions(
-            themeMode = themeMode,
-            themeStyle = themeStyle,
-            dynamicColor = dynamicColor,
-            supportsDynamicColor = supportsDynamicColor,
-            onThemeModeChange = onThemeModeChange,
-            onThemeStyleChange = onThemeStyleChange,
-            onDynamicColorChange = onDynamicColorChange
-        )
-
-        KanimeButton(
-            text = stringResource(R.string.action_next),
-            style = KanimeButtonStyle.Primary,
-            onClick = onNext,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
@@ -742,199 +540,65 @@ private fun PermissionsStepBody(
     pluginFolderName: String?,
     onRequestInstallPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onChoosePluginFolder: () -> Unit,
-    onNext: () -> Unit
+    onChoosePluginFolder: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+    val colors = MaterialTheme.colorScheme
+    @Composable fun PermissionCard(
+        icon: ImageVector, title: String, info: String, ready: Boolean, status: String,
+        action: @Composable () -> Unit
     ) {
-        Text(
-            text = stringResource(R.string.onboarding_permissions_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() }
-        )
-        if (routedForPermission) {
-            Text(
-                text = stringResource(R.string.onboarding_perm_install_needed_notice),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center
-            )
-        }
-
-        KanimeCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(KanimeSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.InstallMobile,
-                        contentDescription = null,
-                        tint = IconTint.TEAL.color,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.onboarding_perm_install_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        color = if (installPermGranted) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = PillShape
-                    ) {
-                        Text(
-                            text = stringResource(
-                                when {
-                                    !supportsPerAppInstallPerm -> R.string.onboarding_perm_status_info
-                                    installPermGranted -> R.string.onboarding_perm_status_granted
-                                    else -> R.string.onboarding_perm_status_needed
-                                }
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (installPermGranted) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+        KanimeCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SetupBadgeIcon(icon)
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Surface(shape = PillShape, color = if (ready) colors.primaryContainer else colors.surfaceContainerHighest) {
+                        Text(status, Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium)
                     }
                 }
-
-                if (supportsPerAppInstallPerm && !installPermGranted) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                    ) {
-                        KanimeButton(
-                            text = stringResource(R.string.onboarding_perm_grant),
-                            style = KanimeButtonStyle.Tonal,
-                            onClick = onRequestInstallPermission,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (showOpenSettingsFallback) {
-                            KanimeButton(
-                                text = stringResource(R.string.action_open_settings),
-                                style = KanimeButtonStyle.Outlined,
-                                onClick = onOpenAppSettings
-                            )
-                        }
-                    }
+                Text(info, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                action()
+            }
+        }
+    }
+    if (routedForPermission) {
+        Text(stringResource(R.string.onboarding_perm_install_needed_notice),
+            color = colors.primary, style = MaterialTheme.typography.titleMedium)
+    }
+    PermissionCard(Icons.Default.InstallMobile, stringResource(R.string.onboarding_perm_install_title),
+        stringResource(if (supportsPerAppInstallPerm) R.string.onboarding_perm_install_reason
+            else R.string.onboarding_perm_install_legacy_hint), installPermGranted, stringResource(when {
+            !supportsPerAppInstallPerm -> R.string.onboarding_perm_status_info
+            installPermGranted -> R.string.onboarding_perm_status_granted
+            else -> R.string.onboarding_perm_status_needed
+        })) {
+        if (supportsPerAppInstallPerm && !installPermGranted) {
+            KanimeButton(stringResource(R.string.onboarding_perm_grant), onRequestInstallPermission, Modifier.fillMaxWidth())
+            if (showOpenSettingsFallback) {
+                KanimeButton(stringResource(R.string.action_open_settings), onOpenAppSettings,
+                    Modifier.fillMaxWidth(), style = KanimeButtonStyle.Outlined)
+            }
+        }
+    }
+    val chosen = !pluginFolderName.isNullOrBlank()
+    PermissionCard(Icons.Default.FolderOpen, stringResource(R.string.onboarding_perm_folder_title),
+        pluginFolderName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.onboarding_perm_folder_reason),
+        chosen, stringResource(if (chosen) R.string.onboarding_perm_folder_selected else R.string.onboarding_perm_folder_needed)) {
+        KanimeButton(stringResource(if (chosen) R.string.onboarding_perm_folder_change else R.string.onboarding_perm_folder_choose),
+            onChoosePluginFolder, Modifier.fillMaxWidth())
+    }
+    if (!isOnline) {
+        KanimeCard(Modifier.fillMaxWidth(), containerColor = colors.errorContainer) {
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Default.WifiOff, null)
+                Column {
+                    Text(stringResource(R.string.onboarding_perm_offline_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.onboarding_perm_offline_reason), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-
-        KanimeCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(KanimeSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FolderOpen,
-                        contentDescription = null,
-                        tint = IconTint.AMBER.color,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.onboarding_perm_folder_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (!pluginFolderName.isNullOrBlank()) {
-                            Text(
-                                text = pluginFolderName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Surface(
-                        color = if (pluginFolderName != null) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = PillShape
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (pluginFolderName != null) R.string.onboarding_perm_folder_selected
-                                else R.string.onboarding_perm_folder_needed
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (pluginFolderName != null) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                KanimeButton(
-                    text = stringResource(
-                        if (pluginFolderName != null) R.string.onboarding_perm_folder_change
-                        else R.string.onboarding_perm_folder_choose
-                    ),
-                    icon = Icons.Default.FolderOpen,
-                    style = KanimeButtonStyle.Tonal,
-                    onClick = onChoosePluginFolder,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        // Offline info card (shown ONLY if the device is currently offline)
-        if (!isOnline) {
-            KanimeCard(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(KanimeSpacing.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.WifiOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.onboarding_perm_offline_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        Text(
-                            text = stringResource(R.string.onboarding_perm_offline_reason),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                }
-            }
-        }
-
-        KanimeButton(
-            text = stringResource(R.string.action_next),
-            style = KanimeButtonStyle.Primary,
-            onClick = onNext,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
@@ -949,31 +613,10 @@ private fun PluginStepBody(
     downloadingPluginId: String?,
     downloadProgress: Float,
     downloadErrorPluginId: String?,
-    onChoosePluginFolder: () -> Unit,
     onCheckCatalog: () -> Unit,
-    onApplyCatalogUpdate: (CatalogUpdateInfo) -> Unit,
-    onPluginAction: (AnimeSourcePlugin) -> Unit,
-    onInstallAllPending: (List<AnimeSourcePlugin>) -> Unit,
-    onLater: () -> Unit,
-    onContinue: () -> Unit
+    onPluginAction: (AnimeSourcePlugin) -> Unit
 ) {
-    val pendingInstallPlugins = remember(plugins) {
-        plugins.filter { !it.isInstalled || it.hasUpdate }
-    }
-    val allInstalledAndCurrent = plugins.isNotEmpty() && pendingInstallPlugins.isEmpty()
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-    ) {
-        Text(
-            text = stringResource(R.string.onboarding_plugin_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() }
-        )
-
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         KanimeCard(
             modifier = Modifier.fillMaxWidth(),
             containerColor = if (pendingCatalogUpdate != null) {
@@ -1031,7 +674,7 @@ private fun PluginStepBody(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = stringResource(R.string.plugins_check_updates),
-                                tint = IconTint.TEAL.color
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -1049,7 +692,11 @@ private fun PluginStepBody(
             }
         }
 
-        // All source plugins from active catalog template
+        Text(
+            if (plugins.isEmpty()) stringResource(R.string.onboarding_no_plugins)
+            else stringResource(R.string.onboarding_source_count, plugins.count { it.isInstalled }, plugins.size),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
@@ -1072,6 +719,8 @@ private fun PluginStepBody(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            SetupBadgeIcon(if (plugin.isSubtitlePlugin) Icons.Default.Subtitles else Icons.Default.PlayArrow)
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = plugin.name,
@@ -1108,7 +757,7 @@ private fun PluginStepBody(
                                         Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = null,
-                                            tint = IconTint.GREEN.color,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
@@ -1167,109 +816,58 @@ private fun PluginStepBody(
             }
         }
 
-        // Single clear primary action: Update catalog -> Choose folder -> Install all latest -> Next
-        when {
-            pendingCatalogUpdate != null -> {
-                KanimeButton(
-                    text = stringResource(
-                        R.string.onboarding_catalog_update_cta,
-                        pendingCatalogUpdate.currentVersion,
-                        pendingCatalogUpdate.newVersion
-                    ),
-                    icon = Icons.Default.SystemUpdate,
-                    style = KanimeButtonStyle.Primary,
-                    enabled = downloadingPluginId == null,
-                    onClick = { onApplyCatalogUpdate(pendingCatalogUpdate) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            allInstalledAndCurrent -> {
-                KanimeButton(
-                    text = stringResource(R.string.action_next),
-                    style = KanimeButtonStyle.Primary,
-                    onClick = onContinue,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            pluginFolderName.isNullOrBlank() -> {
-                KanimeButton(
-                    text = stringResource(R.string.onboarding_perm_folder_choose),
-                    icon = Icons.Default.FolderOpen,
-                    style = KanimeButtonStyle.Primary,
-                    enabled = downloadingPluginId == null,
-                    onClick = onChoosePluginFolder,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            else -> {
-                val single = pendingInstallPlugins.singleOrNull()
-                val ctaLabel = if (single != null) {
-                    if (single.isApkDownloaded && !single.hasUpdate) {
-                        stringResource(R.string.onboarding_plugin_install_ready, single.name)
-                    } else {
-                        stringResource(R.string.onboarding_plugin_cta, single.name)
-                    }
-                } else {
-                    stringResource(R.string.onboarding_plugin_install_all, pendingInstallPlugins.size)
-                }
-                KanimeButton(
-                    text = ctaLabel,
-                    icon = if (single != null && single.isApkDownloaded && !single.hasUpdate) {
-                        Icons.Default.InstallMobile
-                    } else {
-                        Icons.Default.CloudDownload
-                    },
-                    style = KanimeButtonStyle.Primary,
-                    enabled = downloadingPluginId == null && pendingInstallPlugins.isNotEmpty(),
-                    onClick = { onInstallAllPending(pendingInstallPlugins) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        if (!allInstalledAndCurrent) {
-            KanimeTextButton(
-                onClick = onLater,
-                modifier = Modifier.heightIn(min = KanimeSpacing.minTouchTarget)
-            ) {
-                Text(
-                    text = stringResource(R.string.action_later),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
     }
 }
 
 @Composable
-private fun DoneStepBody(onStartWatching: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+private fun PluginAction(
+    pending: List<AnimeSourcePlugin>,
+    hasPlugins: Boolean,
+    downloading: String?,
+    folder: String?,
+    update: CatalogUpdateInfo?,
+    chooseFolder: () -> Unit,
+    applyUpdate: (CatalogUpdateInfo) -> Unit,
+    onInstallAllPending: (List<AnimeSourcePlugin>) -> Unit,
+    onContinue: () -> Unit
+) {
+    val single = pending.singleOrNull()
+    val ready = single != null && single.isApkDownloaded && !single.hasUpdate
+    val next = update == null && (!hasPlugins || pending.isEmpty())
+    val needsFolder = !next && update == null && folder.isNullOrBlank() &&
+        pending.any { !it.isApkDownloaded || it.hasUpdate }
+    val label = when {
+        update != null -> stringResource(R.string.onboarding_catalog_update_cta, update.currentVersion, update.newVersion)
+        next -> stringResource(R.string.action_next)
+        needsFolder -> stringResource(R.string.onboarding_perm_folder_choose)
+        single == null -> stringResource(R.string.onboarding_plugin_install_all, pending.size)
+        ready -> stringResource(R.string.onboarding_plugin_install_ready, single.name)
+        else -> stringResource(R.string.onboarding_plugin_cta, single.name)
+    }
+    KanimeFilledButton(
+        onClick = {
+            when {
+                update != null -> applyUpdate(update)
+                next -> onContinue()
+                needsFolder -> chooseFolder()
+                else -> onInstallAllPending(pending)
+            }
+        },
+        enabled = downloading == null,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
     ) {
-        Text(
-            text = stringResource(R.string.onboarding_done_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.semantics { heading() }
-        )
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        KanimeButton(
-            text = stringResource(R.string.onboarding_start_watching),
-            icon = Icons.Default.PlayArrow,
-            style = KanimeButtonStyle.Primary,
-            onClick = onStartWatching,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Icon(when {
+            update != null -> Icons.Default.SystemUpdate
+            next -> Icons.AutoMirrored.Filled.ArrowForward
+            needsFolder -> Icons.Default.FolderOpen
+            ready -> Icons.Default.InstallMobile
+            else -> Icons.Default.CloudDownload
+        }, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, textAlign = TextAlign.Center)
     }
 }
 
-// ============================================================================
 // Previews — Every Step (Light / Dark, Phone / Tablet)
 // ============================================================================
 

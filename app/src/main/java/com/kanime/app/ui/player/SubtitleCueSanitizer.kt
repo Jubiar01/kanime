@@ -9,15 +9,12 @@ import androidx.media3.common.text.Cue
  *  - vector-drawing cues, e.g. `m -400.01 -193.33 b -398.66 -193.28 ... l -392 -192`
  *    (they arrive without any `\p1` tag when the track is embedded in the container or was
  *    converted from ASS to SRT/VTT, so tag-based detection alone is not enough);
- *  - leftover comment/override blocks such as `{=63}` that Media3 only strips when they start
- *    with a backslash.
+ *  - brace-enclosed overrides and comments, including entire lines.
  *
  * Also filters columns of short, mixed-case fragments across simultaneous cues.
  */
 object SubtitleCueSanitizer {
 
-    /** `{=63}`, `{\an8}`, `{\*x}` - things that must never be visible to the viewer. */
-    private val STRAY_BLOCK_REGEX = Regex("""\{(?:\\|=)[^}]*\}""")
     private val HARD_SPACE_RUN = Regex("""(?:\\h|\u00A0)++""")
     private val ANY_BLOCK_REGEX = Regex("""\{[^}]*\}""")
     private val HTML_TAG_REGEX = Regex("""</?[a-zA-Z][^>]*>""")
@@ -56,9 +53,56 @@ object SubtitleCueSanitizer {
         return commands >= 1 && numbers >= MIN_DRAWING_NUMBERS
     }
 
-    /** Removes `{=63}` / `{\...}` blocks while leaving plain `{sound effect}` text alone. */
-    fun stripStrayBlocks(text: String): String =
-        if (text.indexOf('{') < 0) text else STRAY_BLOCK_REGEX.replace(text, "")
+    fun stripStrayBlocks(text: String): String {
+        if ('{' !in text) return text
+        val builder = StringBuilder(text)
+        removeBlocks(builder) { start, end -> builder.delete(start, end) }
+        return builder.toString()
+    }
+
+    // Walk backwards so deleting a complete block leaves earlier indices and styling intact.
+    private inline fun removeBlocks(text: CharSequence, delete: (Int, Int) -> Unit) {
+        var cursor = text.length
+        var depth = 0
+        var blockEnd = 0
+        while (cursor > 0) {
+            cursor--
+            when (text[cursor]) {
+                '}' -> {
+                    if (depth == 0) blockEnd = cursor + 1
+                    depth++
+                    continue
+                }
+                '{' -> {
+                    if (depth == 0) continue
+                    depth--
+                    if (depth > 0) continue
+                }
+                else -> continue
+            }
+            var start = cursor
+            var end = blockEnd
+            while (start > 0 && text[start - 1] in " \t\u00A0") start--
+            while (end < text.length && text[end] in " \t\u00A0") end++
+            val startsLine = start == 0 || text[start - 1] == '\n'
+            val endsLine = end == text.length || text[end] in "\r\n"
+            if (startsLine && endsLine) {
+                // Remove exactly one line break with a comment-only line.
+                if (end < text.length) {
+                    if (text[end] == '\r') end++
+                    if (text.getOrNull(end) == '\n') end++
+                } else if (start > 0) {
+                    start--
+                    if (text.getOrNull(start - 1) == '\r') start--
+                }
+            } else if (!startsLine && !endsLine && (start < cursor || end > blockEnd)) {
+                // Keep one existing space between words.
+                if (start < cursor) start++ else end--
+            }
+            delete(start, end)
+            cursor = start
+        }
+    }
 
     // Converted tracks can contain literal ASS \h escapes. Native tracks may already
     // have decoded them to nonbreaking spaces. Drop edge padding without joining words.
@@ -97,13 +141,16 @@ object SubtitleCueSanitizer {
                 continue
             }
             val textLines = lines.drop(timingIdx + 1)
-            val joined = textLines.joinToString(" ")
+            val joined = textLines.joinToString("\n")
             if (isVectorDrawing(joined)) {
                 changed = true
                 continue
             }
-            val cleanedLines = textLines.mapNotNull { line ->
-                val cleaned = normalizeHardSpaces(stripStrayBlocks(line))
+            // A translator note may wrap across lines within the same cue.
+            val stripped = stripStrayBlocks(joined)
+            val visibleLines = if (stripped == joined) textLines else stripped.split('\n')
+            val cleanedLines = visibleLines.mapNotNull { line ->
+                val cleaned = normalizeHardSpaces(line)
                 // An empty line inside a timed cue would terminate it before the next line.
                 if (cleaned != line && cleaned.isBlank()) null else cleaned
             }
@@ -168,10 +215,9 @@ object SubtitleCueSanitizer {
             }
             var builder: SpannableStringBuilder? = null
             if ('{' in raw) {
-                for (match in STRAY_BLOCK_REGEX.findAll(raw).toList().asReversed()) {
-                    if (builder == null) builder = SpannableStringBuilder(text)
-                    builder.delete(match.range.first, match.range.last + 1)
-                }
+                val styled = SpannableStringBuilder(text)
+                removeBlocks(styled) { start, end -> styled.delete(start, end) }
+                if (styled.length != text.length) builder = styled
             }
             // Edit in reverse so existing styling and cue positioning survive cleanup.
             val visible = builder?.toString() ?: raw

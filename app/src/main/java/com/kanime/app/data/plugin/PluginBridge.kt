@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import com.kanime.app.data.extension.EXT_PREFIX
+import com.kanime.app.data.extension.ExtensionPlaybackHeaders
+import com.kanime.app.data.extension.ExtensionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +59,9 @@ data class PluginStream(
     val referer: String? = null,
     val subtitles: List<PluginSubtitle> = emptyList(),
     val serverName: String,
-    val type: String = "hls" // "hls", "iframe"
+    val type: String = "hls",
+    val extensionHeaders: ExtensionPlaybackHeaders? = null,
+    val audioTracks: List<PluginSubtitle> = emptyList()
 )
 
 object PluginBridge {
@@ -101,7 +106,7 @@ object PluginBridge {
      * off DNS/sockets for loopback proxies (`127.0.0.1:<port>`) mid-episode or mid-download.
      */
     suspend fun setOwnerLeases(context: Context, owner: String, authorities: Set<String>) {
-        val clean = authorities.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val clean = authorities.map { leaseAuthority(context, it) }.filter { it.isNotBlank() }.toSet()
         val appCtx = context.applicationContext
         leaseAppContext = appCtx
         withContext(Dispatchers.IO) {
@@ -120,7 +125,7 @@ object PluginBridge {
      * Ensures [owner] holds an active lease on [authority] and verifies the plugin proxy is awake.
      */
     suspend fun acquireOwnerLease(context: Context, owner: String, authority: String) {
-        val clean = authority.trim()
+        val clean = leaseAuthority(context, authority)
         if (clean.isBlank()) return
         val appCtx = context.applicationContext
         leaseAppContext = appCtx
@@ -171,6 +176,10 @@ object PluginBridge {
     fun releaseOwnerLeasesAsync(owner: String) {
         leaseScope.launch { releaseOwnerLeases(owner) }
     }
+
+    // Extension relays live in KAnime's private provider, shared across all installed sources.
+    private fun leaseAuthority(context: Context, id: String): String =
+        if (id.startsWith(EXT_PREFIX)) "${context.packageName}.extensions" else id.trim()
 
     private fun unionNeededAuthorities(): Set<String> {
         val merged = HashSet<String>()
@@ -258,6 +267,10 @@ object PluginBridge {
     private fun callProvider(context: Context, authority: String, method: String, arg: String? = null): Bundle? {
         if (authority.isBlank()) return null
         return try {
+            if (authority.startsWith(EXT_PREFIX)) {
+                if (method == "ping") return Bundle().apply { putBoolean("active", true) }
+                return ExtensionStore(context).call(authority, method, arg)
+            }
             val uri = Uri.parse("content://$authority")
             context.contentResolver.call(uri, method, arg, null)
         } catch (e: Exception) {
@@ -267,6 +280,7 @@ object PluginBridge {
     }
 
     private suspend fun ensureProviderWarmed(context: Context, authority: String) {
+        if (authority.startsWith(EXT_PREFIX)) return
         if (authority.isBlank() || !warmedAuthorities.add(authority)) return
         val bundle = callProvider(context, authority, "ping")
         if (bundle != null) {
@@ -306,7 +320,10 @@ object PluginBridge {
         }
     }
 
-    suspend fun findSlug(context: Context, title: String, authority: String = KANIKOTO_AUTHORITY): String? = withContext(Dispatchers.IO) {
+    suspend fun findSlug(context: Context, title: String, authority: String = KANIKOTO_AUTHORITY,
+                         reportFailure: ((String) -> Unit)? = null): String? = withContext(Dispatchers.IO) {
+        if (authority.startsWith(EXT_PREFIX)) return@withContext extensionCall(
+            context, authority, "findSlug", title, reportFailure)?.getString("slug")?.takeIf { it.isNotBlank() }
         ensureProviderWarmed(context, authority)
         val firstBundle = callProvider(context, authority, "findSlug", title)
         val firstSlug = firstBundle?.getString("slug")?.takeIf { it.isNotBlank() }
@@ -322,9 +339,12 @@ object PluginBridge {
         }
     }
 
-    suspend fun getEpisodes(context: Context, slug: String, authority: String = KANIKOTO_AUTHORITY): List<PluginEpisode> = withContext(Dispatchers.IO) {
+    suspend fun getEpisodes(context: Context, slug: String, authority: String = KANIKOTO_AUTHORITY,
+                            reportFailure: ((String) -> Unit)? = null): List<PluginEpisode> = withContext(Dispatchers.IO) {
         ensureProviderWarmed(context, authority)
-        val firstBundle = callProvider(context, authority, "getEpisodes", slug)
+        val firstBundle = if (authority.startsWith(EXT_PREFIX)) {
+            extensionCall(context, authority, "getEpisodes", slug, reportFailure) ?: return@withContext emptyList()
+        } else callProvider(context, authority, "getEpisodes", slug)
         val bundle = if (firstBundle == null) {
             warmedAuthorities.remove(authority)
             ensureProviderWarmed(context, authority)
@@ -387,9 +407,12 @@ object PluginBridge {
         return emptyList()
     }
 
-    suspend fun getServers(context: Context, episodeId: String, authority: String = KANIKOTO_AUTHORITY): List<PluginServer> = withContext(Dispatchers.IO) {
+    suspend fun getServers(context: Context, episodeId: String, authority: String = KANIKOTO_AUTHORITY,
+                           reportFailure: ((String) -> Unit)? = null): List<PluginServer> = withContext(Dispatchers.IO) {
         ensureProviderWarmed(context, authority)
-        val firstBundle = callProvider(context, authority, "getServers", episodeId)
+        val firstBundle = if (authority.startsWith(EXT_PREFIX)) {
+            extensionCall(context, authority, "getServers", episodeId, reportFailure) ?: return@withContext emptyList()
+        } else callProvider(context, authority, "getServers", episodeId)
         val bundle = if (firstBundle == null) {
             warmedAuthorities.remove(authority)
             ensureProviderWarmed(context, authority)
@@ -417,8 +440,23 @@ object PluginBridge {
         list
     }
 
-    suspend fun getStream(context: Context, sourceId: String, authority: String = KANIKOTO_AUTHORITY): PluginStream? = withContext(Dispatchers.IO) {
-        val bundle = callProvider(context, authority, "getStream", sourceId)
+    private fun extensionCall(context: Context, authority: String, method: String, arg: String,
+                              reportFailure: ((String) -> Unit)?): Bundle? = try {
+        ExtensionStore(context).call(authority, method, arg)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("KAnimeExtensions", "$method failed: ${e.javaClass.simpleName}")
+        reportFailure?.invoke(if (e is java.io.IOException) e.message ?: "Source unavailable."
+            else "Extension stopped. Retry or update the extension.")
+        null
+    }
+
+    suspend fun getStream(context: Context, sourceId: String, authority: String = KANIKOTO_AUTHORITY,
+                          reportFailure: ((String) -> Unit)? = null): PluginStream? = withContext(Dispatchers.IO) {
+        val bundle = if (authority.startsWith(EXT_PREFIX)) {
+            extensionCall(context, authority, "getStream", sourceId, reportFailure)
+        } else callProvider(context, authority, "getStream", sourceId)
         val jsonStr = bundle?.getString("result") ?: return@withContext null
         try {
             val jo = JSONObject(jsonStr)
@@ -450,7 +488,15 @@ object PluginBridge {
                 referer = referer,
                 subtitles = subs,
                 serverName = serverName,
-                type = type
+                type = type,
+                extensionHeaders = if (authority.startsWith(EXT_PREFIX) && m3u8 != null)
+                    ExtensionPlaybackHeaders(m3u8, jo.optJSONObject("headers")) else null,
+                audioTracks = jo.optJSONArray("audioTracks")?.let { list ->
+                    (0 until list.length()).map {
+                        val track = list.getJSONObject(it)
+                        PluginSubtitle(lang = track.optString("lang"), url = track.optString("url"))
+                    }
+                }.orEmpty()
             )
         } catch (e: Exception) {
             Log.e(TAG, "parse stream error", e)

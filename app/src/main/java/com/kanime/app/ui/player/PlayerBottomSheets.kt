@@ -1,5 +1,11 @@
 package com.kanime.app.ui.player
 
+import com.kanime.app.ui.screens.SourceIcon
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.kanime.app.ui.screens.SourceGroupHeader
+import com.kanime.app.ui.screens.ExtensionOptionRow
+import com.kanime.app.ui.screens.isExtension
+import com.kanime.app.ui.screens.searchRank
 import com.kanime.app.ui.components.KanimeChoiceChip
 import com.kanime.app.ui.components.chipRowScroll
 import com.kanime.app.ui.components.KanimeFilledButton
@@ -651,7 +657,24 @@ internal fun PlayerStreamsSheetContent(
                 }
             }
 
-            grouped.forEach { (serverName, srvList) ->
+            val byQuality = !isOfflinePlayback &&
+                availableServers.any { VideoQualitySelector.streamHeight(it.name) != null }
+            if (byQuality) {
+                items(
+                    availableServers.sortedByDescending { VideoQualitySelector.streamHeight(it.name) ?: 0 },
+                    key = { "q_${it.sourceId}_${it.type}" }
+                ) { srv ->
+                    val height = VideoQualitySelector.streamHeight(srv.name)
+                    SheetOptionSelectCard(
+                        icon = Icons.Rounded.HighQuality,
+                        title = height?.let { VideoQualitySelector.qualityTitle(it) } ?: srv.name,
+                        subtitle = "${srv.type.replaceFirstChar { it.uppercase() }} - ${srv.name}",
+                        trailingBadge = if (selectedServer?.sourceId == srv.sourceId) "Active" else null,
+                        selected = selectedServer?.sourceId == srv.sourceId,
+                        onClick = { onSelectServer(srv) }
+                    )
+                }
+            } else grouped.forEach { (serverName, srvList) ->
                 item(key = "header_$serverName") {
                     Row(
                         modifier = Modifier
@@ -1639,18 +1662,16 @@ internal fun PlayerSourceSheetContent(
     val installedCount = remember(availablePlugins) { availablePlugins.count { it.isInstalled } }
     val filteredPlugins = remember(availablePlugins, sourceFilterTab, searchQuery) {
         availablePlugins
-            .filter { plugin ->
-                val matchesTab = if (sourceFilterTab == "Installed") plugin.isInstalled else true
-                val matchesQuery = searchQuery.isBlank() ||
-                    plugin.name.contains(searchQuery, ignoreCase = true) ||
-                    plugin.id.contains(searchQuery, ignoreCase = true)
-                matchesTab && matchesQuery
-            }
+            .filter { sourceFilterTab != "Installed" || it.isInstalled }
+            .mapNotNull { plugin -> plugin.searchRank(searchQuery)?.let { plugin to it } }
             .sortedWith(
-                compareByDescending<AnimeSourcePlugin> { it.isInstalled && it.isEnabled }
-                    .thenByDescending { it.isInstalled }
-                    .thenBy { it.name.lowercase() }
+                compareBy<Pair<AnimeSourcePlugin, Int>> { it.first.isExtension }
+                    .thenBy { it.second }
+                    .thenByDescending { it.first.isInstalled && it.first.isEnabled }
+                    .thenByDescending { it.first.isInstalled }
+                    .thenBy { it.first.name.lowercase() }
             )
+            .map { it.first }
     }
 
     @Composable
@@ -1698,7 +1719,7 @@ internal fun PlayerSourceSheetContent(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search plugins...",
+                            text = "Search plugins or extensions",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colorScheme.onSurfaceVariant
                         )
@@ -1769,7 +1790,7 @@ internal fun PlayerSourceSheetContent(
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
-                        text = if (sourceFilterTab == "Installed") "No plugins installed yet" else "No matching plugins found",
+                        text = if (sourceFilterTab == "Installed" && searchQuery.isBlank()) "No sources installed yet" else "No matching sources found",
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
@@ -1789,7 +1810,21 @@ internal fun PlayerSourceSheetContent(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(filteredPlugins, key = { it.id }) { plugin ->
+                val extensionCount = filteredPlugins.count { it.isExtension }
+                itemsIndexed(filteredPlugins, key = { _, it -> it.id }) { index, plugin ->
+                    if (extensionCount > 0 && (index == 0 || filteredPlugins[index - 1].isExtension != plugin.isExtension)) {
+                        SourceGroupHeader(
+                            plugin.isExtension,
+                            if (plugin.isExtension) extensionCount else filteredPlugins.size - extensionCount
+                        )
+                    }
+                    if (plugin.isExtension) {
+                        ExtensionOptionRow(
+                            plugin, plugin.id == activeSourceId,
+                            if (plugin.id == activeSourceId) "Active" else null
+                        ) { onSelectPlugin(plugin) }
+                        return@itemsIndexed
+                    }
                     val isSelected = plugin.id == activeSourceId
                     val canUse = plugin.isInstalled && plugin.isEnabled
                     val statusText = when {
@@ -1824,9 +1859,9 @@ internal fun PlayerSourceSheetContent(
                                         else -> colorScheme.surfaceContainerHighest
                                     },
                                     shape = CircleShape,
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    SourceIcon(plugin.packageName, Modifier.padding(4.dp)) {
                                         Icon(
                                             imageVector = if (canUse) Icons.Default.Extension else Icons.Default.ExtensionOff,
                                             contentDescription = null,

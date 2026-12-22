@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.material.icons.filled.Storage
 import com.kanime.app.ui.theme.LocalClassicTheme
 import com.kanime.app.ui.components.KanimeChoiceGroup
 import android.content.res.Configuration
@@ -221,6 +222,7 @@ fun SettingsScreen(
         onDynamicColorChange = { ThemePreferences.setDynamicColor(context, it) },
         onThemeStyleChange = { ThemePreferences.setThemeStyle(context, it) },
         onOpenPlugins = { viewModel.openPlugins() },
+        onOpenExtensions = { viewModel.openPlugins(extensions = true) },
         onChoosePluginFolder = { folderPickerLauncher.launch(null) },
         onOpenSetup = { OnboardingPreferences.reset(context) },
         onAutoPlayNextChange = { viewModel.setAutoPlayNext(it) },
@@ -300,6 +302,7 @@ internal fun SettingsScreenContent(
     onRememberAnimePrefsChange: (Boolean) -> Unit = {},
     downloadWifiOnly: Boolean = true,
     onDownloadWifiOnlyChange: (Boolean) -> Unit = {},
+    onOpenExtensions: () -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
@@ -342,6 +345,7 @@ internal fun SettingsScreenContent(
         onThemeStyleChange = onThemeStyleChange,
         onSpoilerFreeChange = onSpoilerFreeChange,
         onOpenPlugins = onOpenPlugins,
+        onOpenExtensions = onOpenExtensions,
         onChoosePluginFolder = onChoosePluginFolder,
         onEditTmdbKey = {
             tmdbInput = tmdbApiKey
@@ -560,6 +564,7 @@ private class SettingsActions(
     val onThemeStyleChange: (ThemeStyle) -> Unit,
     val onSpoilerFreeChange: (Boolean) -> Unit,
     val onOpenPlugins: () -> Unit,
+    val onOpenExtensions: () -> Unit,
     val onChoosePluginFolder: () -> Unit,
     val onEditTmdbKey: () -> Unit,
     val onAutoPlayNextChange: (Boolean) -> Unit,
@@ -605,7 +610,7 @@ private fun SettingsPageTitle(text: String) {
 }
 
 @Composable
-private fun SettingsSectionTitle(text: String) {
+internal fun SettingsSectionTitle(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
@@ -617,7 +622,7 @@ private fun SettingsSectionTitle(text: String) {
 }
 
 @Composable
-private fun SettingsCard(
+internal fun SettingsCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -631,7 +636,7 @@ private fun SettingsCard(
 }
 
 @Composable
-private fun SettingsDivider() {
+internal fun SettingsDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(start = SettingsDividerInset),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
@@ -659,7 +664,7 @@ private fun SettingsIconTile(icon: ImageVector, iconTint: IconTint, selected: Bo
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     icon: ImageVector,
     iconTint: IconTint,
     title: String,
@@ -731,7 +736,7 @@ private fun SettingsSwitchRow(
 }
 
 @Composable
-private fun SettingsChevron() {
+internal fun SettingsChevron() {
     Icon(
         imageVector = Icons.Default.ChevronRight,
         contentDescription = null,
@@ -771,6 +776,27 @@ private fun SettingsHub(
     onSelect: (SettingsPage) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
+        val lists = LocalLists.current
+        val account by com.kanime.app.data.anilist.AniListAccount.state.collectAsStateWithLifecycle()
+        var showLogin by remember { mutableStateOf(false) }
+        SettingsCard {
+            SettingsRow(
+                icon = Icons.Default.AutoAwesome, iconTint = IconTint.INDIGO, title = "AniList",
+                subtitle = when {
+                    account.expired -> "Reconnect your AniList account"
+                    account.viewer == 0 && !com.kanime.app.data.anilist.bundledClient -> "Sign in with your AniList access token"
+                    account.viewer == 0 -> "Sign in to sync anime and manga"
+                    else -> "${account.name} · ${account.queue.size} pending changes"
+                },
+                onClick = { if (lists != null) lists.open(ListPage.Settings) else showLogin = true },
+                trailing = { SettingsChevron() }
+            )
+        }
+        if (showLogin) AlertDialog(
+            onDismissRequest = { showLogin = false },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { AniListSignIn(account) } },
+            confirmButton = { KanimeTextButton(onClick = { showLogin = false }) { Text("Close") } }
+        )
         SettingsGroups.forEach { group ->
             SettingsCard {
                 group.forEachIndexed { index, item ->
@@ -996,6 +1022,34 @@ private fun ContentPage(values: SettingsValues, actions: SettingsActions) {
                 ?: stringResource(R.string.settings_plugin_folder_default),
             onClick = actions.onChoosePluginFolder,
             trailing = { SettingsChevron() }
+        )
+    }
+
+    val runtimeSources by PluginManager.sources.collectAsStateWithLifecycle()
+    val enabledExtensions = runtimeSources.count { it.isExtension }
+    SettingsSectionTitle("Extensions")
+    SettingsCard {
+        SettingsRow(
+            icon = Icons.Default.Storage,
+            iconTint = IconTint.VIOLET,
+            title = "Extensions & repositories",
+            subtitle = "Third-party sources from repositories you add",
+            onClick = actions.onOpenExtensions,
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (enabledExtensions > 0) {
+                        SettingsCountPill(
+                            text = "$enabledExtensions enabled",
+                            container = MaterialTheme.colorScheme.tertiaryContainer,
+                            content = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    SettingsChevron()
+                }
+            }
         )
     }
 

@@ -61,6 +61,21 @@
       "apkSize": "Local APK"
     },
     {
+      "id": "kmangafire",
+      "name": "KMangaFire",
+      "pluginType": "manga",
+      "packageName": "com.kanime.plugin.kmangafire",
+      "providerAuthority": "com.kanime.plugin.kmangafire.provider",
+      "version": "1.0.0",
+      "versionCode": 1,
+      "author": "KAnime",
+      "description": "Read English chapters from MangaFire in KAnime. Requires Android System WebView.",
+      "capabilities": ["Manga", "English", "Automatic fallback"],
+      "sourceUrl": "https://mangafire.to/",
+      "apkFileName": "kmangafire-plugin-debug.apk",
+      "apkSize": "Local APK"
+    },
+    {
       "id": "kkeiyoushi",
       "name": "KKeiyoushi",
       "pluginType": "manga",

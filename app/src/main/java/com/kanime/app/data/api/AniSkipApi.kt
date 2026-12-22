@@ -1,5 +1,6 @@
 package com.kanime.app.data.api
 
+import kotlinx.coroutines.delay
 import android.util.Log
 import com.kanime.app.data.model.Anime
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,16 @@ data class EpisodeSkipTimes(
     }
 }
 
+private const val EPISODE_END_WINDOW_MS = 15_000L
+
+internal fun EpisodeSkipTimes.withNextEpisode(durationMs: Long, hasNext: Boolean): EpisodeSkipTimes {
+    val ending = outro
+    return if (!hasNext || ending == null || ending.endMs < durationMs - EPISODE_END_WINDOW_MS) this
+    else copy(outro = ending.copy(label = NEXT_EPISODE_LABEL))
+}
+
+internal const val NEXT_EPISODE_LABEL = "Next Episode"
+
 /**
  * Fetches community-verified anime Intro (OP), Recap, and Outro (ED) timestamps from the
  * public AniSkip v2 API matched to the exact streaming episode length so intro/recap prompts
@@ -81,15 +92,18 @@ object AniSkipApi {
         cache[cacheKey]?.let { return@withContext it }
 
         // 1) Query AniSkip with the exact stream duration first so the server matches our exact video cut
-        var resolved = if (hasExactLength) {
-            fetchAndParse(malId, episodeNumber, queryLengthSec = episodeLengthSec, actualLengthSec = episodeLengthSec)
-        } else {
-            EpisodeSkipTimes()
+        var failed = false
+        suspend fun lookup(queryLengthSec: Double): EpisodeSkipTimes {
+            fetchAndParse(malId, episodeNumber, queryLengthSec, episodeLengthSec)?.let { return it }
+            delay(1_500L)
+            return fetchAndParse(malId, episodeNumber, queryLengthSec, episodeLengthSec)
+                ?: EpisodeSkipTimes().also { failed = true }
         }
+        var resolved = if (hasExactLength) lookup(episodeLengthSec) else EpisodeSkipTimes()
 
         // 2) If exact-length query had no match, fall back to episodeLength=0 and validate length proximity
         if (resolved.isEmpty) {
-            resolved = fetchAndParse(malId, episodeNumber, queryLengthSec = 0.0, actualLengthSec = episodeLengthSec)
+            resolved = lookup(0.0)
         }
 
         Log.d(
@@ -100,7 +114,7 @@ object AniSkipApi {
                 "outro=${resolved.outro?.let { "${it.startMs / 1000}s..${it.endMs / 1000}s" }}",
         )
 
-        cache[cacheKey] = resolved
+        if (!failed || !resolved.isEmpty) cache[cacheKey] = resolved
         resolved
     }
 
@@ -109,7 +123,7 @@ object AniSkipApi {
         episodeNumber: Int,
         queryLengthSec: Double,
         actualLengthSec: Double,
-    ): EpisodeSkipTimes {
+    ): EpisodeSkipTimes? {
         val lengthParam = if (queryLengthSec > 60.0) {
             String.format(Locale.US, "%.3f", queryLengthSec)
         } else {
@@ -127,14 +141,14 @@ object AniSkipApi {
                 .build()
             CatalogConfig.httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@runCatching EpisodeSkipTimes()
+                    return@runCatching if (response.code == 404) EpisodeSkipTimes() else null
                 }
                 val body = response.body.string()
                 parseResponse(body, actualEpisodeLengthSec = actualLengthSec)
             }
         }.onFailure { error ->
             Log.w(TAG, "AniSkip lookup failed for malId=$malId ep=$episodeNumber (len=$lengthParam): ${error.message}")
-        }.getOrDefault(EpisodeSkipTimes())
+        }.getOrNull()
     }
 
     internal fun parseResponse(

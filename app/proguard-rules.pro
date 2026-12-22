@@ -26,6 +26,18 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
+# Installed extensions link against these host APIs by their original binary names.
+-keep class eu.kanade.tachiyomi.** { *; }
+-keep class uy.kohesive.injekt.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlin.** { *; }
+-keep class rx.** { *; }
+-keep class androidx.preference.** { *; }
+-keep class app.cash.quickjs.** { *; }
+
 # Jsoup
 -keep class org.jsoup.** { *; }
 -dontwarn org.jsoup.**

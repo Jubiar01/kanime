@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,7 +63,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -143,6 +141,7 @@ fun InlinePlayerViewport(
     onServersClick: () -> Unit,
     modifier: Modifier = Modifier,
     onScrubbingChanged: (Boolean) -> Unit = {},
+    onSpeedLongPress: (PlaybackHold?) -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {}
 ) {
     val reducedMotion = LocalReducedMotion.current
@@ -288,18 +287,10 @@ fun InlinePlayerViewport(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onTap = { onToggleControls() },
-                                    onDoubleTap = { offset ->
-                                        when {
-                                            offset.x < size.width * 0.45f -> onDoubleTapLeft()
-                                            offset.x > size.width * 0.55f -> onDoubleTapRight()
-                                            else -> onPlayPauseToggle()
-                                        }
-                                    }
-                                )
-                            }
+                            .playerTapGestures(
+                                onToggleControls, onDoubleTapLeft, onDoubleTapRight,
+                                onPlayPauseToggle, onSpeedLongPress
+                            )
                     )
 
                     AnimatedVisibility(

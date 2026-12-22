@@ -279,14 +279,18 @@ internal class AnimeShaderProgram(
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         clearPendingFence()
         releaseTargets()
-        inputSize = MpvTextureSize(inputWidth, inputHeight)
+        val canEnhance = !passthrough && !disabled && !useHdr && isGlSupported()
+        val divisor = if (canEnhance && requestedQuality != AnimeUpscaleQuality.AUTO &&
+            (upscaleEnabled || lineSharpenEnabled) && maxOf(inputWidth, inputHeight) >= 3000
+        ) 2 else 1
+        inputSize = MpvTextureSize(inputWidth / divisor, inputHeight / divisor)
         fixedOutputSize = inputSize
         plan = MpvShaderPlan(emptyList(), inputSize)
         candidates = emptyList()
         activeTierIndex = 0
         governor.reset()
 
-        if (!passthrough && !disabled && !useHdr && isGlSupported()) {
+        if (canEnhance) {
             try {
                 val detectedGpuTier = DeviceGpuProfiler.detectCurrentGlTier(appContext)
                 val gpuTier = if (DevicePerformanceTier.isLowTier(appContext)) GpuTier.LOW else detectedGpuTier
@@ -297,8 +301,8 @@ internal class AnimeShaderProgram(
                     requestedQuality = requestedQuality,
                     sharpenStrength = sharpenStrength,
                     gpuTier = gpuTier,
-                    inputWidth = inputWidth,
-                    inputHeight = inputHeight,
+                    inputWidth = inputSize.width,
+                    inputHeight = inputSize.height,
                     debandEnabled = debandEnabled,
                     target4kEnabled = target4kEnabled,
                     smoothMotion = smoothMotion,

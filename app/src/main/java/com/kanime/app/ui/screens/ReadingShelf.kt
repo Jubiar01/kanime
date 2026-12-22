@@ -206,7 +206,7 @@ private fun HistorySheet(revision: Int, dismiss: () -> Unit, removed: () -> Unit
 @Composable
 internal fun ResumeReader(request: ReadingRequest, dismiss: () -> Unit, manage: () -> Unit) {
     val context = LocalContext.current
-    val installed by PluginManager.plugins.collectAsStateWithLifecycle()
+    val installed by PluginManager.sources.collectAsStateWithLifecycle()
     val series = request.entry.series
     val store = remember { MangaStore(context) }
     val backupId = store.englishBackup

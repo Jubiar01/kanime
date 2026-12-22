@@ -35,6 +35,17 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.KAnime">
+        <provider
+            android:name=".data.extension.ExtensionRuntime"
+            android:authorities="${applicationId}.extensions"
+            android:exported="false"
+            android:process=":extensions" />
+        <activity
+            android:name=".data.extension.ExtensionSettingsActivity"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
+            android:exported="false"
+            android:process=":extensions" />
+
         <activity
             android:name=".SoundBoosterActivity"
             android:exported="false"

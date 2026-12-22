@@ -19,7 +19,6 @@ object SecondarySubtitleHelper {
         """^\s*((?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}).*$"""
     )
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
-    private val ASS_TAG_REGEX = Regex("""\{[^}]*\}""")
     private val ASS_LINE_BREAK_REGEX = Regex("""\\[Nn]""")
 
     suspend fun loadCues(url: String, referer: String?, offsetMs: Long = 0L, scale: Double = 1.0): List<SecondarySubtitleCue> =
@@ -55,23 +54,12 @@ object SecondarySubtitleHelper {
             val startMs = SubtitleOffsetHelper.parseTimestampMs(match.groupValues[1])
             val endMs = SubtitleOffsetHelper.parseTimestampMs(match.groupValues[2])
             i++
-            val textLines = ArrayList<String>()
-            while (i < lines.size && lines[i].isNotBlank()) {
-                val cleanedLine = cleanCueText(lines[i])
-                if (cleanedLine.isNotEmpty()) textLines.add(cleanedLine)
-                i++
-            }
-            if (textLines.isNotEmpty() && SubtitleCueSanitizer.isVectorDrawing(textLines.joinToString(" "))) {
-                continue
-            }
-            if (startMs != null && endMs != null && endMs > startMs && textLines.isNotEmpty()) {
-                result.add(
-                    SecondarySubtitleCue(
-                        startMs = startMs,
-                        endMs = endMs,
-                        text = textLines.joinToString("\n")
-                    )
-                )
+            val firstLine = i
+            while (i < lines.size && lines[i].isNotBlank()) i++
+            val text = cleanCueText(lines.subList(firstLine, i).joinToString("\n"))
+            if (text.isEmpty() || SubtitleCueSanitizer.isVectorDrawing(text)) continue
+            if (startMs != null && endMs != null && endMs > startMs) {
+                result.add(SecondarySubtitleCue(startMs, endMs, text))
             }
         }
         return result
@@ -100,12 +88,12 @@ object SecondarySubtitleHelper {
     private fun cleanCueText(raw: String): String {
         return raw
             .replace(ASS_LINE_BREAK_REGEX, "\n")
-            .replace(ASS_TAG_REGEX, "")
+            .let(SubtitleCueSanitizer::stripStrayBlocks)
             .replace(HTML_TAG_REGEX, "")
             .let(SubtitleCueSanitizer::normalizeHardSpaces)
             .lines()
+            .filterNot { it.isBlank() }
             .joinToString("\n") { it.trim() }
-            .trim()
     }
 
     /**

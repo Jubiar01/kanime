@@ -731,6 +731,8 @@ object AnimeCatalogService {
 
     suspend fun resolveMalId(anime: Anime): Int? {
         if (anime.malId != null && anime.malId > 0) return anime.malId
+        // An AniList-only entry has no MAL link. Never substitute the first title search hit.
+        if (com.kanime.app.data.anilist.accountsEnabled && anime.id == "al_${anime.anilistId}") return null
         val cacheKey = "resolve:malId:${anime.id}"
         CatalogCache.get<Int>(cacheKey)?.let { return it }
 

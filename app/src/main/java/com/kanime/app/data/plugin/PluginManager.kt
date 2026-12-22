@@ -12,6 +12,8 @@ import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import com.kanime.app.R
+import com.kanime.app.data.extension.EXT_PREFIX
+import com.kanime.app.data.extension.ExtensionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -131,11 +133,16 @@ object PluginManager {
     private val _plugins = MutableStateFlow<List<AnimeSourcePlugin>>(listOf(defaultKanikotoPlugin))
     val plugins: StateFlow<List<AnimeSourcePlugin>> = _plugins.asStateFlow()
 
+    // Playback and reading can select installed extensions. Catalog updates, onboarding
+    // and the built-in plugin manager continue to see only catalog packages.
+    private val _sources = MutableStateFlow(_plugins.value)
+    val sources = _sources.asStateFlow()
+
     private val _activeSourceId = MutableStateFlow("kanikoto")
     val activeSourceId: StateFlow<String> = _activeSourceId.asStateFlow()
 
     fun setActiveSource(id: String) {
-        if (_plugins.value.any { it.id == id && it.isVideoPlugin }) _activeSourceId.value = id
+        if (sources.value.any { it.id == id && it.isVideoPlugin }) _activeSourceId.value = id
     }
 
     fun getEnabledSubtitlePlugins(): List<AnimeSourcePlugin> {
@@ -391,8 +398,10 @@ object PluginManager {
         val authority = obj.optString("providerAuthority", "").trim()
             .ifBlank { if (pkgName.isNotBlank()) "$pkgName.provider" else "" }
         val id = obj.optString("id", "plugin_$index")
+        require(!id.startsWith(EXT_PREFIX) && !authority.startsWith(EXT_PREFIX)) { "Reserved extension identifier" }
         val pluginType = obj.optString("pluginType", "").trim().ifBlank {
             if (id.equals("kkeiyoushi", true) || pkgName == "com.kanime.plugin.kkeiyoushi" ||
+                id.equals("kmangafire", true) || pkgName == "com.kanime.plugin.kmangafire" ||
                 id.equals("kmangadex", true) || id.equals("kmangapill", true) ||
                 pkgName == "com.kanime.plugin.kmangadex" || pkgName == "com.kanime.plugin.kmangapill") {
                 "manga"
@@ -981,6 +990,7 @@ object PluginManager {
         _plugins.value = _plugins.value.map {
             if (it.id == id) it.copy(isEnabled = enabled) else it
         }
+        _sources.value = _plugins.value + _sources.value.filter { it.id.startsWith(EXT_PREFIX) }
     }
 
     /**
@@ -1035,14 +1045,7 @@ object PluginManager {
         }
 
         _plugins.value = updated
-
-        val currentActive = updated.firstOrNull { it.id == _activeSourceId.value }
-        if (currentActive == null || !currentActive.isVideoPlugin || !currentActive.isInstalled || !currentActive.isEnabled) {
-            val fallbackActive = updated.firstOrNull { it.isVideoPlugin && it.isInstalled && it.isEnabled }
-            if (fallbackActive != null) {
-                _activeSourceId.value = fallbackActive.id
-            }
-        }
+        refreshExtensions(context)
 
         // Reconcile cached/pending update sheets cleanly when plugin APKs finish installing
         fun reconcileUpdateInfo(info: CatalogUpdateInfo): CatalogUpdateInfo {
@@ -1060,10 +1063,24 @@ object PluginManager {
         }
     }
 
+    /** No catalog I/O or SAF directory scans when only repository extensions change. */
+    internal fun refreshExtensions(context: Context) {
+        val extensions = ExtensionStore(context).sources()
+        val choices = _plugins.value + extensions
+        _sources.value = choices
+        val active = _activeSourceId.value
+        if (choices.none { it.id == active && it.isVideoPlugin && it.isInstalled && it.isEnabled }) {
+            choices.firstOrNull { it.isVideoPlugin && it.isInstalled && it.isEnabled }?.let {
+                _activeSourceId.value = it.id
+            }
+        }
+    }
+
     fun togglePlugin(id: String) {
         _plugins.value = _plugins.value.map {
             if (it.id == id) it.copy(isEnabled = !it.isEnabled) else it
         }
+        _sources.value = _plugins.value + _sources.value.filter { it.id.startsWith(EXT_PREFIX) }
     }
 
     fun installPluginApk(context: Context, plugin: AnimeSourcePlugin) {

@@ -1,6 +1,8 @@
 package com.kanime.app.data.api
 
 import com.kanime.app.data.manga.MangaRelation
+import com.kanime.app.data.anilist.AniListBudget
+import com.kanime.app.data.anilist.accountsEnabled
 import com.kanime.app.data.model.ExploreSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -135,6 +137,7 @@ object AniListApi {
 
     private suspend fun executeGraphQl(query: String, variables: JSONObject = JSONObject()): JSONObject? =
         withContext(Dispatchers.IO) {
+            if (accountsEnabled && !AniListBudget.available()) return@withContext null
             try {
                 val payload = JSONObject().apply {
                     put("query", query)
@@ -151,6 +154,7 @@ object AniListApi {
                     .build()
 
                 CatalogConfig.httpClient.newCall(request).execute().use { response ->
+                    if (accountsEnabled) AniListBudget.observe(response)
                     if (!response.isSuccessful) return@withContext null
                     val body = response.body.string()
                     val root = JSONObject(body)
@@ -173,34 +177,46 @@ object AniListApi {
     internal suspend fun mangaRelations(anilistId: Int?, malId: Int?): List<MangaRelation> {
         val id = anilistId ?: malId ?: return emptyList()
         val field = if (anilistId == null) "idMal" else "id"
-        val key = "manga-relations:$field:$id"
+        val key = "manga-relations-v2:$field:$id"
         CatalogCache.get<List<MangaRelation>>(key)?.let { return it }
+        val node = "type format id idMal isAdult title { english romaji native } synonyms"
         val query = """
             query { Media($field: $id, type: ANIME) {
                 relations { edges { relationType node {
-                    type format id idMal isAdult title { english romaji native } synonyms
+                    $node relations { edges { relationType node { $node } } }
                 } } }
             } }
         """.trimIndent()
         val edges = executeGraphQl(query)?.optJSONObject("Media")?.optJSONObject("relations")
             ?.optJSONArray("edges") ?: return emptyList()
-        val matches = buildList {
-            for (i in 0 until edges.length()) {
-                val edge = edges.optJSONObject(i) ?: continue
-                val node = edge.optJSONObject("node") ?: continue
-                if (edge.optString("relationType") != "ADAPTATION" || node.optBoolean("isAdult") ||
-                    node.optString("type") != "MANGA" || node.optString("format") == "NOVEL") continue
-                val title = node.optJSONObject("title") ?: continue
-                val aliases = node.optJSONArray("synonyms")
-                val mangaId = node.optInt("id").takeIf { it > 0 } ?: continue
-                val titles = listOf("english", "romaji", "native").map { title.optString(it) } +
-                    List(minOf(aliases?.length() ?: 0, 4)) { aliases?.optString(it).orEmpty() }
-                add(MangaRelation(mangaId, node.optInt("idMal").takeIf { it > 0 }, titles))
-            }
+        val matches = mangaSources(edges).ifEmpty {
+            (0 until edges.length()).mapNotNull { edges.optJSONObject(it) }
+                .filter { it.optString("relationType") in setOf("PREQUEL", "PARENT") }
+                .flatMap { edge ->
+                    edge.optJSONObject("node")?.optJSONObject("relations")?.optJSONArray("edges")
+                        ?.let(::mangaSources).orEmpty()
+                }.distinctBy { it.aniList }
         }
         CatalogCache.set(key, matches)
         return matches
     }
+
+    private fun mangaSources(edges: org.json.JSONArray): List<MangaRelation> =
+        (0 until edges.length()).mapNotNull { edges.optJSONObject(it) }
+            .filter { it.optString("relationType") in setOf("ADAPTATION", "SOURCE") }
+            .mapNotNull { it.optJSONObject("node") }
+            .filter { !it.optBoolean("isAdult") && it.optString("type") == "MANGA" && it.optString("format") != "NOVEL" }
+            .sortedBy { if (it.optString("format") == "MANGA") 0 else 1 }
+            .mapNotNull { node ->
+                val title = node.optJSONObject("title") ?: return@mapNotNull null
+                val mangaId = node.optInt("id").takeIf { it > 0 } ?: return@mapNotNull null
+                val aliases = node.optJSONArray("synonyms")
+                val titles = listOf("english", "romaji", "native").filterNot { title.isNull(it) }
+                    .map { title.optString(it) } +
+                    List(minOf(aliases?.length() ?: 0, 4)) { aliases?.optString(it).orEmpty() }
+                MangaRelation(mangaId, node.optInt("idMal").takeIf { it > 0 }, titles)
+            }
+
 
     private fun parseMedia(obj: JSONObject): AniListMedia {
         val titleObj = obj.optJSONObject("title")

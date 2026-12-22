@@ -230,9 +230,7 @@ data class DownloadLibraryEntry(
     val download: androidx.media3.exoplayer.offline.Download? = null,
 ) {
     val isActive: Boolean
-        get() = isPreparing || state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING ||
-            state == androidx.media3.exoplayer.offline.Download.STATE_QUEUED ||
-            state == androidx.media3.exoplayer.offline.Download.STATE_RESTARTING
+        get() = isPreparing || isActiveDownloadState(state)
 
     val isCompleted: Boolean
         get() = state == androidx.media3.exoplayer.offline.Download.STATE_COMPLETED
@@ -240,6 +238,11 @@ data class DownloadLibraryEntry(
     val isFailed: Boolean
         get() = state == androidx.media3.exoplayer.offline.Download.STATE_FAILED
 }
+
+internal fun isActiveDownloadState(state: Int?): Boolean =
+    state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING ||
+        state == androidx.media3.exoplayer.offline.Download.STATE_QUEUED ||
+        state == androidx.media3.exoplayer.offline.Download.STATE_RESTARTING
 
 private fun entryBucketOrder(entry: DownloadLibraryEntry): Int = when {
     entry.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING ||

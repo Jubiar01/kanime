@@ -178,19 +178,9 @@ val ChristmasDarkColorScheme = darkColorScheme(
     scrim = ChristmasDarkScrim
 )
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun KAnimeTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
-    updateSystemBars: Boolean = true,
-    @Suppress("UNUSED_PARAMETER") animateTransition: Boolean = true,
-    playerGlass: Boolean = false,
-    content: @Composable () -> Unit
-) {
-    val style by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
-    val classic = style == ThemeStyle.CLASSIC
-    val colorScheme = when {
+internal fun kanimeColorScheme(style: ThemeStyle, darkTheme: Boolean, dynamicColor: Boolean): androidx.compose.material3.ColorScheme {
+    return when {
         style == ThemeStyle.LIQUID_GLASS ->
             if (darkTheme) LiquidDarkColorScheme else LiquidLightColorScheme
         style == ThemeStyle.FROSTED_GLASS ->
@@ -204,6 +194,23 @@ fun KAnimeTheme(
         darkTheme -> DarkKanimeColorScheme
         else -> LightKanimeColorScheme
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun KAnimeTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = ThemePreferences.DEFAULT_DYNAMIC_COLOR,
+    updateSystemBars: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") animateTransition: Boolean = true,
+    playerGlass: Boolean = false,
+    styleOverride: ThemeStyle? = null,
+    content: @Composable () -> Unit
+) {
+    val preferredStyle by ThemePreferences.themeStyleFlow.collectAsStateWithLifecycle()
+    val style = styleOverride ?: preferredStyle
+    val classic = style == ThemeStyle.CLASSIC
+    val colorScheme = kanimeColorScheme(style, darkTheme, dynamicColor)
 
     val windowSize = rememberKanimeWindowSize()
     val tier = DevicePerformanceTier.tier(LocalContext.current)

@@ -75,12 +75,30 @@ internal object VideoQualitySelector {
             maxOf(MAX_UHD_VIDEO_WIDTH, manualWidth) to maxOf(MAX_UHD_VIDEO_HEIGHT, manualHeight)
     }
 
+    fun streamHeight(name: String): Int? =
+        Regex("""(?i)\b(2160|1440|1080|720|576|480|360|240)p""").find(name)?.groupValues?.get(1)?.toInt()
+            ?: 2160.takeIf { Regex("""(?i)\b(4k|uhd)\b""").containsMatchIn(name) }
+
+    fun qualityTitle(height: Int): String = when {
+        height >= 2160 -> "4K (2160p)"
+        height >= 1440 -> "2K (1440p)"
+        height >= 1080 -> "Full HD (1080p)"
+        height >= 720 -> "HD (720p)"
+        else -> "${height}p"
+    }
+
+    fun shortServerLabel(name: String): String {
+        val height = streamHeight(name) ?: return name
+        val host = name.substringBefore(" · ").takeIf { it != name && streamHeight(it) == null }
+        return listOfNotNull("${height}p", host?.take(16)).joinToString(" · ")
+    }
+
     fun resolveQualityChipLabel(
         activeVideoShortLabel: String?,
         selectedServerName: String?
     ): String = when {
         !activeVideoShortLabel.isNullOrBlank() -> activeVideoShortLabel
-        !selectedServerName.isNullOrBlank() -> selectedServerName
+        !selectedServerName.isNullOrBlank() -> shortServerLabel(selectedServerName)
         else -> "1080p"
     }
 

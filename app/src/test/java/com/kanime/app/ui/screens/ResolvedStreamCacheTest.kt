@@ -27,6 +27,14 @@ class ResolvedStreamCacheTest {
     )
 
     @Test
+    fun emptyExtensionRefreshDropsStaleServers() {
+        val key = ResolvedStreamCache.episodeKey("ext:anikoto:1", "178083", 1)
+        ResolvedStreamCache.putServers(key, listOf(server("old")))
+        ResolvedStreamCache.putServers(key, emptyList())
+        assertNull(ResolvedStreamCache.servers(key))
+    }
+
+    @Test
     fun cachesAndReplaysServersAndStreams() {
         val episodeKey = ResolvedStreamCache.episodeKey("plugin", "anime-1", 5)
         ResolvedStreamCache.putServers(episodeKey, listOf(server("s1"), server("s2")))

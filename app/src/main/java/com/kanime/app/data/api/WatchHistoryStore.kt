@@ -1,5 +1,7 @@
 package com.kanime.app.data.api
 
+import com.kanime.app.data.anilist.target
+
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
@@ -315,6 +317,9 @@ object WatchHistoryStore {
         val episodeNumber = episode.episodeNumber
         val key = positionKey(animeId, episodeNumber)
         manuallyEditedKeys.add(key)
+        if (completed && key !in _watchedEpisodeKeys.value && !episode.isSpecial) {
+            com.kanime.app.data.anilist.AniListAccount.completed(anime.target(), episodeNumber)
+        }
         val positions = synchronized(episodePositions) {
             episodePositions.remove(key)
             LinkedHashMap(episodePositions)

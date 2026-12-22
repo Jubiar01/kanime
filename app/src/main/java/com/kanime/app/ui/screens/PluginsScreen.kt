@@ -1,5 +1,6 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.material.icons.filled.Search
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
@@ -7,6 +8,7 @@ import com.kanime.app.ui.components.KanimeTextButton
 import com.kanime.app.ui.components.KanimeTonalButton
 import android.content.res.Configuration
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -108,7 +110,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.R
 import com.kanime.app.data.manga.KEI_PACKAGE
-import com.kanime.app.data.manga.MANGA_PILL
+import com.kanime.app.data.manga.isEnglishBackup
 import com.kanime.app.data.manga.MANGA_DEX
 
 import com.kanime.app.data.manga.keiLabels
@@ -138,12 +140,23 @@ import kotlinx.coroutines.launch
 @Composable
 fun PluginsScreen(
     onBackClick: () -> Unit,
-    openManga: Boolean = false
+    openManga: Boolean = false,
+    openExtensions: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var extensions by rememberSaveable(openExtensions) { mutableStateOf(openExtensions) }
+    var extensionQuery by rememberSaveable { mutableStateOf("") }
+    var extensionManga by rememberSaveable(openManga) { mutableStateOf(openManga) }
+    if (extensions) {
+        val leave = { if (openExtensions) onBackClick() else extensions = false }
+        BackHandler { leave() }
+        ExtensionsScreen(extensionManga, extensionQuery) { leave() }
+        return
+    }
 
     val catalogPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val plugins = remember(catalogPlugins) {
@@ -247,6 +260,11 @@ fun PluginsScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         PluginsScreenContent(
+            onExtensions = { term, manga ->
+                extensionQuery = term
+                extensionManga = manga
+                extensions = true
+            },
             openManga = openManga,
             plugins = plugins,
             configVersion = configVersion,
@@ -886,16 +904,27 @@ internal fun PluginsScreenContent(
     onUpdateDetailsClick: (AnimeSourcePlugin) -> Unit,
     onTestConnection: (AnimeSourcePlugin) -> Unit,
     onConfigureClick: () -> Unit,
-    openManga: Boolean = false
+    openManga: Boolean = false,
+    onExtensions: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val updates = remember(plugins) { plugins.filter { it.hasUpdate } }
     val activeCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
     var filter by rememberSaveable(openManga) {
         mutableStateOf(if (openManga) PluginFilter.Manga else PluginFilter.All)
     }
-    val groups = remember(plugins, filter) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val matching = remember(plugins, query) {
+        plugins.mapNotNull { plugin -> plugin.searchRank(query)?.let { plugin to it } }
+            .sortedBy { it.second }.map { it.first }
+    }
+    val groups = remember(matching, filter) {
         PluginFilter.entries.filter { it != PluginFilter.All && (filter == PluginFilter.All || filter == it) }
-            .associateWith { type -> plugins.filter(type::includes) }.filterValues { it.isNotEmpty() }
+            .associateWith { type -> matching.filter(type::includes) }.filterValues { it.isNotEmpty() }
+    }
+    val runtimeSources by PluginManager.sources.collectAsStateWithLifecycle()
+    val extensionMatches = remember(runtimeSources, query) {
+        if (query.isBlank()) emptyList()
+        else runtimeSources.filter { it.isExtension && it.searchRank(query) != null }
     }
 
 
@@ -998,7 +1027,25 @@ internal fun PluginsScreenContent(
                 ),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
             ) {
-                item(key = "overview", contentType = "overview") {
+                item(key = "search", contentType = "search") {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = PillShape,
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        trailingIcon = if (query.isEmpty()) null else {
+                            {
+                                KanimeIconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, stringResource(R.string.action_clear))
+                                }
+                            }
+                        },
+                        placeholder = { Text("Search plugins", maxLines = 1) }
+                    )
+                }
+                if (query.isBlank()) item(key = "overview", contentType = "overview") {
                     PluginsOverview(
                         activeCount = activeCount,
                         total = plugins.size,
@@ -1007,7 +1054,6 @@ internal fun PluginsScreenContent(
                         onUpdateDetailsClick = onUpdateDetailsClick
                     )
                 }
-
                 item(key = "filters", contentType = "filters") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                         PluginFilter.entries.forEach { type ->
@@ -1022,7 +1068,12 @@ internal fun PluginsScreenContent(
                 }
                 if (groups.isEmpty()) {
                     item(key = "empty", contentType = "empty") {
-                        PluginsEmptyState(onAddJsonClick = onAddJsonClick)
+                        if (query.isBlank()) PluginsEmptyState(onAddJsonClick = onAddJsonClick)
+                        else Text(
+                            "No plugins match \"$query\"",
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 groups.forEach { (type, members) ->
@@ -1030,6 +1081,24 @@ internal fun PluginsScreenContent(
                         PluginSectionLabel(type, members)
                     }
                     items(members, key = { it.id }, contentType = { "plugin_card" }) { cardFor(it) }
+                }
+                if (query.isNotBlank()) item(key = "extension_matches", contentType = "extension_matches") {
+                    KanimeTonalButton(
+                        onClick = {
+                            onExtensions(query, extensionMatches.firstOrNull()?.isMangaPlugin
+                                ?: (filter == PluginFilter.Manga))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Search, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (extensionMatches.isEmpty()) "Search \"$query\" in Extensions"
+                            else "${extensionMatches.size} enabled in Extensions: " +
+                                extensionMatches.take(3).joinToString { it.extensionName },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1048,7 +1117,8 @@ private fun PluginSectionLabel(type: PluginFilter, members: List<AnimeSourcePlug
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
         if (type == PluginFilter.Manga) {
-            val sources = rememberMangaSources(ready)
+            val runtime by PluginManager.sources.collectAsStateWithLifecycle()
+            val sources = rememberMangaSources(runtime.filter { it.isMangaPlugin && it.isInstalled && it.isEnabled })
             MangaPreferences(sources.choices)
             if (sources.hasHost) {
                 val count = sources.choices.count { it.id in keiLabels }
@@ -1098,7 +1168,7 @@ private fun MangaPreferences(ready: List<AnimeSourcePlugin>) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val current = ready.mangaSource(preferred)
     var backup by remember { mutableStateOf(store.englishBackup) }
-    val backupChoices = ready.filter { it.id == MANGA_PILL || it.id in keiLabels }
+    val backupChoices = ready.filter { it.id.isEnglishBackup() }
     KanimeTonalButton(onClick = { showSettings = true }, modifier = Modifier.fillMaxWidth()) {
         Icon(Icons.Default.Tune, contentDescription = null)
         Spacer(Modifier.width(8.dp))

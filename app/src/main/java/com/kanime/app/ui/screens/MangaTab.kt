@@ -1,5 +1,15 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.style.TextOverflow
+import com.kanime.app.data.manga.withoutSeason
+import com.kanime.app.data.anilist.target
+import com.kanime.app.data.anilist.Media
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -52,9 +62,10 @@ internal fun mangaTabItems(
 @Composable
 internal fun mangaTabItems(
     anime: Anime, offline: Boolean, goOnline: () -> Unit, manage: () -> Unit, forceRefresh: Boolean,
-    pending: Continuation?, consume: () -> Unit, pause: () -> Unit
+    pending: Continuation?, consume: () -> Unit, standalone: Media? = null, nextChapter: Int? = null,
+    pause: () -> Unit
 ): LazyListScope.() -> Unit {
-    val installedPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val installedPlugins by PluginManager.sources.collectAsStateWithLifecycle()
     val sources = rememberMangaSources(if (offline) emptyList() else installedPlugins)
     val plugins = sources.choices
     val context = LocalContext.current
@@ -111,6 +122,7 @@ internal fun mangaTabItems(
         val credit = when (source.id) {
             MANGA_DEX -> "MangaDex"
             MANGA_PILL -> "MangaPill"
+            MANGA_FIRE -> "MangaFire"
             else -> source.name
         }
         var fallbackNotice by remember { mutableStateOf<String?>(null) }
@@ -147,7 +159,12 @@ internal fun mangaTabItems(
                 language = preferred
             }
             lookupError = null
-            series = if (item != null && pending != null && !pending.conflicts(item) &&
+            series = if (standalone != null && item != null) {
+                val exact = item.aniList == standalone.id || (item.mal != null && item.mal == standalone.mal)
+                val conflict = item.derivative || (item.aniList != null && item.aniList != standalone.id) ||
+                    (item.mal != null && standalone.mal != null && item.mal != standalone.mal)
+                if (conflict || (!confirmed && !exact)) null else item.copy(aniList = standalone.id)
+            } else if (item != null && pending != null && !pending.conflicts(item) &&
                 (pending.exact(item) || confirmed)) {
                 // Keep the user's source selection intact. Attach the confirmed IDs
                 // to this reader session so its history can follow other translations.
@@ -163,10 +180,12 @@ internal fun mangaTabItems(
                 val savedId = store.match(source.id, anime.id)
                 manual = savedId != null
                 if (savedId != null) {
-                    select(bridge.details(savedId, store.matchTitle(source.id, anime.id)))
+                    select(bridge.details(savedId, store.matchTitle(source.id, anime.id)), confirmed = standalone != null)
                 } else {
                     // A reviewed target has its own catalog IDs and search title, even for sequels.
-                    relations = if (pending != null && pending.mangaTitle.isNotBlank()) {
+                    relations = if (standalone != null) {
+                        listOf(MangaRelation(standalone.id, standalone.mal, listOf(standalone.title)))
+                    } else if (pending != null && pending.mangaTitle.isNotBlank()) {
                         listOf(MangaRelation(pending.manga, pending.mangaMal, listOf(pending.mangaTitle)))
                     } else AniListApi.mangaRelations(anime.anilistId, anime.malId)
                     val titles = searchTitles(anime, relations)
@@ -242,15 +261,17 @@ internal fun mangaTabItems(
                 }
             }
         }
-        if (picker) {
-            MangaPicker(bridge, pending?.mangaTitle ?: anime.englishTitle ?: anime.title, candidates, relations, { picker = false }, otherSource) {
-                if (pending == null) {
-                    store.select(source.id, anime.id, it.id, it.title)
-                    manual = true
-                }
-                select(it, confirmed = true)
-                picker = false
+        fun choose(item: Manga) {
+            if (pending == null) {
+                store.select(source.id, anime.id, item.id, item.title)
+                manual = true
             }
+            select(item, confirmed = true)
+            picker = false
+        }
+        if (picker) {
+            MangaPicker(bridge, pending?.mangaTitle ?: (anime.englishTitle ?: anime.title).withoutSeason(),
+                candidates, relations, { picker = false }, otherSource, ::choose)
         }
 
         val index = catalog
@@ -410,10 +431,14 @@ internal fun mangaTabItems(
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Finding related manga…")
                     } else {
-                        if (current != null) MangaSummary(current, current.matchesRelation(relations))
+                        if (current != null) {
+                            MangaSummary(current, current.matchesRelation(relations))
+                            if (readingSeries != null && standalone == null) AniListChip(readingSeries.target())
+                        }
                         else {
                             Text(lookupError ?: if (candidates.isEmpty()) "No matches on $credit."
-                                else "No unique adaptation could be confirmed. Choose a manga to see its chapters.")
+                                else "Tap the right manga to start reading.")
+                            MangaSuggestions(candidates.take(4), relations, ::choose)
                             if (!manual) otherSource()
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -463,6 +488,15 @@ internal fun mangaTabItems(
                                 "No in-app pages in ${mangaLanguageName(preferred)}. Showing ${mangaLanguageName(language)}.",
                                 style = MaterialTheme.typography.bodySmall)
                             LanguageMenu(index, language, ::switchLanguage)
+                            val nextSlot = remember(index, nextChapter) {
+                                nextChapter?.let { number -> index.slots.singleOrNull { it.number.toIntOrNull() == number } }
+                            }
+                            if (nextSlot != null && nextSlot.readable.isNotEmpty()) {
+                                OutlinedButton({
+                                    val edition = nextSlot.readable.singleOrNull { it.language == language }
+                                    if (edition == null) editionPicker = nextSlot else read(edition)
+                                }) { Text("Continue with chapter ${nextSlot.number}") }
+                            }
                             if (resume != null && saved != null) {
                                 KanimeFilledButton(onClick = { read(resume) }) {
                                     Text(stringResource(R.string.manga_continue) + " · ${saved.label} · p. ${saved.page + 1}")
@@ -528,6 +562,15 @@ private fun LanguageMenu(catalog: ChapterCatalog, language: String, onChoose: (S
 }
 
 @Composable
+private fun MangaSuggestions(items: List<Manga>, relations: List<MangaRelation>, choose: (Manga) -> Unit) {
+    items.forEach { item ->
+        KanimeCard(Modifier.fillMaxWidth(), onClick = { choose(item) }) {
+            Box(Modifier.padding(10.dp)) { MangaSummary(item, item.matchesRelation(relations)) }
+        }
+    }
+}
+
+@Composable
 private fun ChapterCard(
     slot: ChapterSlot, language: String, saved: ReadingProgress?, isRead: Boolean, onSetRead: (Boolean) -> Unit,
     choose: () -> Unit, read: (Chapter) -> Unit
@@ -539,38 +582,76 @@ private fun ChapterCard(
         slot.readable.isNotEmpty() -> choose
         else -> null
     }
-    KanimeCard(modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp).fillMaxWidth(), onClick = click) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(active?.label ?: slot.label, modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-                if (slot.readable.isNotEmpty()) {
-                    TextButton(onClick = { onSetRead(!isRead) }) {
-                        Icon(if (isRead) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            if (isRead) "Mark unread" else "Mark read", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isRead) "Read" else "Unread")
-                    }
-                }
+    val colors = MaterialTheme.colorScheme
+    val current = active != null && saved?.chapterId == active.id
+    val release = active ?: slot.releases.firstOrNull()
+    val title = release?.title.orEmpty().ifBlank {
+        if (slot.number.isBlank()) "One-shot" else "Chapter ${slot.number}"
+    }
+    val details = when {
+        active != null -> listOf(
+            active.volume.takeIf { it.isNotBlank() }?.let { "Vol. $it" }.orEmpty(),
+            mangaLanguageName(active.language), active.sourceLabel(""), active.group
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        slot.readable.isEmpty() -> "Unavailable in KAnime"
+        else -> "Read in " + slot.languages.take(3).joinToString(", ") { mangaLanguageName(it) } +
+            if (slot.languages.size > 3) " +${slot.languages.size - 3}" else ""
+    }
+    KanimeCard(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp).fillMaxWidth()
+            .then(if (current) Modifier.border(1.5.dp, colors.primary, MaterialTheme.shapes.medium) else Modifier),
+        onClick = click
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier.size(52.dp).clip(MaterialTheme.shapes.medium).background(
+                    if (current) colors.primary
+                    else if (isRead || slot.readable.isEmpty()) colors.surfaceContainerHighest
+                    else colors.primaryContainer
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    slot.number.ifBlank { "1" }, maxLines = 1,
+                    style = if (slot.number.length > 4) MaterialTheme.typography.labelMedium
+                    else MaterialTheme.typography.titleMedium,
+                    color = if (current) colors.onPrimary
+                    else if (isRead || slot.readable.isEmpty()) colors.onSurfaceVariant
+                    else colors.onPrimaryContainer
+                )
             }
-            if (active != null) {
-                Text(listOf(mangaLanguageName(active.language), active.sourceLabel(""), active.group).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (saved?.chapterId == active.id) Text("Page ${saved.page + 1}",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                if (slot.readable.size > 1) TextButton(onClick = choose) {
-                    Text("Sources & translations (${slot.readable.size})")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title, style = MaterialTheme.typography.titleSmall, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (isRead) colors.onSurfaceVariant else colors.onSurface
+                )
+                Text(
+                    details, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant
+                )
+                if (current) Text(
+                    "Continue · page ${(saved?.page ?: 0) + 1}",
+                    style = MaterialTheme.typography.labelMedium, color = colors.primary
+                )
+                if (active != null && slot.readable.size > 1) Text(
+                    "${slot.readable.size} sources & translations",
+                    Modifier.clickable(onClick = choose).padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = colors.primary
+                )
+            }
+            if (slot.readable.isNotEmpty()) {
+                IconButton(onClick = { onSetRead(!isRead) }) {
+                    Icon(
+                        if (isRead) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        if (isRead) "Mark unread" else "Mark read",
+                        tint = if (isRead) colors.primary else colors.outline
+                    )
                 }
-            } else if (slot.readable.isEmpty()) {
-                Text("Unavailable in KAnime", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                val choices = slot.languages.take(3).joinToString(", ") { mangaLanguageName(it) }
-                val more = if (slot.languages.size > 3) " +${slot.languages.size - 3}" else ""
-                Text("Unavailable in ${mangaLanguageName(language)}", style = MaterialTheme.typography.bodySmall)
-                Text("Read in $choices$more", style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary)
             }
         }
     }

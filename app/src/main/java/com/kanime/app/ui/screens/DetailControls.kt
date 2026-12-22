@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.data.plugin.PluginManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kanime.app.ui.theme.liquidControlBackground
 import com.kanime.app.ui.theme.liquidPanelGlass
 import com.kanime.app.ui.theme.LocalLiquidGlass
@@ -148,9 +150,13 @@ internal fun DetailSourceSelectorBar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     manga: Boolean = false,
-    statusLabel: String? = null
+    statusLabel: String? = null,
+    packageName: String? = null
 ) {
     val colors = MaterialTheme.colorScheme
+    val sources by PluginManager.sources.collectAsStateWithLifecycle()
+    val activeId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
+    val iconPackage = packageName ?: sources.firstOrNull { it.id == activeId }?.packageName.orEmpty()
     val available = sourceAvailability as? SourceAvailabilityState.Available
     val largeText = LocalDensity.current.fontScale > 1.3f
     Surface(
@@ -167,15 +173,17 @@ internal fun DetailSourceSelectorBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (!largeText) {
-                Box(
-                    modifier = Modifier.size(40.dp).liquidControlBackground(CircleShape, GlassTone.Normal, colors.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (available == null && statusLabel == null) Icons.Rounded.HourglassEmpty
-                        else if (manga) Icons.Rounded.MenuBook else Icons.Rounded.Extension,
-                        contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(21.dp)
-                    )
+                SourceIcon(iconPackage, Modifier.size(44.dp)) {
+                    Box(
+                        modifier = Modifier.size(40.dp).liquidControlBackground(CircleShape, GlassTone.Normal, colors.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (available == null && statusLabel == null) Icons.Rounded.HourglassEmpty
+                            else if (manga) Icons.Rounded.MenuBook else Icons.Rounded.Extension,
+                            contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -230,6 +238,8 @@ internal fun SourcePickerSheetBody(
 ) {
     var query by remember { mutableStateOf("") }
     var readyOnly by remember { mutableStateOf(false) }
+    var kind by remember { mutableStateOf<Boolean?>(null) }
+    val openExtensions = LocalOpenExtensions.current
     val unavailable = sourceAvailability as? SourceAvailabilityState.Unavailable
     val verified = remember(unavailable) {
         unavailable?.verifiedAlternatives?.mapTo(mutableSetOf()) { it.id }.orEmpty()
@@ -245,13 +255,14 @@ internal fun SourcePickerSheetBody(
         }
     }
     val readyCount = remember(ordered) { ordered.count { it.ready } }
-    val visible = remember(ordered, readyOnly, query) {
-        val term = query.trim()
-        ordered.filter {
-            (!readyOnly || it.ready) && (term.isEmpty() ||
-                it.name.contains(term, ignoreCase = true) || it.description.contains(term, ignoreCase = true))
-        }
+    val visible = remember(ordered, readyOnly, query, kind) {
+        ordered.filter { (!readyOnly || it.ready) && (kind == null || it.isExtension == kind) }
+            .mapNotNull { plugin -> plugin.searchRank(query)?.let { plugin to it } }
+            .sortedBy { it.second }
+            .map { it.first }
     }
+    val extensionCount = remember(ordered) { ordered.count { it.isExtension } }
+    val mixed = extensionCount in 1 until ordered.size
     val searchHint = stringResource(R.string.detail_source_search_hint)
     val colors = MaterialTheme.colorScheme
     Column(
@@ -308,6 +319,18 @@ internal fun SourcePickerSheetBody(
                             selected = readyOnly,
                             onClick = { readyOnly = true }
                         )
+                        if (mixed) {
+                            KanimeFilterChip(
+                                label = "Plugins only",
+                                selected = kind == false,
+                                onClick = { kind = if (kind == false) null else false }
+                            )
+                            KanimeFilterChip(
+                                label = "Extensions only",
+                                selected = kind == true,
+                                onClick = { kind = if (kind == true) null else true }
+                            )
+                        }
                     }
                 }
             }
@@ -341,12 +364,36 @@ internal fun SourcePickerSheetBody(
                     }
                 }
             }
-            items(visible, key = { "plugin_${it.id}" }, contentType = { "plugin" }) { plugin ->
-                val selected = plugin.ready && activeSourceId == plugin.id
-                PluginOption(
-                    plugin, selected, plugin.id in verified, selected && unavailable != null,
-                    onSelect = { if (selected) onDismiss() else onSelectPlugin(plugin) }
-                )
+            listOf(false, true).forEach { extension ->
+                val group = visible.filter { it.isExtension == extension }
+                if (group.isNotEmpty() && extensionCount > 0) {
+                    item(key = "header_$extension", contentType = "header") {
+                        SourceGroupHeader(
+                            extension, group.size,
+                            if (extension && openExtensions != null) {
+                                { onDismiss(); openExtensions(onAuto != null) }
+                            } else null
+                        )
+                    }
+                }
+                items(group, key = { "plugin_${it.id}" }, contentType = { if (extension) "extension" else "plugin" }) { plugin ->
+                    val selected = plugin.ready && activeSourceId == plugin.id
+                    val select = { if (selected) onDismiss() else onSelectPlugin(plugin) }
+                    if (extension) {
+                        ExtensionOptionRow(
+                            plugin, selected,
+                            when {
+                                selected && unavailable != null -> stringResource(R.string.detail_not_available)
+                                selected -> stringResource(R.string.plugins_active)
+                                plugin.id in verified -> stringResource(R.string.detail_verified_plugin)
+                                else -> null
+                            },
+                            select
+                        )
+                    } else {
+                        PluginOption(plugin, selected, plugin.id in verified, selected && unavailable != null, select)
+                    }
+                }
             }
         }
     }
@@ -370,12 +417,13 @@ private fun PluginOption(
     }
     val version = plugin.installedVersion ?: plugin.version
     val subtitle = stringResource(status) + if (plugin.isInstalled && version.isNotBlank()) " · v$version" else ""
-    SourceOptionRow(plugin.name.removeSuffix(" Extractor").trim(), subtitle, selected, plugin.ready, verified, onSelect)
+    SourceOptionRow(plugin.name.removeSuffix(" Extractor").trim(), subtitle, selected, plugin.ready, verified, onSelect, plugin.packageName)
 }
 
 @Composable
 internal fun SourceOptionRow(
-    name: String, subtitle: String, selected: Boolean, enabled: Boolean, verified: Boolean, onSelect: () -> Unit
+    name: String, subtitle: String, selected: Boolean, enabled: Boolean, verified: Boolean, onSelect: () -> Unit,
+    packageName: String? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.medium
@@ -392,12 +440,14 @@ internal fun SourceOptionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            if (selected || verified) Icons.Rounded.CheckCircle else Icons.Rounded.Extension,
-            contentDescription = null,
-            tint = if (selected || verified) colors.primary else colors.onSurfaceVariant,
-            modifier = Modifier.size(22.dp)
-        )
+        SourceIcon(packageName.orEmpty(), Modifier.size(44.dp)) {
+            Icon(
+                if (selected || verified) Icons.Rounded.CheckCircle else Icons.Rounded.Extension,
+                contentDescription = null,
+                tint = if (selected || verified) colors.primary else colors.onSurfaceVariant,
+                modifier = Modifier.size(24.dp)
+            )
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 name, color = ink,

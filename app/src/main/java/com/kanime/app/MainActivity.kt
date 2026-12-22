@@ -104,7 +104,7 @@ import com.kanime.app.data.api.CatalogDiskCache
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.crash.CrashHandler
 import com.kanime.app.data.download.DownloadEngine
-import com.kanime.app.data.download.computeDownloadBadgeState
+import com.kanime.app.data.download.DownloadBadgeState
 import com.kanime.app.data.model.HomeSection
 import com.kanime.app.data.notify.EpisodeAlertPreferences
 import com.kanime.app.data.notify.EpisodeAlerts
@@ -126,6 +126,7 @@ import com.kanime.app.ui.screens.ExploreScreen
 import com.kanime.app.ui.screens.HomeScreen
 import com.kanime.app.ui.screens.MainUpdatePopupHost
 import com.kanime.app.ui.screens.OnboardingScreen
+import com.kanime.app.ui.screens.AniListWelcome
 import com.kanime.app.ui.screens.PlayerSessionHost
 import com.kanime.app.ui.screens.PluginsScreen
 import com.kanime.app.ui.screens.ScheduleScreen
@@ -154,7 +155,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -180,6 +183,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.kanime.app.data.anilist.AniListAccount.init(applicationContext)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.attributes = window.attributes.apply {
@@ -239,6 +243,7 @@ class MainActivity : ComponentActivity() {
             val themeMode by ThemePreferences.themeModeFlow.collectAsStateWithLifecycle()
             val dynamicColor by ThemePreferences.dynamicColorFlow.collectAsStateWithLifecycle()
             val onboardingCompleted by OnboardingPreferences.isCompletedFlow.collectAsStateWithLifecycle()
+            val accountStepFinished by OnboardingPreferences.accountStepFinished.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
 
             // Crash popup: surface a crash from a previous run so the user can read, copy or
@@ -273,7 +278,9 @@ class MainActivity : ComponentActivity() {
                 darkTheme = resolvedDarkTheme,
                 dynamicColor = dynamicColor
             ) {
-                if (!onboardingCompleted) {
+                if (!onboardingCompleted && !accountStepFinished) {
+                    AniListWelcome(onContinue = OnboardingPreferences::finishAccountStep)
+                } else if (!onboardingCompleted) {
                     OnboardingScreen(
                         onFinished = { OnboardingPreferences.markCompleted(applicationContext) }
                     )
@@ -392,7 +399,8 @@ private data class ShellContentPadding(
     val barlessTop: Dp,
     val bottom: Dp
 ) {
-    fun topFor(tab: NavTab): Dp = if (tab == NavTab.EXPLORE) barlessTop else barTop
+    fun topFor(tab: NavTab): Dp =
+        if (tab == NavTab.EXPLORE || tab == NavTab.WATCHLIST) barlessTop else barTop
 }
 
 @Composable
@@ -441,7 +449,12 @@ fun KAnimeApp(
         }
     }
 
-    CompositionLocalProvider(LocalKanimeSnackbar provides snackbarController) {
+    CompositionLocalProvider(
+        LocalKanimeSnackbar provides snackbarController,
+        com.kanime.app.ui.screens.LocalOpenExtensions provides remember(viewModel) {
+            { manga: Boolean -> viewModel.openPlugins(manga, extensions = true) }
+        }
+    ) {
         if (playing != null) {
             val anime = playing.first
             val currentEp = playing.second
@@ -532,11 +545,12 @@ private fun AppContentShell(
     val reducedMotion = LocalReducedMotion.current || LocalLowPowerDevice.current
     val windowSize = LocalWindowSizeClass.current
 
-    val downloadsMap by DownloadEngine.downloads.collectAsStateWithLifecycle()
-    val pendingDownloadIds by DownloadEngine.pendingEpisodeIds.collectAsStateWithLifecycle()
-    val downloadBadgeState = remember(downloadsMap, pendingDownloadIds) {
-        computeDownloadBadgeState(DownloadEngine.libraryEntries(downloadsMap, pendingDownloadIds))
-    }
+    // Progress updates do not need to rebuild the shell or sort the entire offline library.
+    val downloadBadgeState by remember {
+        combine(DownloadEngine.downloads, DownloadEngine.pendingEpisodeIds) { downloads, pending ->
+            DownloadEngine.libraryBadgeState(downloads, pending)
+        }.distinctUntilChanged().flowOn(Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = DownloadBadgeState())
 
     val plugins by PluginManager.plugins.collectAsStateWithLifecycle()
     val lastFetchedCatalog by PluginManager.lastFetchedCatalogFlow.collectAsStateWithLifecycle()
@@ -561,84 +575,92 @@ private fun AppContentShell(
     var homeBannerVisible by remember { mutableStateOf(true) }
 
     CompositionLocalProvider(LocalKanimeSnackbar provides snackbarController) {
-        KAnimeShell(
-            currentTab = uiState.currentTab,
-            showChrome = uiState.selectedAnime == null && !uiState.showPluginsScreen,
-            isDarkTheme = isDarkTheme,
-            reducedMotion = reducedMotion,
-            libraryBadgeCount = downloadBadgeState.badgeCount,
-            libraryBadgeIsError = downloadBadgeState.isError,
-            settingsBadgeCount = settingsBadgeCount,
-            snackbarHostState = snackbarHostState,
-            showSnackbarOnNoChrome = uiState.selectedAnime != null && !uiState.isPlayerFullscreen,
-            homeBannerVisible = homeBannerVisible,
-            onSelectTab = remember(viewModel) { { tab -> viewModel.selectTab(tab) } },
-            onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
-        ) { shellPadding ->
-            val selected = uiState.selectedAnime
-            var detailTab by rememberSaveable(selected?.id) {
-                mutableStateOf(if (selected != null && uiState.continuationChapter != null) 1 else 0)
-            }
-            if (uiState.showPluginsScreen) {
-                PluginsScreen(onBackClick = { viewModel.closePlugins() }, openManga = uiState.openMangaPlugins)
-            } else if (selected != null) {
-                PlayerGlassTheme {
-                    DetailScreen(
-                        anime = selected,
-                        selectedTab = detailTab,
-                        onSelectTab = { tab ->
-                            if (tab != 1 && uiState.continuationChapter != null) viewModel.requestChapter(null)
-                            detailTab = tab
-                        },
-                        viewModel = viewModel,
-                        uiState = uiState,
-                        onBackClick = { viewModel.closeAnime() },
-                        inlinePlayerSlots = inlinePlayerSlots
-                    )
+        com.kanime.app.ui.screens.AniListHost(viewModel, uiState.selectedAnime?.id) {
+            KAnimeShell(
+                currentTab = uiState.currentTab,
+                showChrome = uiState.selectedAnime == null && !uiState.showPluginsScreen,
+                isDarkTheme = isDarkTheme,
+                reducedMotion = reducedMotion,
+                libraryBadgeCount = downloadBadgeState.badgeCount,
+                libraryBadgeIsError = downloadBadgeState.isError,
+                settingsBadgeCount = settingsBadgeCount,
+                snackbarHostState = snackbarHostState,
+                showSnackbarOnNoChrome = uiState.selectedAnime != null && !uiState.isPlayerFullscreen,
+                homeBannerVisible = homeBannerVisible,
+                onSelectTab = remember(viewModel) { { tab -> viewModel.selectTab(tab) } },
+                onToggleTheme = { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
+            ) { shellPadding ->
+                val selected = uiState.selectedAnime
+                var detailTab by rememberSaveable(selected?.id) {
+                    mutableStateOf(if (selected != null && uiState.continuationChapter != null) 1 else 0)
                 }
-            } else {
-                val showInlineHeader = windowSize.useNavigationRail
-                WarmTabHost(currentTab = uiState.currentTab) { tab, isTabActive ->
-                    val topPad = shellPadding.topFor(tab)
-                    val bottomPad = shellPadding.bottom
-                    when (tab) {
-                        NavTab.HOME -> HomeScreen(
+                if (uiState.showPluginsScreen) {
+                    PluginsScreen(
+                        onBackClick = { viewModel.closePlugins() },
+                        openManga = uiState.openMangaPlugins,
+                        openExtensions = uiState.openExtensions
+                    )
+                } else if (selected != null) {
+                    PlayerGlassTheme {
+                        DetailScreen(
+                            anime = selected,
+                            selectedTab = detailTab,
+                            onSelectTab = { tab ->
+                                if (tab != 1 && uiState.continuationChapter != null) viewModel.requestChapter(null)
+                                detailTab = tab
+                            },
                             viewModel = viewModel,
                             uiState = uiState,
-                            topContentPadding = topPad,
-                            bottomContentPadding = bottomPad,
-                            onSeeAllClick = onSeeAllExplore,
-                            isTabActive = isTabActive,
-                            onBannerVisibleChange = { homeBannerVisible = it }
+                            onBackClick = { viewModel.closeAnime() },
+                            inlinePlayerSlots = inlinePlayerSlots
                         )
-                        NavTab.EXPLORE -> ExploreScreen(
-                            viewModel = viewModel,
-                            uiState = uiState,
-                            topContentPadding = topPad,
-                            bottomContentPadding = bottomPad
-                        )
-                        NavTab.SCHEDULE -> ScheduleScreen(
-                            animeViewModel = viewModel,
-                            scheduleViewModel = scheduleViewModel,
-                            topContentPadding = topPad,
-                            bottomContentPadding = bottomPad,
-                            showHeaderTitle = showInlineHeader,
-                            isTabActive = isTabActive
-                        )
-                        NavTab.WATCHLIST -> WatchlistScreen(
-                            viewModel = viewModel,
-                            uiState = uiState,
-                            topContentPadding = topPad,
-                            bottomContentPadding = bottomPad,
-                            showHeaderTitle = showInlineHeader
-                        )
-                        NavTab.SETTINGS -> SettingsScreen(
-                            viewModel = viewModel,
-                            uiState = uiState,
-                            topContentPadding = topPad,
-                            bottomContentPadding = bottomPad,
-                            showHeaderTitle = showInlineHeader
-                        )
+                    }
+                } else {
+                    val showInlineHeader = windowSize.useNavigationRail
+                    WarmTabHost(currentTab = uiState.currentTab) { tab, isTabActive ->
+                        val topPad = shellPadding.topFor(tab)
+                        val bottomPad = shellPadding.bottom
+                        when (tab) {
+                            NavTab.HOME -> HomeScreen(
+                                viewModel = viewModel,
+                                uiState = uiState,
+                                topContentPadding = topPad,
+                                bottomContentPadding = bottomPad,
+                                onSeeAllClick = onSeeAllExplore,
+                                isTabActive = isTabActive,
+                                onBannerVisibleChange = { homeBannerVisible = it }
+                            )
+                            NavTab.EXPLORE -> ExploreScreen(
+                                viewModel = viewModel,
+                                uiState = uiState,
+                                topContentPadding = topPad,
+                                bottomContentPadding = bottomPad
+                            )
+                            NavTab.SCHEDULE -> ScheduleScreen(
+                                animeViewModel = viewModel,
+                                scheduleViewModel = scheduleViewModel,
+                                topContentPadding = topPad,
+                                bottomContentPadding = bottomPad,
+                                showHeaderTitle = showInlineHeader,
+                                isTabActive = isTabActive
+                            )
+                            NavTab.WATCHLIST -> WatchlistScreen(
+                                viewModel = viewModel,
+                                uiState = uiState,
+                                topContentPadding = topPad,
+                                bottomContentPadding = bottomPad,
+                                onToggleTheme = if (windowSize.useNavigationRail) null else {
+                                    { ThemePreferences.cycleThemeMode(context, isDarkTheme) }
+                                }
+                            )
+                            NavTab.SETTINGS -> SettingsScreen(
+                                viewModel = viewModel,
+                                uiState = uiState,
+                                topContentPadding = topPad,
+                                bottomContentPadding = bottomPad,
+                                showHeaderTitle = showInlineHeader
+                            )
+                        }
                     }
                 }
             }
@@ -768,7 +790,8 @@ private fun KAnimeShell(
                 }
             }
         } else {
-            val showTopBar = currentTab != NavTab.EXPLORE && (currentTab != NavTab.HOME || !homeBannerVisible)
+            val showTopBar = currentTab != NavTab.EXPLORE && currentTab != NavTab.WATCHLIST &&
+                (currentTab != NavTab.HOME || !homeBannerVisible)
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val barTopPad = statusTop + 64.dp + KanimeSpacing.xs
             val exploreTopPad = statusTop + KanimeSpacing.sm
@@ -813,17 +836,12 @@ private fun KAnimeShell(
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    NavTab.WATCHLIST -> Text(
-                                        text = libraryLabel,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
                                     NavTab.SETTINGS -> Text(
                                         text = settingsLabel,
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    NavTab.EXPLORE -> Unit
+                                    NavTab.EXPLORE, NavTab.WATCHLIST -> Unit
                                 }
                             },
                             actions = {

@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
@@ -211,6 +212,7 @@ internal fun HomeScreenContent(
         val base = if (seasonal.isNotEmpty()) seasonal else trending
         base.take(10)
     }
+    val hasAniList = (LocalLists.current?.account?.collectAsStateWithLifecycle()?.value?.viewer ?: 0) > 0
 
     val continueItems = remember(watchHistory) {
         watchHistory
@@ -366,6 +368,10 @@ internal fun HomeScreenContent(
                         item(key = "row_continue_reading", contentType = "reading_row") {
                             ContinueReadingSection(readingShelf, horizontalPad)
                         }
+                    }
+
+                    if (hasAniList) item("anilist_home") {
+                        ListHome(continueItems, readingShelf, horizontalPad)
                     }
 
                     if (trending.isNotEmpty() || isLoading) {

@@ -3,14 +3,21 @@
 package eu.kanade.tachiyomi.network
 
 import okhttp3.Interceptor
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class NetworkHelper {
-    companion object { const val USER_AGENT = "KAnime-KKeiyoushi/1.0 (Android)" }
+class NetworkHelper(cookieJar: CookieJar = CookieJar.NO_COOKIES) {
+    companion object {
+        const val USER_AGENT = "KAnime-KKeiyoushi/1.0 (Android)"
+        fun defaultUserAgentProvider() = USER_AGENT
+    }
+    val cloudflareClient: OkHttpClient get() = client
+    fun defaultUserAgentProvider() = USER_AGENT
     val client = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
         .callTimeout(20, TimeUnit.SECONDS)
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor())

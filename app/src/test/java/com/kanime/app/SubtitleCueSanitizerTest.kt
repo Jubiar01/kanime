@@ -28,8 +28,39 @@ class SubtitleCueSanitizerTest {
     }
 
     @Test
-    fun stripStrayBlocks_removesEqualsAndOverrideBlocksOnly() {
-        assertEquals("Hi {laughs} there", SubtitleCueSanitizer.stripStrayBlocks("{=63}Hi {laughs} {\\an8}there"))
+    fun stripStrayBlocks_removesSpacedAndStandaloneCaptions() {
+        assertEquals("Hi there", SubtitleCueSanitizer.stripStrayBlocks("{=63}Hi {laughs} {\\an8}there"))
+        assertEquals("", SubtitleCueSanitizer.stripStrayBlocks("{\\an8}{laughs}"))
+        assertEquals("Good game.", SubtitleCueSanitizer.stripStrayBlocks("Good game. {glhf}"))
+        assertEquals("Hi\nBye", SubtitleCueSanitizer.stripStrayBlocks("{intro}\nHi\n  {note}  \nBye\n{}"))
+        assertEquals("Hi\r\nBye", SubtitleCueSanitizer.stripStrayBlocks("Hi\r\n{a {nested} note}\r\nBye"))
+        assertEquals("Hi {unfinished", SubtitleCueSanitizer.stripStrayBlocks("Hi {unfinished"))
+    }
+
+    @Test
+    fun stripStrayBlocks_removesAttachedNotesAndAdjacentOverrides() {
+        assertEquals("Let's have a good game.", SubtitleCueSanitizer.stripStrayBlocks("Let's have a good game.{glhf}"))
+        assertEquals("Ready? Go!", SubtitleCueSanitizer.stripStrayBlocks("Ready?{\\i0}{note} Go!"))
+    }
+
+    @Test
+    fun cleanTimedText_removesWrappedNoteAndKeepsFollowingDialogue() {
+        val header = "WEBVTT\n\n00:01.000 --> 00:03.000 line:20%\n"
+        val vtt = header + "TAIYAKI WITH WINGS!{羽根つき this isn't quite accurate, but is\n" +
+            "easier to understand}\nbut I didn't expect that.\n"
+        assertEquals(
+            header + "TAIYAKI WITH WINGS!\nbut I didn't expect that.\n",
+            SubtitleCueSanitizer.cleanTimedText(vtt)
+        )
+    }
+
+    @Test
+    fun bothTracksDropCommentOnlyCuesAndLines() {
+        val timing = "2\n00:00:03,000 --> 00:00:04,000\n"
+        val srt = "1\n00:00:01,000 --> 00:00:02,000\n{laughs}\n\n" +
+            timing + "Hi {note}\n{another\nnote}\nBye\n"
+        assertEquals(timing + "Hi\nBye\n", SubtitleCueSanitizer.cleanTimedText(srt))
+        assertEquals("Hi\nBye", SecondarySubtitleHelper.parseSubtitleCues(srt).single().text)
     }
 
     @Test

@@ -24,6 +24,7 @@ import com.kanime.app.ui.components.LocalEpisodeSpoilers
 import com.kanime.app.ui.player.KanimePlayerUiState
 import com.kanime.app.ui.player.KanimePortraitPlayerScreen
 import com.kanime.app.ui.player.PlayerEpisodeUiItem
+import com.kanime.app.ui.screens.DetailScreenArgs
 import com.kanime.app.ui.screens.DetailScreenContent
 import com.kanime.app.ui.screens.SourceAvailabilityState
 import com.kanime.app.ui.screens.WatchlistScreenContent
@@ -63,17 +64,19 @@ class EpisodeActionsTest {
             KAnimeTheme(updateSystemBars = false, animateTransition = false) {
                 val allProgress by WatchHistoryStore.episodeProgressFlow.collectAsState()
                 DetailScreenContent(
-                    anime = anime, displayEpisodes = anime.episodeList,
-                    isInWatchlist = false, isLoadingDetails = false, isLoadingExtras = false,
-                    extras = AnimeExtras(), selectedTab = 0, onSelectTab = {},
-                    sourceAvailability = SourceAvailabilityState.Available("Test", 2),
-                    activeSourceShortName = "Test", availablePlugins = emptyList(), activeSourceId = "",
-                    showSourceSheet = false, onShowSourceSheet = {}, showCharacterSheet = false,
-                    isLoadingCharacter = false, selectedCharacter = null, selectedCharacterPictures = emptyList(),
-                    onBackClick = {}, onRefresh = {}, onToggleWatchlist = {}, onPlayEpisode = { played = it },
-                    onSwitchPlugin = {}, onOpenCharacter = {}, onCloseCharacter = {},
-                    onOpenAnimeByMalId = { _, _, _ -> }, onOpenExternalUrl = {},
-                    episodeProgress = WatchHistoryStore.progressByEpisode(allProgress, anime.id)
+                    DetailScreenArgs(
+                        anime = anime, displayEpisodes = anime.episodeList,
+                        isInWatchlist = false, isLoadingDetails = false, isLoadingExtras = false,
+                        extras = AnimeExtras(), selectedTab = 0, onSelectTab = {},
+                        sourceAvailability = SourceAvailabilityState.Available("Test", 2),
+                        activeSourceShortName = "Test", availablePlugins = emptyList(), activeSourceId = "",
+                        showSourceSheet = false, onShowSourceSheet = {}, showCharacterSheet = false,
+                        isLoadingCharacter = false, selectedCharacter = null, selectedCharacterPictures = emptyList(),
+                        onBackClick = {}, onRefresh = {}, onToggleWatchlist = {}, onPlayEpisode = { played = it },
+                        onSwitchPlugin = {}, onOpenCharacter = {}, onCloseCharacter = {},
+                        onOpenAnimeByMalId = { _, _, _ -> }, onOpenExternalUrl = {},
+                        episodeProgress = WatchHistoryStore.progressByEpisode(allProgress, anime.id)
+                    )
                 )
             }
         }

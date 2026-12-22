@@ -1,5 +1,10 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.data.anilist.target
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
 import com.kanime.app.ui.viewmodel.NavTab
 import com.kanime.app.ui.components.KanimeCardDefaults
 import com.kanime.app.ui.components.KanimeCard
@@ -124,7 +129,16 @@ fun ExploreScreen(
 ) {
     val isQueryActive = uiState.searchQuery.isNotBlank()
     val baseCatalog = if (uiState.exploreCatalog.isNotEmpty()) uiState.exploreCatalog else viewModel.allAnime
-    val displayList = if (isQueryActive) uiState.searchResults else baseCatalog
+    val catalog = if (isQueryActive) uiState.searchResults else baseCatalog
+    val account = LocalLists.current?.account?.collectAsStateWithLifecycle()?.value
+    var listOnly by remember(account?.viewer) { mutableStateOf(false) }
+    var hideCompleted by remember(account?.viewer) { mutableStateOf(false) }
+    val displayList = remember(catalog, account?.entries, account?.matches, listOnly, hideCompleted) {
+        if (account == null || (!listOnly && !hideCompleted)) catalog else catalog.filter { anime ->
+            val entry = account.match(anime.target())?.let { account.entries[it.key] }
+            (!listOnly || entry != null) && (!hideCompleted || entry?.status != "COMPLETED")
+        }
+    }
     val isLoading = if (isQueryActive) uiState.isSearching else uiState.isBrowsingCatalog
     val suggestionPool = remember(
         uiState.trendingAnime,
@@ -152,6 +166,10 @@ fun ExploreScreen(
         selectedSort = uiState.selectedExploreSort,
         genres = viewModel.genres,
         displayList = displayList,
+        listFilters = if (account == null || account.viewer == 0) null else ({
+            KanimeFilterChip(label = "On my list", selected = listOnly, onClick = { listOnly = !listOnly })
+            KanimeFilterChip(label = "Hide completed", selected = hideCompleted, onClick = { hideCompleted = !hideCompleted })
+        }),
         isLoading = isLoading,
         isLoadingMore = uiState.isLoadingMoreExplore,
         canLoadMore = uiState.canLoadMoreExplore,
@@ -197,7 +215,8 @@ internal fun ExploreScreenContent(
     onLoadMore: () -> Unit = {},
     isTabActive: Boolean = true,
     topContentPadding: Dp = 12.dp,
-    bottomContentPadding: Dp = 16.dp
+    bottomContentPadding: Dp = 16.dp,
+    listFilters: (@Composable () -> Unit)? = null
 ) {
     val windowSize = LocalWindowSizeClass.current
     val lowPowerDevice = LocalLowPowerDevice.current
@@ -327,6 +346,15 @@ internal fun ExploreScreenContent(
                     }
                 )
             } else {
+                if (listFilters != null) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = horizontalPad),
+                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                        listFilters()
+                        if (!isQueryActive && displayList.isEmpty() && canLoadMore && !isLoadingMore) {
+                            androidx.compose.material3.TextButton(onClick = onLoadMore) { Text("Load more") }
+                        }
+                    }
+                }
                 if (!isQueryActive) {
                     Spacer(modifier = Modifier.height(KanimeSpacing.md))
                     val filteredGenres = remember(genres) { genres.filter { it != "All" } }

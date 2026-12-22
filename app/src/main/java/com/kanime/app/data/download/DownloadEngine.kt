@@ -48,7 +48,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -383,11 +387,7 @@ object DownloadEngine {
     }
 
     private fun hasActiveProgressTarget(map: Map<String, Download>): Boolean =
-        map.values.any { dl ->
-            dl.state == Download.STATE_DOWNLOADING ||
-                dl.state == Download.STATE_QUEUED ||
-                dl.state == Download.STATE_RESTARTING
-        }
+        map.values.any { isActiveDownloadState(it.state) }
 
     private fun syncProgressTicker() {
         progressScope.launch {
@@ -443,7 +443,7 @@ object DownloadEngine {
 
     private suspend fun reconcileLeases() {
         if (!this::appContext.isInitialized) return
-        val pluginsById = PluginManager.plugins.value.filter { it.isVideoPlugin }.associateBy { it.id }
+        val pluginsById = PluginManager.sources.value.filter { it.isVideoPlugin }.associateBy { it.id }
         val needed = HashSet<String>()
 
         fun authorityFor(id: String, download: Download?): String? {
@@ -711,7 +711,7 @@ object DownloadEngine {
             existingCtx != null -> existingCtx
             meta != null && !meta.episodeId.isNullOrBlank() -> {
                 val authority = meta.pluginAuthority
-                    ?: PluginManager.plugins.value.firstOrNull { it.isVideoPlugin && it.id == meta.pluginId }?.providerAuthority
+                    ?: PluginManager.sources.value.firstOrNull { it.isVideoPlugin && it.id == meta.pluginId }?.providerAuthority
                     ?: ""
                 if (authority.isNotBlank()) {
                     EpisodeSourceContext(
@@ -1321,6 +1321,61 @@ object DownloadEngine {
         )
     }
 
+    /** Count only transfers that contribute to the badge. Legacy IDs may need a metadata lookup. */
+    internal fun libraryBadgeState(downloadsMap: Map<String, Download>, pendingIds: Set<String>): DownloadBadgeState {
+        var active = pendingIds.count { it !in downloadsMap && episodeContexts.containsKey(it) }
+        var failed = 0
+        for ((id, download) in downloadsMap) {
+            val preparingOrActive = id in pendingIds || isActiveDownloadState(download.state)
+            if (!preparingOrActive && download.state != Download.STATE_FAILED) continue
+            if (DownloadIds.parse(id) == null) {
+                val meta = decodeMeta(download) ?: continue
+                if (meta.pluginId.isBlank() || meta.animeId.isBlank()) continue
+            }
+            if (preparingOrActive) active++ else failed++
+        }
+        return DownloadBadgeState(active, failed)
+    }
+
+    // The previous snapshot belongs to this collector and is released when the tab closes.
+    internal val libraryEntriesFlow = flow<List<DownloadLibraryEntry>> {
+        var previous = emptyList<DownloadLibraryEntry>()
+        emitAll(combine(downloads, pendingEpisodeIds) { snapshot, pending ->
+            previous = refreshLibraryProgress(previous, snapshot, pending) ?: libraryEntries(snapshot, pending)
+            previous
+        })
+    }.flowOn(Dispatchers.Default)
+
+    /** The 350 ms progress poll keeps request identities. Rebuild on membership, metadata or state changes. */
+    internal fun refreshLibraryProgress(
+        previous: List<DownloadLibraryEntry>,
+        snapshot: Map<String, Download>,
+        pending: Set<String>
+    ): List<DownloadLibraryEntry>? {
+        if (previous.size != snapshot.size + pending.count { it !in snapshot }) return null
+        var changed: MutableList<DownloadLibraryEntry>? = null
+        previous.forEachIndexed { index, entry ->
+            val current = snapshot[entry.id]
+            if (current == null) {
+                // A batch can have many items still waiting for a Media3 request.
+                if (entry.download != null || entry.id !in pending || !episodeContexts.containsKey(entry.id)) return null
+                return@forEachIndexed
+            }
+            if (entry.isPreparing != (entry.id in pending)) return null
+            if (entry.download === current) return@forEachIndexed
+            if (entry.state != current.state || entry.download?.request !== current.request) return null
+            val rows = changed ?: previous.toMutableList().also { changed = it }
+            rows[index] = entry.copy(
+                bytesDownloaded = current.bytesDownloaded,
+                contentLength = current.contentLength,
+                percentDownloaded = current.percentDownloaded,
+                updateTimeMs = current.updateTimeMs,
+                download = current
+            )
+        }
+        return changed ?: previous
+    }
+
     /** Builds sorted Library download items combining Media3 index entries and pending queue items. */
     fun libraryEntries(
         downloadsMap: Map<String, Download>,
@@ -1403,7 +1458,7 @@ object DownloadEngine {
                 )
                 return@launch
             }
-            val plugin = PluginManager.plugins.value.firstOrNull { it.isVideoPlugin && it.id == entry.pluginId }
+            val plugin = PluginManager.sources.value.firstOrNull { it.isVideoPlugin && it.id == entry.pluginId }
             if (plugin != null && plugin.isInstalled && plugin.isEnabled) {
                 var epId = meta?.episodeId ?: entry.episodeId
                 if (epId.isNullOrBlank()) {

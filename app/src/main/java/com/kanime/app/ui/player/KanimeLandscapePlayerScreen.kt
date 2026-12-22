@@ -15,7 +15,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,12 +39,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.kanime.app.R
 import com.kanime.app.ui.components.EpisodeCountdownFormatter
 import com.kanime.app.ui.theme.GeistFontFamily
@@ -53,6 +58,7 @@ import com.kanime.app.ui.theme.LocalLiquidGlass
 import com.kanime.app.ui.theme.LocalReducedMotion
 import com.kanime.app.ui.theme.liquidHudGlass
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /** Theme-matched dark M3 tonal tokens for full-screen video player HUD overlays and modal. */
 private object LandscapeHudTokens {
@@ -159,8 +165,8 @@ private fun rememberLandscapeMetrics(maxWidth: Dp, maxHeight: Dp): LandscapeResp
     val isPortrait = maxHeight > maxWidth
     val isCompact = maxWidth < 680.dp || maxHeight < 370.dp
     val isTablet = (if (isPortrait) maxWidth else maxHeight) >= 600.dp && maxWidth >= 600.dp
-    val stackTopBar = isPortrait && maxWidth < 560.dp
-    val stackBottomDock = isPortrait && maxWidth < 680.dp
+    val stackTopBar = isPortrait && maxWidth < 680.dp
+    val stackBottomDock = isPortrait && maxWidth < 840.dp
     val useScrollableBottomBar = !stackBottomDock && (maxWidth < 760.dp || fontScale >= 1.15f)
     val stackModalRows = maxWidth < 560.dp || fontScale >= 1.25f
 
@@ -189,18 +195,20 @@ private fun rememberLandscapeMetrics(maxWidth: Dp, maxHeight: Dp): LandscapeResp
             else -> 18.dp
         },
         iconCircleSize = when {
+            stackTopBar -> 48.dp
             maxWidth < 400.dp -> 34.dp
             isCompact -> 36.dp
             isTablet -> 46.dp
             else -> 42.dp
         },
         iconSize = when {
+            stackBottomDock -> 20.dp
             maxWidth < 400.dp -> 17.dp
             isCompact -> 18.dp
             isTablet -> 22.dp
             else -> 20.dp
         },
-        bottomPillHeight = if (isCompact) 38.dp else 44.dp,
+        bottomPillHeight = if (stackBottomDock) 48.dp else if (isCompact) 38.dp else 44.dp,
         centerPlaySize = when {
             maxWidth < 400.dp -> 56.dp
             isCompact -> 60.dp
@@ -263,6 +271,8 @@ fun KanimeLandscapePlayerScreen(
     watchTogetherSubtitle: String = "Watch in sync",
     onWatchTogetherClick: (() -> Unit)? = null,
     onScrubbingChanged: (Boolean) -> Unit = {},
+    onSpeedLongPress: (PlaybackHold?) -> Unit = {},
+    onVerticalDragEnd: () -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -274,219 +284,219 @@ fun KanimeLandscapePlayerScreen(
     ) {
         val metrics = rememberLandscapeMetrics(maxWidth = maxWidth, maxHeight = maxHeight)
 
-        // 1. Dead-centered full-bleed video surface across all aspect ratios
+        // Keep the movable Android video and subtitle views behind the touch targets on reattach.
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().zIndex(-1f),
             contentAlignment = Alignment.Center
         ) {
             videoSurface()
         }
 
-        // 2. Gesture capture layer (tap, double-tap seek, brightness & volume swipe)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(state.isControlsLocked, state.showPlaybackSettings) {
-                    detectTapGestures(
-                        onTap = {
-                            when {
-                                state.showPlaybackSettings -> onDismissPlaybackSettings()
-                                else -> onToggleControls()
-                            }
-                        },
-                        onDoubleTap = { offset ->
-                            if (!state.isControlsLocked && !state.showPlaybackSettings) {
-                                when {
-                                    offset.x < size.width * 0.45f -> onDoubleTapLeft()
-                                    offset.x > size.width * 0.55f -> onDoubleTapRight()
-                                    else -> onPlayPauseToggle()
-                                }
-                            }
-                        }
-                    )
-                }
-                .pointerInput(state.isControlsLocked, state.showPlaybackSettings) {
-                    detectVerticalDragGestures(
-                        onDragStart = { offset ->
-                            if (state.isControlsLocked || state.showPlaybackSettings) return@detectVerticalDragGestures
-                            if (offset.x < size.width * 0.45f) {
-                                onVerticalDragStart(true)
-                            } else if (offset.x > size.width * 0.55f) {
-                                onVerticalDragStart(false)
-                            }
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            if (state.isControlsLocked || state.showPlaybackSettings) return@detectVerticalDragGestures
-                            change.consume()
-                            onVerticalDragDelta(dragAmount)
-                        }
-                    )
-                }
-        )
-
-        val hudCutoutInsets = if (metrics.isPortrait) {
-            WindowInsets.displayCutout
-        } else {
-            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
-        }
-
-        val reducedMotion = LocalReducedMotion.current
-        androidx.compose.animation.AnimatedVisibility(
-            visible = state.gestureType != null,
-            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)),
-            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(180)),
-            modifier = Modifier
-                .align(if (state.gestureType == "brightness") Alignment.CenterStart else Alignment.CenterEnd)
-                .windowInsetsPadding(hudCutoutInsets)
-                .padding(horizontal = if (metrics.isCompact) 20.dp else 40.dp)
-        ) {
-            LandscapeGestureIndicator(
-                isBrightness = state.gestureType == "brightness",
-                level = state.gestureLevel,
-                compact = metrics.isCompact
-            )
-        }
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = state.showControls || state.showPlaybackSettings,
-            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(200)),
-            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(160)),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        // Rotation cancels any in-flight press, seek or drag. Keep the video surface mounted.
+        key(metrics.isPortrait) {
+            // Keep the meter on its physical side throughout the exit animation.
+            var brightnessSide by remember { mutableStateOf(false) }
+            DisposableEffect(state.isControlsLocked, state.showPlaybackSettings) {
+                onDispose { onVerticalDragEnd() }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.56f else 0.40f))
+                    .playerTapGestures(
+                        onTap = if (state.showPlaybackSettings) onDismissPlaybackSettings else onToggleControls,
+                        onDoubleTapLeft = onDoubleTapLeft,
+                        onDoubleTapRight = onDoubleTapRight,
+                        onPlayPauseToggle = onPlayPauseToggle,
+                        onSpeedLongPress = onSpeedLongPress,
+                        playbackGesturesEnabled = !state.isControlsLocked && !state.showPlaybackSettings
+                    )
+                    .pointerInput(state.isControlsLocked, state.showPlaybackSettings) {
+                        if (state.isControlsLocked || state.showPlaybackSettings) return@pointerInput
+                        var adjusting = false
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                adjusting = offset.x < size.width * 0.45f || offset.x > size.width * 0.55f
+                                if (adjusting) {
+                                    brightnessSide = offset.x < size.width / 2f
+                                    onVerticalDragStart(brightnessSide)
+                                }
+                            },
+                            onDragEnd = onVerticalDragEnd,
+                            onDragCancel = onVerticalDragEnd,
+                            onVerticalDrag = { change, dragAmount ->
+                                if (!adjusting) return@detectVerticalDragGestures
+                                change.consume()
+                                onVerticalDragDelta(dragAmount / (size.height * 0.65f).coerceAtLeast(1f))
+                            }
+                        )
+                    }
+            )
+
+            val hudCutoutInsets = if (metrics.isPortrait) {
+                WindowInsets.safeDrawing
+            } else {
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+            }
+
+            val reducedMotion = LocalReducedMotion.current
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.gestureType != null,
+                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(140)),
+                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)),
+                modifier = Modifier
+                    .zIndex(1f)
+                    .align(if (brightnessSide) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)
+                    .windowInsetsPadding(hudCutoutInsets)
+                    .padding(horizontal = if (metrics.isCompact) 20.dp else 40.dp)
             ) {
-                if (state.isControlsLocked) {
-                    LandscapeCircleButton(
-                        icon = Icons.Rounded.Lock,
-                        iconTint = IconTint.AMBER,
-                        contentDescription = "Unlock controls",
-                        onClick = onToggleLock,
-                        size = 48.dp,
-                        iconSize = 22.dp,
-                        highlighted = true,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .windowInsetsPadding(hudCutoutInsets)
-                            .padding(top = metrics.topVerticalPadding, end = metrics.horizontalPadding)
-                    )
-                } else {
-                    LandscapeTopBar(
-                        episodeHeading = state.episodeHeading,
-                        animeTitle = state.animeTitle,
-                        qualityBadgeText = state.qualityBadgeText,
-                        isVideoEnhanced = state.isVideoEnhanced,
-                        isAspectRatioModified = state.isAspectRatioModified,
-                        nextAiringEpisode = state.nextAiringEpisode,
-                        nextAiringAtSec = state.nextAiringAtSec,
-                        metrics = metrics,
-                        onBack = onBack,
-                        onQualityBadgeClick = onQualityBadgeClick,
-                        onEnhanceIconClick = onEnhanceIconClick,
-                        onPictureSheetClick = onPictureSheetClick,
-                        onCycleAspectRatioClick = onCycleAspectRatioClick,
-                        onNextAiringClick = onNextAiringClick,
-                        watchTogetherActive = watchTogetherActive,
-                        onWatchTogetherClick = onWatchTogetherClick,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .windowInsetsPadding(hudCutoutInsets)
-                            .padding(
-                                horizontal = metrics.horizontalPadding,
-                                vertical = metrics.topVerticalPadding
-                            )
-                    )
+                LandscapeGestureIndicator(
+                    isBrightness = brightnessSide,
+                    level = state.gestureLevel,
+                    compact = metrics.isCompact
+                )
+            }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = !state.showPlaybackSettings,
-                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
-                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)),
-                        modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        LandscapeCenterTransport(
-                            isPlaying = state.isPlaying,
-                            hasPreviousEpisode = state.hasPreviousEpisode,
-                            hasNextEpisode = state.hasNextEpisode,
-                            metrics = metrics,
-                            reducedMotion = reducedMotion,
-                            onPreviousEpisode = onPreviousEpisode,
-                            onRewind10 = onRewind10,
-                            onPlayPauseToggle = onPlayPauseToggle,
-                            onForward10 = onForward10,
-                            onNextEpisode = onNextEpisode
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.showControls || state.showPlaybackSettings,
+                enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(200)),
+                exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(160)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.56f else 0.40f))
+                ) {
+                    if (state.isControlsLocked) {
+                        LandscapeCircleButton(
+                            icon = Icons.Rounded.Lock,
+                            iconTint = IconTint.AMBER,
+                            contentDescription = "Unlock controls",
+                            onClick = onToggleLock,
+                            size = 48.dp,
+                            iconSize = 22.dp,
+                            highlighted = true,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .windowInsetsPadding(hudCutoutInsets)
+                                .padding(top = metrics.topVerticalPadding, end = metrics.horizontalPadding)
                         )
-                    }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.showPlaybackSettings,
-                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(190)) + scaleIn(initialScale = 0.96f, animationSpec = tween(190)),
-                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .windowInsetsPadding(hudCutoutInsets)
-                            .padding(
-                                horizontal = metrics.horizontalPadding,
-                                vertical = if (metrics.isCompact) 42.dp else 64.dp
-                            )
-                    ) {
-                        PlaybackSettingsModal(
-                            state = state,
+                    } else {
+                        LandscapeTopBar(
+                            episodeHeading = state.episodeHeading,
+                            animeTitle = state.animeTitle,
+                            qualityBadgeText = state.qualityBadgeText,
+                            isVideoEnhanced = state.isVideoEnhanced,
+                            isAspectRatioModified = state.isAspectRatioModified,
+                            nextAiringEpisode = state.nextAiringEpisode,
+                            nextAiringAtSec = state.nextAiringAtSec,
                             metrics = metrics,
-                            onDismiss = onDismissPlaybackSettings,
-                            onLockControls = onToggleLock,
-                            onOpenStreamsSheet = onQualityChipClick,
-                            onOpenSubtitlesSheet = onSubtitlesChipClick,
-                            onOpenAudioSheet = onAudioRowClick,
-                            onOpenEnhanceSheet = onEnhanceIconClick,
-                            onSelectQualityOption = onSelectQualityOption,
-                            onSelectSubtitleOption = onSelectSubtitleOption,
-                            onSelectSpeedOption = onSelectSpeedOption,
-                            onSelectAudioOption = onSelectAudioOption,
-                            onToggleEnhancementSwitch = onToggleEnhancementSwitch,
+                            onBack = onBack,
+                            onQualityBadgeClick = onQualityBadgeClick,
+                            onEnhanceIconClick = onEnhanceIconClick,
+                            onPictureSheetClick = onPictureSheetClick,
+                            onCycleAspectRatioClick = onCycleAspectRatioClick,
+                            onNextAiringClick = onNextAiringClick,
                             watchTogetherActive = watchTogetherActive,
-                            watchTogetherSubtitle = watchTogetherSubtitle,
-                            onOpenWatchTogether = onWatchTogetherClick
-                        )
-                    }
-
-                    // 4D. Bottom Scrubber + Floating Action Pill Dock
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .windowInsetsPadding(hudCutoutInsets)
-                            .padding(
-                                start = metrics.horizontalPadding,
-                                end = metrics.horizontalPadding,
-                                bottom = metrics.bottomVerticalPadding
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 8.dp else 12.dp)
-                    ) {
-                        PlayerSeekBar(
-                            positionProvider = { state.currentPositionMs },
-                            durationProvider = { state.durationMs },
-                            bufferedProvider = { state.bufferedPositionMs },
-                            segments = state.seekSegments,
-                            onSeek = onSeekTo,
-                            onScrubbingChanged = onScrubbingChanged
+                            onWatchTogetherClick = onWatchTogetherClick,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(hudCutoutInsets)
+                                .padding(
+                                    horizontal = metrics.horizontalPadding,
+                                    vertical = metrics.topVerticalPadding
+                                )
                         )
 
-                        LandscapeBottomActionRow(
-                            state = state,
-                            metrics = metrics,
-                            onTogglePlaybackSettings = onTogglePlaybackSettings,
-                            onQualityChipClick = onQualityChipClick,
-                            onSubtitlesChipClick = onSubtitlesChipClick,
-                            onSpeedChipClick = onSpeedChipClick,
-                            onSyncSubtitleClick = onSyncSubtitleClick,
-                            onNextEpisodeClick = onNextEpisode,
-                            onPipClick = onPipClick,
-                            onRotateScreenClick = onRotateScreenClick,
-                            onExitFullscreenClick = onExitFullscreenClick
-                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !state.showPlaybackSettings && state.gestureType == null,
+                            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(180)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
+                            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(140)),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            LandscapeCenterTransport(
+                                isPlaying = state.isPlaying,
+                                hasPreviousEpisode = state.hasPreviousEpisode,
+                                hasNextEpisode = state.hasNextEpisode,
+                                metrics = metrics,
+                                reducedMotion = reducedMotion,
+                                onPreviousEpisode = onPreviousEpisode,
+                                onRewind10 = onRewind10,
+                                onPlayPauseToggle = onPlayPauseToggle,
+                                onForward10 = onForward10,
+                                onNextEpisode = onNextEpisode
+                            )
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = state.showPlaybackSettings,
+                            enter = if (reducedMotion) fadeIn(snap()) else fadeIn(tween(190)) + scaleIn(initialScale = 0.96f, animationSpec = tween(190)),
+                            exit = if (reducedMotion) fadeOut(snap()) else fadeOut(tween(150)) + scaleOut(targetScale = 0.97f, animationSpec = tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .windowInsetsPadding(hudCutoutInsets)
+                                .padding(
+                                    horizontal = metrics.horizontalPadding,
+                                    vertical = if (metrics.isCompact) 42.dp else 64.dp
+                                )
+                        ) {
+                            PlaybackSettingsModal(
+                                state = state,
+                                metrics = metrics,
+                                onDismiss = onDismissPlaybackSettings,
+                                onLockControls = onToggleLock,
+                                onOpenStreamsSheet = onQualityChipClick,
+                                onOpenSubtitlesSheet = onSubtitlesChipClick,
+                                onOpenAudioSheet = onAudioRowClick,
+                                onOpenEnhanceSheet = onEnhanceIconClick,
+                                onSelectQualityOption = onSelectQualityOption,
+                                onSelectSubtitleOption = onSelectSubtitleOption,
+                                onSelectSpeedOption = onSelectSpeedOption,
+                                onSelectAudioOption = onSelectAudioOption,
+                                onToggleEnhancementSwitch = onToggleEnhancementSwitch,
+                                watchTogetherActive = watchTogetherActive,
+                                watchTogetherSubtitle = watchTogetherSubtitle,
+                                onOpenWatchTogether = onWatchTogetherClick
+                            )
+                        }
+
+                        // 4D. Bottom Scrubber + Floating Action Pill Dock
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(hudCutoutInsets)
+                                .padding(
+                                    start = metrics.horizontalPadding,
+                                    end = metrics.horizontalPadding,
+                                    bottom = metrics.bottomVerticalPadding
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 8.dp else 12.dp)
+                        ) {
+                            PlayerSeekBar(
+                                positionProvider = { state.currentPositionMs },
+                                durationProvider = { state.durationMs },
+                                bufferedProvider = { state.bufferedPositionMs },
+                                segments = state.seekSegments,
+                                onSeek = onSeekTo,
+                                onScrubbingChanged = onScrubbingChanged
+                            )
+
+                            LandscapeBottomActionRow(
+                                state = state,
+                                metrics = metrics,
+                                onTogglePlaybackSettings = onTogglePlaybackSettings,
+                                onQualityChipClick = onQualityChipClick,
+                                onSubtitlesChipClick = onSubtitlesChipClick,
+                                onSpeedChipClick = onSpeedChipClick,
+                                onSyncSubtitleClick = onSyncSubtitleClick,
+                                onNextEpisodeClick = onNextEpisode,
+                                onPipClick = onPipClick,
+                                onRotateScreenClick = onRotateScreenClick,
+                                onExitFullscreenClick = onExitFullscreenClick
+                            )
+                        }
                     }
                 }
             }
@@ -661,7 +671,7 @@ private fun LandscapeTopBar(
             TitleBlock(modifier = Modifier.fillMaxWidth())
             Box(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.CenterEnd
+                contentAlignment = Alignment.Center
             ) {
                 TopActionsRow(
                     modifier = Modifier.chipRowScroll()
@@ -749,8 +759,9 @@ private fun LandscapeCenterTransport(
 ) {
     val sideIconSize = if (metrics.isCompact) 24.dp else 32.dp
     Row(
+        modifier = if (metrics.isPortrait) Modifier.widthIn(max = 420.dp).fillMaxWidth() else Modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(metrics.centerSpacing)
+        horizontalArrangement = if (metrics.isPortrait) Arrangement.SpaceEvenly else Arrangement.spacedBy(metrics.centerSpacing)
     ) {
         KanimeIconButton(
             onClick = onPreviousEpisode,
@@ -1225,15 +1236,9 @@ private fun LandscapeBottomActionRow(
     val pillSpacing = if (metrics.isCompact) 8.dp else 10.dp
 
     @Composable
-    fun LeftControlsGroup(scrollable: Boolean = false) {
+    fun LeftControlsGroup() {
         Row(
-            modifier = if (scrollable) {
-                Modifier
-                    .fillMaxWidth()
-                    .chipRowScroll()
-            } else {
-                Modifier
-            },
+            modifier = Modifier.fillMaxWidth().chipRowScroll(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(pillSpacing)
         ) {
@@ -1321,7 +1326,7 @@ private fun LandscapeBottomActionRow(
         Row(
             modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (fillWidth) Arrangement.SpaceBetween else Arrangement.spacedBy(pillSpacing)
+            horizontalArrangement = Arrangement.spacedBy(pillSpacing, Alignment.CenterHorizontally)
         ) {
             KanimeControlChip(
                 icon = Icons.Rounded.SkipNext,
@@ -1332,7 +1337,7 @@ private fun LandscapeBottomActionRow(
                 showChevron = false,
                 height = metrics.bottomPillHeight,
                 bordered = false,
-                modifier = Modifier.liquidHudGlass(CircleShape),
+                modifier = (if (fillWidth) Modifier.weight(1f) else Modifier).liquidHudGlass(CircleShape),
                 containerColor = if (LocalLiquidGlass.current) Color.Transparent else LandscapeHudTokens.SurfaceContainer,
                 contentColor = if (LocalLiquidGlass.current) Color.White else LandscapeHudTokens.TextPrimary,
                 shapeOverride = if (LocalLiquidGlass.current) CircleShape else null
@@ -1345,7 +1350,14 @@ private fun LandscapeBottomActionRow(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val actionSize = if (metrics.isCompact) 34.dp else 38.dp
+                val actionSize = if (fillWidth) 48.dp else if (metrics.isCompact) 34.dp else 38.dp
+
+                if (fillWidth && state.showSyncSubtitlePill) {
+                    KanimeIconButton(onClick = onSyncSubtitleClick, modifier = Modifier.size(actionSize)) {
+                        Icon(Icons.Rounded.TouchApp, state.syncSubtitleLabel, Modifier.size(metrics.iconSize),
+                            tint = IconTint.AMBER.forHud())
+                    }
+                }
 
                 KanimeIconButton(
                     onClick = onPipClick,
@@ -1389,10 +1401,21 @@ private fun LandscapeBottomActionRow(
     when {
         metrics.stackBottomDock -> {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                LeftControlsGroup(scrollable = true)
+                Row(
+                    Modifier.fillMaxWidth().height(metrics.bottomPillHeight).hudGroup(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KanimeIconButton(onClick = onTogglePlaybackSettings, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Tune, "Playback Settings", Modifier.size(metrics.iconSize),
+                            tint = IconTint.INDIGO.forHud())
+                    }
+                    PortraitDockAction(Icons.Rounded.Tv, "Quality", state.qualityLabel, onQualityChipClick)
+                    PortraitDockAction(Icons.Rounded.ClosedCaption, "Subtitles", state.subtitleLabel, onSubtitlesChipClick)
+                    PortraitDockAction(Icons.Rounded.Speed, "Speed", "${trimLandscapeSpeed(state.playbackSpeed)}x", onSpeedChipClick)
+                }
                 RightControlsGroup(fillWidth = true)
             }
         }
@@ -1406,11 +1429,28 @@ private fun LandscapeBottomActionRow(
                 horizontalArrangement = Arrangement.spacedBy(pillSpacing)
             ) {
                 Box(modifier = Modifier.weight(1f)) {
-                    LeftControlsGroup(scrollable = true)
+                    LeftControlsGroup()
                 }
                 RightControlsGroup()
             }
         }
+    }
+}
+
+@Composable
+private fun RowScope.PortraitDockAction(icon: ImageVector, name: String, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+    ) {
+        Icon(icon, name, Modifier.size(18.dp), tint = LandscapeHudTokens.TextPrimary)
+        Text(
+            label, Modifier.weight(1f, fill = false), color = LandscapeHudTokens.TextPrimary,
+            fontFamily = GeistFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1514,41 +1554,49 @@ private fun LandscapeGestureIndicator(
     level: Float,
     compact: Boolean
 ) {
+    val liquid = LocalLiquidGlass.current
+    val fraction = level.coerceIn(0f, 1f)
+    val accent = if (liquid) Color.White else LandscapeHudTokens.Accent
+    val shape = if (liquid) CircleShape else RoundedCornerShape(22.dp)
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = LandscapeHudTokens.SurfaceContainerHigh
+        modifier = Modifier.liquidHudGlass(shape).semantics(mergeDescendants = true) {
+            contentDescription = if (isBrightness) "Brightness" else "Volume"
+            progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+        },
+        shape = shape,
+        color = if (liquid) Color.Transparent else LandscapeHudTokens.SurfaceContainerHigh
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 14.dp)
+            modifier = Modifier.widthIn(min = 56.dp).padding(vertical = 16.dp, horizontal = 10.dp)
         ) {
             Icon(
                 imageVector = if (isBrightness) Icons.Rounded.BrightnessMedium else Icons.AutoMirrored.Rounded.VolumeUp,
                 contentDescription = null,
-                tint = if (isBrightness) IconTint.AMBER.color else IconTint.BLUE.color,
+                tint = accent,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
             Box(
                 modifier = Modifier
-                    .width(6.dp)
-                    .height(if (compact) 80.dp else 108.dp)
+                    .width(14.dp)
+                    .height(if (compact) 96.dp else 132.dp)
                     .clip(CircleShape)
-                    .background(LandscapeHudTokens.TrackInactive),
+                    .background(if (liquid) Color.Black.copy(alpha = 0.34f) else LandscapeHudTokens.TrackInactive),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .fillMaxHeight(level.coerceIn(0f, 1f))
+                        .fillMaxHeight(fraction)
                         .clip(CircleShape)
-                        .background(LandscapeHudTokens.Accent)
+                        .background(accent)
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "${(level.coerceIn(0f, 1f) * 100).toInt()}%",
-                color = LandscapeHudTokens.TextPrimary,
+                text = "${(fraction * 100).roundToInt()}%",
+                color = if (liquid) Color.White else LandscapeHudTokens.TextPrimary,
                 fontFamily = GeistFontFamily,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold

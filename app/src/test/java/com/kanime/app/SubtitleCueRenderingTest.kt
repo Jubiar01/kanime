@@ -23,6 +23,27 @@ class SubtitleCueRenderingTest {
     private fun cue(text: String) = Cue.Builder().setText(text).build()
 
     @Test
+    fun removesAttachedTranslatorNotesFromPlayerCues() {
+        val greeting = cue("Let's have a good game.{glhf}")
+        val sign = cue("TAIYAKI WITH WINGS!{羽根つき this isn't quite accurate, but is easier to understand}\nbut I didn't expect that.")
+        val result = requireNotNull(SubtitleCueSanitizer.filterCues(listOf(greeting, sign)))
+        assertEquals("Let's have a good game.", result[0].text.toString())
+        assertEquals("TAIYAKI WITH WINGS!\nbut I didn't expect that.", result[1].text.toString())
+        assertNull(SubtitleCueSanitizer.filterCues(result))
+    }
+
+    @Test
+    fun removesCommentOnlyCuesAndLinesWithoutLosingDialogueStyling() {
+        val text = SpannableString("Hi {glhf}\n{translator note}\nBye")
+        text.setSpan(StyleSpan(Typeface.BOLD), text.length - 3, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val dialogue = Cue.Builder().setText(text).build()
+        val result = requireNotNull(SubtitleCueSanitizer.filterCues(listOf(cue("{laughs}"), dialogue)))
+        val styled = result.single().text as Spanned
+        assertEquals("Hi\nBye", styled.toString())
+        assertEquals(Typeface.BOLD, styled.getSpans(3, 6, StyleSpan::class.java).single().style)
+    }
+
+    @Test
     fun removesFestivalSignPaddingAndKeepsDialogueAndStyledText() {
         val dialogue = cue("Let's go wait inside.")
         val text = SpannableString("FIREWORKS FESTIVAL\n{\\an8}" + "\\h".repeat(8) + "OPERATIONS")

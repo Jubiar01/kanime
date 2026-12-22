@@ -126,6 +126,12 @@ fun ScheduleScreen(
     val horizontalPad = windowSize.horizontalPadding
 
     var onlyMyList by rememberSaveable { mutableStateOf(false) }
+    val account = LocalLists.current?.account?.collectAsStateWithLifecycle()?.value
+    val tracked = remember(account?.entries) {
+        account?.entries?.values?.filter { !it.media.manga && it.status in setOf("CURRENT", "REPEATING", "PLANNING") }
+            ?.map { it.media.id }?.toSet().orEmpty()
+    }
+    var myWeek by androidx.compose.runtime.remember(account?.viewer) { mutableStateOf(false) }
     var selectedDay by rememberSaveable { mutableIntStateOf(0) }
 
     val days = remember(state.windowStartMs) { buildScheduleDays(state.windowStartMs) }
@@ -153,9 +159,10 @@ fun ScheduleScreen(
         }
     }
 
-    val dayEntries = remember(entriesByDay, selectedDay, onlyMyList, watchlistMalIds) {
+    val dayEntries = remember(entriesByDay, selectedDay, onlyMyList, watchlistMalIds, myWeek, tracked) {
         val raw = entriesByDay[selectedDay].orEmpty()
-        if (onlyMyList) raw.filter { it.malId in watchlistMalIds } else raw
+        if (myWeek) raw.filter { it.anilistId in tracked }
+        else if (onlyMyList) raw.filter { it.malId in watchlistMalIds } else raw
     }
     val daysWithSaved = remember(entriesByDay, watchlistMalIds) {
         if (watchlistMalIds.isEmpty()) {
@@ -238,13 +245,17 @@ fun ScheduleScreen(
             ) {
                 KanimeFilterChip(
                     label = stringResource(R.string.schedule_filter_all),
-                    selected = !onlyMyList,
-                    onClick = { onlyMyList = false }
+                    selected = !onlyMyList && !myWeek,
+                    onClick = { onlyMyList = false; myWeek = false }
                 )
                 KanimeFilterChip(
                     label = stringResource(R.string.schedule_filter_my_list),
                     selected = onlyMyList,
-                    onClick = { onlyMyList = true }
+                    onClick = { onlyMyList = true; myWeek = false }
+                )
+                if (account != null && account.viewer > 0) KanimeFilterChip(
+                    label = "My AniList week", selected = myWeek,
+                    onClick = { myWeek = true; onlyMyList = false }
                 )
                 if (!showHeaderTitle) {
                     KanimeFilterChip(

@@ -60,6 +60,14 @@ internal class MangaStore(context: Context) {
         get() = prefs.getString("englishBackup", MANGA_PILL) ?: MANGA_PILL
         set(value) { prefs.edit().putString("englishBackup", value).apply() }
 
+    var colorize: Boolean
+        get() = prefs.getBoolean("colorize", false)
+        set(value) { prefs.edit().putBoolean("colorize", value).apply() }
+
+    var colorModel: ColorModel
+        get() = ColorModel.from(prefs.getString("colorModel", null))
+        set(value) { prefs.edit().putString("colorModel", value.name).apply() }
+
     var readingMode: ReadingMode
         get() = ReadingMode.from(prefs.getString("readingMode", null))
         set(value) { prefs.edit().putString("readingMode", value.name).apply() }
@@ -112,10 +120,26 @@ private val punctuation = Regex("[^\\p{L}\\p{N}]")
 internal fun String.normalized() = Normalizer.normalize(this, Normalizer.Form.NFKC)
     .lowercase().replace(punctuation, "")
 
-internal fun searchTitles(anime: Anime, relations: List<MangaRelation>) =
-    (relations.flatMap { it.titles } + listOfNotNull(anime.englishTitle, anime.romajiTitle,
-        anime.japaneseTitle, anime.title)).map { it.trim() }
+private val seasonSuffix = Regex(
+    "(?i)[\\s:\\-–(]+((the )?final season|\\d+(st|nd|rd|th) season|season \\d+|part \\d+|cour \\d+|II|III|IV)\\)?\\s*$"
+)
+
+internal fun String.withoutSeason(): String {
+    var result = trim()
+    while (true) {
+        val next = result.replace(seasonSuffix, "").trim()
+        if (next == result || next.isBlank()) return result
+        result = next
+    }
+}
+
+internal fun searchTitles(anime: Anime, relations: List<MangaRelation>): List<String> {
+    val own = listOfNotNull(anime.englishTitle, anime.romajiTitle, anime.title).map { it.withoutSeason() }
+    val main = own.map { it.substringBefore(':').trim() }.filter { it.length >= 4 }
+    return (relations.flatMap { it.titles.take(2) } + own + relations.flatMap { it.titles.drop(2) } +
+        listOfNotNull(anime.japaneseTitle) + main).map { it.trim() }
         .filter { it.isNotBlank() && it != "null" && it.length <= 300 }.distinctBy { it.lowercase() }
+}
 
 internal fun Manga.matchesRelation(relations: List<MangaRelation>) = !derivative && relations.any { relation ->
     val sameAniList = aniList != null && aniList == relation.aniList
@@ -176,9 +200,11 @@ internal suspend fun lookupManga(
         relations.isEmpty() -> ranked.filterNot { it.derivative }.singleOrNull {
             it.title.normalized() in keys || it.aliases.any { alias -> alias.normalized() in keys }
         }?.takeIf { it.knownAlias() }
-        sourceId == MANGA_PILL || (sourceId in keiLabels && relations.size == 1) ->
-            exactMatch(ranked.filter { it.aniList == null && it.mal == null }, emptyList(), relations.flatMap { it.titles })
-        else -> null
+        else -> ranked.filter { it.matchesRelation(relations) }.singleOrNull { it.title.normalized() in keys }
+            ?: exactMatch(
+                ranked.filter { it.aniList == null && it.mal == null }, emptyList(),
+                relations.flatMap { it.titles } + titles
+            )
     }
     return MangaLookup(ranked, selected)
 }

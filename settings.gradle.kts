@@ -14,10 +14,12 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google()    
         mavenCentral()
         maven("https://jitpack.io") {
-            content { includeGroup("com.github.null2264.injekt") }
+            content { 
+                includeGroup("com.github.null2264.injekt")
+                includeGroupByRegex("com\\.github\\..*") }
         }
     }
 }
@@ -30,6 +32,9 @@ if (file("kmangapill-plugin").exists()) {
 }
 if (file("kmangadex-plugin").exists()) {
     include(":kmangadex-plugin")
+}
+if (file("kmangafire-plugin").exists()) {
+    include(":kmangafire-plugin")
 }
 if (file("kanikoto-plugin").exists()) {
     include(":kanikoto-plugin")

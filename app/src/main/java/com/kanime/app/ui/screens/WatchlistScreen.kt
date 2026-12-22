@@ -1,6 +1,5 @@
 package com.kanime.app.ui.screens
 
-import com.kanime.app.ui.components.KanimeChoiceGroup
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
@@ -11,7 +10,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,21 +28,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,12 +58,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
@@ -85,7 +80,6 @@ import com.kanime.app.data.download.computeDownloadFraction
 import com.kanime.app.data.download.formatDownloadBytes
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
-import com.kanime.app.ui.components.AnimeCard
 import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.ui.components.EpisodeDownloadProgressIndicatorContent
 import com.kanime.app.ui.components.LocalEpisodeSpoilers
@@ -111,19 +105,19 @@ fun WatchlistScreen(
     uiState: AnimeUiState,
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp,
-    showHeaderTitle: Boolean = true
+    showHeaderTitle: Boolean = true,
+    onToggleTheme: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbar = LocalKanimeSnackbar.current
-    val downloadsMap by DownloadEngine.downloads.collectAsStateWithLifecycle()
-    val pendingIds by DownloadEngine.pendingEpisodeIds.collectAsStateWithLifecycle()
-
-    val downloadEntries = remember(downloadsMap, pendingIds) {
-        DownloadEngine.libraryEntries(downloadsMap, pendingIds)
-    }
+    // Warm tabs remain composed. Decode metadata and sort transfers only for the visible list.
+    val showDownloads = uiState.currentTab == NavTab.WATCHLIST && uiState.selectedLibraryTab == LibraryTab.DOWNLOADS
+    val downloadEntries: List<DownloadLibraryEntry>? = if (showDownloads) {
+        DownloadEngine.libraryEntriesFlow.collectAsStateWithLifecycle(initialValue = null).value
+    } else emptyList()
 
     val watchlistAnime = remember(uiState.savedWatchlist, uiState.watchlistIds) {
-        if (uiState.savedWatchlist.isNotEmpty()) {
+        if (uiState.savedWatchlist.isNotEmpty() || uiState.watchlistIds.isEmpty()) {
             uiState.savedWatchlist
         } else {
             viewModel.allAnime.filter { uiState.watchlistIds.contains(it.id) }
@@ -141,7 +135,9 @@ fun WatchlistScreen(
     WatchlistScreenContent(
         watchlistAnime = watchlistAnime,
         historyItems = uiState.watchHistory,
-        downloadItems = downloadEntries,
+        downloadItems = downloadEntries.orEmpty(),
+        downloadsLoading = downloadEntries == null,
+        onToggleTheme = onToggleTheme,
         selectedTab = uiState.selectedLibraryTab,
         onSelectTab = { viewModel.selectLibraryTab(it) },
         onOpenAnime = { viewModel.openAnime(it) },
@@ -199,7 +195,7 @@ fun WatchlistScreen(
             showToastOrSnackbar(context.getString(R.string.snackbar_download_retrying, entry.episodeNumber))
         },
         onRetryFailedDownloads = {
-            val count = DownloadEngine.retryAllFailed(context, downloadEntries)
+            val count = DownloadEngine.retryAllFailed(context, downloadEntries.orEmpty())
             if (count > 0) {
                 val msg = if (count == 1) {
                     context.getString(R.string.snackbar_download_retrying, 1)
@@ -249,19 +245,37 @@ internal fun WatchlistScreenContent(
     onNavigateSettings: (() -> Unit)? = null,
     topContentPadding: Dp = 12.dp,
     bottomContentPadding: Dp = 16.dp,
-    showHeaderTitle: Boolean = true
+    showHeaderTitle: Boolean = true,
+    downloadsLoading: Boolean = false,
+    onToggleTheme: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbar = LocalKanimeSnackbar.current
     val windowSize = LocalWindowSizeClass.current
     val horizontalPad = windowSize.horizontalPadding
-    val minCellSize = windowSize.gridMinCellSize
 
     var localTab by rememberSaveable { mutableStateOf(LibraryTab.SAVED) }
     val activeTab = selectedTab ?: localTab
     fun switchTab(tab: LibraryTab) {
         localTab = tab
         onSelectTab?.invoke(tab)
+    }
+
+    var search by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable(activeTab) { mutableStateOf(LibraryFilter.ALL) }
+    var sort by rememberSaveable { mutableStateOf(LibrarySort.RECENT) }
+    val query = search.trim()
+    val filtered = query.isNotEmpty() || filter != LibraryFilter.ALL
+    // Switching sections or clearing a search returns to the previous browsing position.
+    val savedGrid = rememberLazyGridState()
+    val historyGrid = rememberLazyGridState()
+    val downloadGrid = rememberLazyGridState()
+    val grid = if (filtered) {
+        key(activeTab, query, filter) { rememberLazyGridState() }
+    } else when (activeTab) {
+        LibraryTab.SAVED -> savedGrid
+        LibraryTab.HISTORY -> historyGrid
+        LibraryTab.DOWNLOADS -> downloadGrid
     }
 
     var showClearHistoryDialog by remember { mutableStateOf(false) }
@@ -283,195 +297,86 @@ internal fun WatchlistScreenContent(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = KanimeSpacing.maxContentWidth)
+                .fillMaxSize()
                 .padding(top = topContentPadding)
         ) {
-            if (showHeaderTitle) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPad),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f).semantics { heading() }
+            LibraryHeader(
+                modifier = Modifier.padding(horizontal = horizontalPad),
+                showTitle = showHeaderTitle,
+                search = search,
+                onSearch = { search = it },
+                filter = filter,
+                onFilter = { filter = it },
+                activeTab = activeTab,
+                onSelectTab = ::switchTab,
+                onToggleTheme = onToggleTheme,
+                onWrapped = { stats = true },
+                onClear = if (showClearAction && !filtered) {
+                    {
+                        if (activeTab == LibraryTab.HISTORY) showClearHistoryDialog = true
+                        else showClearDownloadsDialog = true
+                    }
+                } else null
+            )
+            Spacer(Modifier.height(KanimeSpacing.sm))
+
+            @Composable
+            fun NoMatches() {
+                Box(Modifier.fillMaxSize().padding(bottom = bottomContentPadding), contentAlignment = Alignment.Center) {
+                    EmptyStateView(
+                        icon = Icons.Default.Search,
+                        title = "No matching titles",
+                        actionLabel = if (filter == LibraryFilter.ALL) "Clear search" else "Reset filters",
+                        onAction = {
+                            search = ""
+                            filter = LibraryFilter.ALL
+                        }
                     )
-
-                    if (com.kanime.app.BuildConfig.WRAPPED) {
-                        KanimeTextButton(onClick = { stats = true }) { Text("Your stats") }
-                    }
-                    if (showClearAction) {
-                        KanimeTextButton(
-                            onClick = {
-                                if (activeTab == LibraryTab.HISTORY) {
-                                    showClearHistoryDialog = true
-                                } else if (activeTab == LibraryTab.DOWNLOADS) {
-                                    showClearDownloadsDialog = true
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_clear))
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(KanimeSpacing.md))
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = horizontalPad),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                KanimeChoiceGroup(
-                    options = LibraryTab.entries,
-                    selectedOption = activeTab,
-                    onSelect = ::switchTab,
-                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    icon = { tab ->
-                        when (tab) {
-                            LibraryTab.SAVED -> Icons.Default.Bookmark
-                            LibraryTab.HISTORY -> Icons.Default.History
-                            LibraryTab.DOWNLOADS -> Icons.Default.Download
-                        }
-                    },
-                    iconTint = { tab ->
-                        when (tab) {
-                            LibraryTab.SAVED -> IconTint.ROSE
-                            LibraryTab.HISTORY -> IconTint.INDIGO
-                            LibraryTab.DOWNLOADS -> IconTint.GREEN
-                        }
-                    }
-                ) { tab ->
-                    when (tab) {
-                        LibraryTab.SAVED -> stringResource(R.string.library_saved)
-                        LibraryTab.HISTORY -> stringResource(R.string.library_history)
-                        LibraryTab.DOWNLOADS -> {
-                            val downloads = stringResource(R.string.library_downloads)
-                            if (downloadItems.isEmpty()) downloads else "$downloads (${downloadItems.size})"
-                        }
-                    }
-                }
-
-                if (!showHeaderTitle && com.kanime.app.BuildConfig.WRAPPED) {
-                    KanimeTextButton(onClick = { stats = true }) { Text("Your stats") }
-                }
-                if (!showHeaderTitle && showClearAction) {
-                    KanimeIconButton(
-                        onClick = {
-                            if (activeTab == LibraryTab.HISTORY) {
-                                showClearHistoryDialog = true
-                            } else if (activeTab == LibraryTab.DOWNLOADS) {
-                                showClearDownloadsDialog = true
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = stringResource(R.string.action_clear),
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
                 }
             }
-
-            Spacer(modifier = Modifier.height(KanimeSpacing.md))
 
             when (activeTab) {
                 LibraryTab.SAVED -> {
-                    if (watchlistAnime.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = bottomContentPadding),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            EmptyStateView(
-                                icon = Icons.Default.BookmarkBorder,
-                                title = stringResource(R.string.library_empty_saved_title),
-                                actionLabel = stringResource(R.string.library_empty_saved_cta),
-                                onAction = onNavigateExplore
-                            )
-                        }
+                    val ordered = remember(watchlistAnime, sort) { sort.order(watchlistAnime) }
+                    val results = remember(ordered, query, filter) {
+                        savedLibraryResults(ordered, query, filter)
+                    }
+                    val resume = remember(historyItems, filtered) {
+                        if (filtered) null else latestResumableEpisode(historyItems)
+                    }
+                    if (results.isEmpty() && filtered) {
+                        NoMatches()
                     } else {
-                        val colorScheme = MaterialTheme.colorScheme
-                        val isDark = colorScheme.background.luminance() < 0.5f
-                        val badgeBg = if (isDark) {
-                            colorScheme.surfaceContainerLowest.copy(alpha = 0.86f)
-                        } else {
-                            colorScheme.inverseSurface.copy(alpha = 0.84f)
-                        }
-                        val badgeFg = if (isDark) colorScheme.onSurface else colorScheme.inverseOnSurface
-
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = minCellSize),
-                            contentPadding = PaddingValues(
-                                start = horizontalPad,
-                                end = horizontalPad,
-                                top = KanimeSpacing.xs,
-                                bottom = bottomContentPadding
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(watchlistAnime, key = { it.id }, contentType = { "anime_card" }) { anime ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    AnimeCard(
-                                        anime = anime,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = { onOpenAnime(anime) }
-                                    )
-                                    if (onRemoveWatchlist != null) {
-                                        Surface(
-                                            onClick = { onRemoveWatchlist(anime) },
-                                            shape = CircleShape,
-                                            color = badgeBg,
-                                            contentColor = badgeFg,
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(KanimeSpacing.sm)
-                                                .size(28.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Bookmark,
-                                                    contentDescription = stringResource(R.string.cd_remove_watchlist),
-                                                    tint = IconTint.ROSE.on(badgeBg),
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        SavedLibraryGrid(
+                            titles = results,
+                            resume = resume,
+                            sort = sort,
+                            onSort = { sort = it },
+                            state = grid,
+                            horizontalPad = horizontalPad,
+                            bottomPad = bottomContentPadding,
+                            onOpen = onOpenAnime,
+                            onRemove = onRemoveWatchlist,
+                            onResume = onResumeHistory,
+                            onExplore = onNavigateExplore
+                        )
                     }
                 }
 
                 LibraryTab.HISTORY -> {
-                    val watchedKeys by WatchHistoryStore.watchedEpisodeKeysFlow.collectAsStateWithLifecycle()
-                    val completedBySeries = remember(watchedKeys) {
-                        watchedKeys.groupBy(
-                            keySelector = { it.substringBeforeLast(':') },
-                            valueTransform = { it.substringAfterLast(':').toIntOrNull() }
-                        ).mapValues { (_, numbers) -> episodeRanges(numbers.filterNotNull().sorted()) }
+                    val historyResults = remember(historyItems, query, filter) {
+                        if (!filtered) historyItems else historyItems.filter { entry ->
+                            entry.anime.matchesLibraryQuery(query) && when (filter) {
+                                LibraryFilter.IN_PROGRESS -> !entry.isNearlyFinished
+                                LibraryFilter.WATCHED -> entry.isNearlyFinished
+                                else -> true
+                            }
+                        }
                     }
-                    if (historyItems.isEmpty()) {
+                    if (filtered && historyResults.isEmpty()) {
+                        NoMatches()
+                    } else if (historyItems.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -486,6 +391,13 @@ internal fun WatchlistScreenContent(
                             )
                         }
                     } else {
+                        val watchedKeys by WatchHistoryStore.watchedEpisodeKeysFlow.collectAsStateWithLifecycle()
+                        val completedBySeries = remember(watchedKeys) {
+                            watchedKeys.groupBy(
+                                keySelector = { it.substringBeforeLast(':') },
+                                valueTransform = { it.substringAfterLast(':').toIntOrNull() }
+                            ).mapValues { (_, numbers) -> episodeRanges(numbers.filterNotNull().sorted()) }
+                        }
                         val historyColumns = if (windowSize.widthSizeClass == KanimeWindowWidthSizeClass.Compact) {
                             GridCells.Fixed(1)
                         } else {
@@ -493,6 +405,7 @@ internal fun WatchlistScreenContent(
                         }
                         LazyVerticalGrid(
                             columns = historyColumns,
+                            state = grid,
                             contentPadding = PaddingValues(
                                 start = horizontalPad,
                                 end = horizontalPad,
@@ -504,7 +417,7 @@ internal fun WatchlistScreenContent(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
-                                historyItems,
+                                historyResults,
                                 key = { "${it.anime.id}_${it.episodeNumber}" },
                                 contentType = { "history_card" }
                             ) { entry ->
@@ -521,7 +434,23 @@ internal fun WatchlistScreenContent(
                 }
 
                 LibraryTab.DOWNLOADS -> {
-                    if (downloadItems.isEmpty()) {
+                    val downloadResults = remember(downloadItems, query, filter) {
+                        if (!filtered) downloadItems else downloadItems.filter { entry ->
+                            entry.animeTitle.contains(query, ignoreCase = true) && when (filter) {
+                                LibraryFilter.DOWNLOADED -> entry.isCompleted
+                                LibraryFilter.ACTIVE -> entry.isActive
+                                LibraryFilter.FAILED -> entry.isFailed
+                                else -> true
+                            }
+                        }
+                    }
+                    if (downloadsLoading) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (filtered && downloadResults.isEmpty()) {
+                        NoMatches()
+                    } else if (downloadItems.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -536,14 +465,16 @@ internal fun WatchlistScreenContent(
                             )
                         }
                     } else {
-                        val totalBytes = remember(downloadItems) {
-                            downloadItems.sumOf { it.bytesDownloaded.coerceAtLeast(0L) }
-                        }
-                        val activeCount = remember(downloadItems) {
-                            downloadItems.count { it.isActive }
-                        }
-                        val failedCount = remember(downloadItems) {
-                            downloadItems.count { it.isFailed }
+                        val (totalBytes, activeCount, failedCount) = remember(downloadResults) {
+                            var bytes = 0L
+                            var active = 0
+                            var failed = 0
+                            for (entry in downloadResults) {
+                                bytes += entry.bytesDownloaded.coerceAtLeast(0L)
+                                if (entry.isActive) active++
+                                if (entry.isFailed) failed++
+                            }
+                            Triple(bytes, active, failed)
                         }
 
                         Row(
@@ -555,7 +486,7 @@ internal fun WatchlistScreenContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val summary = buildString {
-                                append("${downloadItems.size} episode${if (downloadItems.size == 1) "" else "s"}")
+                                append("${downloadResults.size} episode${if (downloadResults.size == 1) "" else "s"}")
                                 if (totalBytes > 0L) {
                                     append(" · ${formatDownloadBytes(totalBytes)}")
                                 }
@@ -571,7 +502,7 @@ internal fun WatchlistScreenContent(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (failedCount > 0) {
+                            if (failedCount > 0 && !filtered) {
                                 KanimeTextButton(
                                     onClick = onRetryFailedDownloads,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
@@ -598,6 +529,7 @@ internal fun WatchlistScreenContent(
                         }
                         LazyVerticalGrid(
                             columns = downloadColumns,
+                            state = grid,
                             contentPadding = PaddingValues(
                                 start = horizontalPad,
                                 end = horizontalPad,
@@ -609,7 +541,7 @@ internal fun WatchlistScreenContent(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
-                                downloadItems,
+                                downloadResults,
                                 key = { it.id },
                                 contentType = { "download_card" }
                             ) { entry ->
@@ -791,11 +723,6 @@ private fun DownloadedEpisodeCard(
         contentLength = entry.contentLength,
     )
     val validPct = resolvedFraction?.let { (it * 100f).coerceIn(0f, 100f) } ?: -1f
-    val animatedBarProgress by animateFloatAsState(
-        targetValue = resolvedFraction ?: 0f,
-        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 250),
-        label = "LibraryDownloadLinearProgress",
-    )
 
     KanimeCard(
         modifier = Modifier.fillMaxWidth(),
@@ -987,6 +914,11 @@ private fun DownloadedEpisodeCard(
 
             if (entry.isActive || entry.state == Download.STATE_STOPPED) {
                 if (validPct >= 1f) {
+                    val animatedBarProgress by animateFloatAsState(
+                        targetValue = resolvedFraction ?: 0f,
+                        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 250),
+                        label = "LibraryDownloadLinearProgress",
+                    )
                     LinearProgressIndicator(
                         progress = { animatedBarProgress },
                         modifier = Modifier
@@ -1031,7 +963,7 @@ private fun WatchHistoryCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(120.dp)
+                    .width(if (LocalWindowSizeClass.current.screenWidthDp < 360) 96.dp else 116.dp)
                     .aspectRatio(16f / 9f)
                     .clip(MaterialTheme.shapes.small)
                     .background(colorScheme.surfaceContainerHighest)
@@ -1061,9 +993,9 @@ private fun WatchHistoryCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Default.PlayArrow,
+                                imageVector = if (entry.isNearlyFinished) Icons.Default.Replay else Icons.Default.PlayArrow,
                                 contentDescription = stringResource(if (entry.isNearlyFinished) R.string.action_replay else R.string.action_resume),
-                                tint = IconTint.CORAL.color,
+                                tint = colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -1131,11 +1063,18 @@ private fun WatchHistoryCard(
                     else -> stringResource(R.string.history_started)
                 }
                 Text(
-                    text = "$progressLabel · ${formatRelativeTime(entry.watchedAtMs)}",
+                    text = progressLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant,
+                    color = colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
                     maxLines = if (entry.isNearlyFinished) 2 else 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatRelativeTime(entry.watchedAtMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
                 if (!entry.isNearlyFinished && completion != null) {
                     Text(

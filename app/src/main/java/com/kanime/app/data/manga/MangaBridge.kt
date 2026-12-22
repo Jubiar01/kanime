@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import com.kanime.app.data.api.CatalogCache
+import com.kanime.app.data.extension.EXT_PREFIX
+import com.kanime.app.data.extension.ExtensionStore
+import com.kanime.app.data.extension.MAX_CHAPTER_PAGES
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -13,7 +16,11 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 
-internal data class ChapterPages(val urls: List<String>, val referer: String? = null)
+internal sealed interface ReaderImage
+internal data class RemotePage(val url: String, val referer: String?) : ReaderImage
+internal data class ExtensionPage(val sourceId: String, val batch: String, val index: Int) : ReaderImage
+internal data class ChapterPages(val images: List<ReaderImage>)
+internal const val MANGA_FIRE_ORIGIN = "https://mangafire.to/"
 
 internal fun chapterFromJson(row: JSONObject, fallback: String = "en", sourceId: String = ""): Chapter {
     // Old plugins may still send publisher URLs. Treat those as unavailable and discard the URL.
@@ -49,7 +56,9 @@ internal class MangaBridge(context: Context, private val plugin: AnimeSourcePlug
                 }
                 (extras ?: Bundle()).apply { putString("source", plugin.id) }
             } else extras
-            val result = (if (plugin.id in keiLabels) {
+            val result = (if (plugin.id.startsWith(EXT_PREFIX)) {
+                ExtensionStore(app).call(plugin.id, method, arg, arguments)
+            } else if (plugin.id in keiLabels) {
                 // An extension may stop independently of the app, even during an update.
                 resolver.acquireUnstableContentProviderClient(uri)?.use { it.call(method, arg, arguments) }
             } else resolver.call(uri, method, arg, arguments))
@@ -91,7 +100,9 @@ internal class MangaBridge(context: Context, private val plugin: AnimeSourcePlug
                     putBoolean("allLanguages", true)
                     putString("language", preferred)
                     putInt("offset", offset)
-                    if (plugin.id in keiLabels && offset == 0 && force) putBoolean("refresh", true)
+                    if ((plugin.id in keiLabels || plugin.id == MANGA_FIRE || plugin.id.startsWith(EXT_PREFIX)) && offset == 0 && force) {
+                        putBoolean("refresh", true)
+                    }
                     putBoolean("descending", false)
                 }
                 call("getChapters", id, extras) { data ->
@@ -106,15 +117,24 @@ internal class MangaBridge(context: Context, private val plugin: AnimeSourcePlug
         if (chapter.sourceId != plugin.id) throw IOException("Chapter source is unavailable.")
         if (!chapter.available) throw IOException("No native pages for this chapter.")
         return call("getChapterPages", chapter.id) { data ->
+            if (plugin.id.startsWith(EXT_PREFIX)) {
+                val batch = data.getString("batch")
+                val count = data.getInt("count")
+                if (batch.isBlank() || count !in 1..MAX_CHAPTER_PAGES) throw IOException("Invalid page list.")
+                return@call ChapterPages(List(count) { ExtensionPage(plugin.id, batch, it) })
+            }
             val urls = data.getJSONArray("pages").strings()
             if (urls.isEmpty() || urls.any { !it.startsWith("https://") }) {
                 throw IOException("This chapter has no available pages.")
             }
-            val referer = data.optString("referer").takeIf {
-                (plugin.id == MANGA_PILL || plugin.id == KEI_PILL) &&
+            val referer = when (plugin.id) {
+                MANGA_FIRE -> MANGA_FIRE_ORIGIN
+                MANGA_PILL, KEI_PILL -> data.optString("referer").takeIf {
                     it == "https://mangapill.com${chapter.id}" && chapter.id.startsWith("/chapters/")
+                }
+                else -> null
             }
-            ChapterPages(urls, referer)
+            ChapterPages(urls.map { RemotePage(it, referer) })
         }
     }
 }

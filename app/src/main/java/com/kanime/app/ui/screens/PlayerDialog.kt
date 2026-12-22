@@ -2,6 +2,9 @@
 
 package com.kanime.app.ui.screens
 
+import com.kanime.app.data.api.NEXT_EPISODE_LABEL
+import com.kanime.app.data.api.withNextEpisode
+import androidx.compose.material3.LocalContentColor
 import com.kanime.app.ui.components.KanimeFilledButton
 import com.kanime.app.ui.components.KanimeIconButton
 import com.kanime.app.ui.components.KanimeOutlinedButton
@@ -137,6 +140,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.ui.res.stringResource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -166,6 +170,9 @@ import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.Episode
 import com.kanime.app.data.plugin.PluginBridge
+import com.kanime.app.data.extension.EXT_PREFIX
+import com.kanime.app.data.extension.extensionTitleCandidates
+import com.kanime.app.data.extension.ExtensionPlaybackHeaders
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.plugin.PluginServer
 import com.kanime.app.data.plugin.PluginStream
@@ -196,6 +203,8 @@ import com.kanime.app.ui.player.PlayerSoundBoostEffect
 import com.kanime.app.ui.player.SoundBoosterOverlay
 import com.kanime.app.ui.player.PlayerSourceSheetContent
 import com.kanime.app.ui.player.PlayerSpeedSheetContent
+import com.kanime.app.ui.player.PlaybackHold
+import com.kanime.app.ui.player.rewindPosition
 import com.kanime.app.ui.player.DolbyPassthroughOutputProvider
 import com.kanime.app.ui.player.EmbeddedVideoTrack
 import com.kanime.app.ui.player.isDolbyAudioMimeType
@@ -289,6 +298,7 @@ internal fun detectStreamMimeType(streamUrl: String, streamType: String?): Strin
         cleanPath.endsWith(".webm") ||
         streamUrl.contains("googlevideo.com", ignoreCase = true)
     return when {
+        streamType.equals("dash", true) || cleanPath.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
         cleanPath.endsWith(".m3u8") || streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
         streamType.equals("mp4", ignoreCase = true) || looksLikeDirectVideo -> MimeTypes.VIDEO_MP4
         streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
@@ -339,8 +349,8 @@ internal object ResolvedStreamCache {
     private data class CachedServers(val servers: List<PluginServer>, val cachedAtMs: Long)
     private data class CachedStream(val server: PluginServer, val stream: PluginStream, val cachedAtMs: Long)
 
-    private val serversByKey = HashMap<String, CachedServers>()
-    private val streamsByKey = HashMap<String, CachedStream>()
+    private val serversByKey = LinkedHashMap<String, CachedServers>(64, 0.75f, true)
+    private val streamsByKey = LinkedHashMap<String, CachedStream>(128, 0.75f, true)
 
     fun episodeKey(pluginId: String, animeId: String, episodeNumber: Int): String =
         "$pluginId|$animeId|$episodeNumber"
@@ -351,7 +361,8 @@ internal object ResolvedStreamCache {
     @Synchronized
     fun servers(episodeKey: String, nowMs: Long = System.currentTimeMillis()): List<PluginServer>? {
         val entry = serversByKey[episodeKey] ?: return null
-        if (nowMs - entry.cachedAtMs > ENTRY_TTL_MS) {
+        val ttl = if (episodeKey.startsWith(EXT_PREFIX)) 120_000L else ENTRY_TTL_MS
+        if (nowMs - entry.cachedAtMs > ttl) {
             serversByKey.remove(episodeKey)
             return null
         }
@@ -360,8 +371,12 @@ internal object ResolvedStreamCache {
 
     @Synchronized
     fun putServers(episodeKey: String, servers: List<PluginServer>, nowMs: Long = System.currentTimeMillis()) {
-        if (servers.isEmpty()) return
+        if (servers.isEmpty()) {
+            if (episodeKey.startsWith(EXT_PREFIX)) serversByKey.remove(episodeKey)
+            return
+        }
         serversByKey[episodeKey] = CachedServers(servers, nowMs)
+        if (serversByKey.size > 64) serversByKey.remove(serversByKey.keys.first())
     }
 
     @Synchronized
@@ -376,8 +391,11 @@ internal object ResolvedStreamCache {
 
     @Synchronized
     fun putStream(streamKey: String, server: PluginServer, stream: PluginStream, nowMs: Long = System.currentTimeMillis()) {
+        // A relay can change port or lose its session whenever the extension process restarts.
+        if (stream.extensionHeaders != null) return
         if (stream.m3u8.isNullOrBlank() && stream.type.equals("iframe", ignoreCase = true)) return
         streamsByKey[streamKey] = CachedStream(server, stream, nowMs)
+        if (streamsByKey.size > 128) streamsByKey.remove(streamsByKey.keys.first())
     }
 
     /** Forgets a server's cached stream, e.g. when ExoPlayer reports its link as dead. */
@@ -534,7 +552,8 @@ internal fun pickPreferredSubtitleLabel(
 
 private fun buildRoutedMediaDataSourceFactory(
     context: Context,
-    streamReferer: String?
+    streamReferer: String?,
+    extensionHeaders: ExtensionPlaybackHeaders?
 ): DataSource.Factory {
     val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
     val streamHttpFactory = DefaultHttpDataSource.Factory()
@@ -553,7 +572,7 @@ private fun buildRoutedMediaDataSourceFactory(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(12000)
         .setReadTimeoutMs(12000)
-    val streamDataFactory = DefaultDataSource.Factory(context, streamHttpFactory)
+    val streamDataFactory = DefaultDataSource.Factory(context, extensionHeaders?.factory() ?: streamHttpFactory)
     val cleanDataFactory = DefaultDataSource.Factory(context, cleanSubHttpFactory)
 
     return DataSource.Factory {
@@ -761,6 +780,14 @@ fun PlayerDialog(
     )
 }
 
+private class HeldPlayback(val direction: PlaybackHold, val player: ExoPlayer) {
+    val wasPlaying = player.playWhenReady
+    val startMs = player.currentPosition.coerceAtLeast(0L)
+    private val startedAt = SystemClock.elapsedRealtime()
+
+    fun rewindTarget() = rewindPosition(startMs, SystemClock.elapsedRealtime() - startedAt)
+}
+
 @Stable
 private class PlayerPlaybackBridge {
     var activeExoPlayer by mutableStateOf<ExoPlayer?>(null)
@@ -810,7 +837,7 @@ fun PlayerSessionHost(
     val isFullscreenMode = !effectiveInPip && isFullscreen
     val shouldRenderInline = !effectiveInPip && !isFullscreenMode && canRenderInlineInDetail
 
-    val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val allPlugins by PluginManager.sources.collectAsStateWithLifecycle()
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
     val activeSourceId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
 
@@ -1068,8 +1095,70 @@ fun PlayerSessionHost(
     var pictureMode by remember(anime.id) { mutableStateOf(VideoPictureMode.fromName(savedAnimePrefs?.pictureModeName)) }
     var videoZoom by remember { mutableFloatStateOf(1.0f) }
     val resizeMode = pictureMode.exoResizeMode
-    var playbackSpeed by remember(anime.id) { mutableFloatStateOf(savedAnimePrefs?.playbackSpeed ?: 1.0f) }
+    val playbackBridge = remember { PlayerPlaybackBridge() }
+    var preferredSpeed by remember(anime.id) { mutableFloatStateOf(savedAnimePrefs?.playbackSpeed ?: 1f) }
+    var heldPlayback by remember { mutableStateOf<HeldPlayback?>(null) }
+    val playbackSpeed by remember(anime.id) {
+        derivedStateOf { if (heldPlayback?.direction == PlaybackHold.FORWARD) 2f else preferredSpeed }
+    }
     var aspectRatioToastMessage by remember { mutableStateOf<String?>(null) }
+
+    fun endPlaybackHold() {
+        val hold = heldPlayback ?: return
+        heldPlayback = null
+        if (hold.player !== playbackBridge.activeExoPlayer) return
+        if (hold.direction == PlaybackHold.REWIND) {
+            val target = hold.rewindTarget()
+            playbackBridge.seekTo(target)
+            if (wtActive && wtHost) wtController?.onLocalSeek(target)
+        } else if (wtActive && wtHost) {
+            wtController?.onLocalSpeedChanged(preferredSpeed)
+        }
+        hold.player.playWhenReady = hold.wasPlaying
+    }
+
+    fun setPlayerSpeed(speed: Float) {
+        endPlaybackHold()
+        preferredSpeed = speed
+        wtNudgedSpeed = null
+        wtController?.onLocalSpeedChanged(speed)
+    }
+
+    fun handleSpeedLongPress(direction: PlaybackHold?) {
+        if (direction == null) return endPlaybackHold()
+        if (heldPlayback != null) return
+        if (wtActive && !wtHost) {
+            aspectRatioToastMessage = "The host controls playback"
+            return
+        }
+        val player = playbackBridge.activeExoPlayer ?: return
+        if (direction == PlaybackHold.REWIND && !player.isCurrentMediaItemSeekable) {
+            aspectRatioToastMessage = "This stream doesn't support rewind"
+            return
+        }
+        aspectRatioToastMessage = null
+        heldPlayback = HeldPlayback(direction, player)
+        if (direction == PlaybackHold.REWIND) {
+            player.pause()
+        } else {
+            if (wtActive) wtController?.onLocalSpeedChanged(2f)
+            player.play()
+        }
+    }
+
+    // Media3 plays forward only. Sample the elapsed time so slow seeks never accumulate drift.
+    LaunchedEffect(heldPlayback) {
+        val hold = heldPlayback ?: return@LaunchedEffect
+        if (hold.direction != PlaybackHold.REWIND) return@LaunchedEffect
+        while (heldPlayback === hold && playbackBridge.activeExoPlayer === hold.player) {
+            delay(200)
+            if (heldPlayback !== hold || playbackBridge.activeExoPlayer !== hold.player) break
+            val target = hold.rewindTarget()
+            playbackBridge.seekTo(target)
+            if (target == 0L) break
+        }
+    }
+
     // Episode-request outcomes surface via the existing in-player snackbar/toast.
     LaunchedEffect(wtController) {
         val controller = wtController ?: return@LaunchedEffect
@@ -1084,7 +1173,7 @@ fun PlayerSessionHost(
     LaunchedEffect(anime.id, rememberAnimePrefs) {
         if (!rememberAnimePrefs) return@LaunchedEffect
         snapshotFlow {
-            listOf(selectedAudioType, selectedSubtitleTrack, pictureMode.name, playbackSpeed)
+            listOf(selectedAudioType, selectedSubtitleTrack, pictureMode.name, preferredSpeed)
         }
             .drop(1)
             .collect {
@@ -1093,7 +1182,7 @@ fun PlayerSessionHost(
                     audioType = selectedAudioType,
                     subtitleTrack = selectedSubtitleTrack,
                     pictureModeName = pictureMode.name,
-                    playbackSpeed = playbackSpeed
+                    playbackSpeed = preferredSpeed
                 )
             }
     }
@@ -1172,9 +1261,16 @@ fun PlayerSessionHost(
     val tracker = remember(anime.id, episode.episodeNumber) {
         arrayOfNulls<com.kanime.app.data.stats.PlaybackTracker>(1)
     }
-    SideEffect { tracker[0]?.anime = anime }
+    val listTracker = remember(anime.id, episode.episodeNumber) {
+        arrayOfNulls<com.kanime.app.data.anilist.PlaybackCompletion>(1)
+    }
+    SideEffect {
+        tracker[0]?.anime = anime
+        listTracker[0]?.anime = anime
+    }
     val latestOnSaveProgress: ((Long, Long) -> Unit)? = { position, duration ->
         tracker[0]?.progress(position, duration)
+        listTracker[0]?.sample(position, duration)
         progressCallback?.invoke(position, duration)
     }
 
@@ -1342,17 +1438,31 @@ fun PlayerSessionHost(
             activity?.window?.attributes?.screenBrightness?.let { if (it < 0f) 0.5f else it } ?: 0.5f
         )
     }
-    var volume by remember { mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var gestureType by remember { mutableStateOf<String?>(null) } // "brightness" or "volume"
     var gestureLevel by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(gestureType) {
-        if (gestureType != null) {
-            delay(1500)
-            gestureType = null
+    DisposableEffect(activity, isFullscreenMode) {
+        fun release() {
+            activity?.window?.let { window ->
+                window.attributes = window.attributes.apply { screenBrightness = -1f }
+            }
+        }
+        val observer = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = release()
+        }
+        context.contentResolver.registerContentObserver(
+            android.provider.Settings.System.getUriFor(android.provider.Settings.System.SCREEN_BRIGHTNESS),
+            false, observer
+        )
+        onDispose {
+            context.contentResolver.unregisterContentObserver(observer)
+            release()
         }
     }
+
+    // Accumulate fractional movement even when a single pointer event is smaller than a volume step.
+    var volumeLevel by remember { mutableFloatStateOf(0f) }
 
     fun cycleAspectRatio() {
         val next = when (pictureMode) {
@@ -1393,9 +1503,23 @@ fun PlayerSessionHost(
         }
     }
 
-    // Auto-hide controls timer (5 seconds)
+    LaunchedEffect(isFullscreenMode, isLandscape, effectiveInPip) {
+        endPlaybackHold()
+        if (isFullscreenMode) {
+            isUserScrubbing = false
+            gestureType = null
+            showControls = true
+        }
+    }
+
+    // Restart the full timeout on rotation instead of hiding the newly laid out controls.
     LaunchedEffect(
         showControls,
+        isLandscape,
+        isFullscreenMode,
+        isUserScrubbing,
+        gestureType,
+        heldPlayback,
         isPlaying,
         isControlsLocked,
         showStreamsSheet,
@@ -1412,6 +1536,7 @@ fun PlayerSessionHost(
     ) {
         if (
             showControls &&
+            !isUserScrubbing && gestureType == null && heldPlayback == null &&
             isPlaying &&
             !isControlsLocked &&
             !showStreamsSheet &&
@@ -1493,7 +1618,7 @@ fun PlayerSessionHost(
             }
             playingOfflineDownload = null
             PluginManager.checkPluginStatusAsync(context)
-            val videoPlugins = PluginManager.plugins.value.filter { it.isVideoPlugin }
+            val videoPlugins = PluginManager.sources.value.filter { it.isVideoPlugin }
             val activePlugin = videoPlugins.firstOrNull { it.id == activeSourceId }
                 ?: videoPlugins.firstOrNull { it.isInstalled && it.isEnabled }
                 ?: videoPlugins.firstOrNull()
@@ -1514,8 +1639,11 @@ fun PlayerSessionHost(
             val episodeCacheKey = ResolvedStreamCache.episodeKey(activePlugin.id, anime.id, episode.episodeNumber)
             resolutionState = StreamResolutionState.Loading("Loading servers via ${activePlugin.name}...")
             try {
+                val isExtension = authority.startsWith(EXT_PREFIX)
+                var sourceFailure: String? = null
                 suspend fun extractStream(srv: PluginServer): PluginStream? {
-                    val first = PluginBridge.getStream(context, srv.sourceId, authority = authority)
+                    val first = PluginBridge.getStream(context, srv.sourceId, authority = authority) { sourceFailure = it }
+                    if (isExtension) return first
                     if (first != null && !first.m3u8.isNullOrBlank()) return first
                     // One warm-up + retry: the external plugin process may still be initializing,
                     // and a single cold scrape must not push the player to hop to another server.
@@ -1524,17 +1652,19 @@ fun PlayerSessionHost(
                     return PluginBridge.getStream(context, srv.sourceId, authority = authority) ?: first
                 }
 
-                var servers = ResolvedStreamCache.servers(episodeCacheKey)
+                var servers = if (isExtension && forceFresh) null else ResolvedStreamCache.servers(episodeCacheKey)
                 if (servers == null) {
                     val alreadyResolvedForActivePlugin = episode.id.isNotBlank() &&
                         episode.description == "Streamed via ${activePlugin.name}"
 
                     servers = if (alreadyResolvedForActivePlugin) {
-                        PluginBridge.getServers(context, episode.id, authority = authority)
+                        PluginBridge.getServers(context, episode.id, authority = authority) { sourceFailure = it }
                     } else {
                         emptyList()
                     }
 
+                    // An extension can rotate its episode identifiers while the detail screen
+                    // is open. Resolve the same episode once before reporting no servers.
                     if (servers.isEmpty()) {
                         resolutionState = StreamResolutionState.Loading("Resolving anime via ${activePlugin.name}...")
                         val titleCandidates = listOfNotNull(
@@ -1544,20 +1674,21 @@ fun PlayerSessionHost(
                             anime.japaneseTitle
                         ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
                         val episodes = PluginBridge.resolvePluginEpisodesWithRetry(
-                            titleCandidates = titleCandidates,
-                            findSlug = { candidate -> PluginBridge.findSlug(context, candidate, authority = authority) },
-                            getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
-                            warmUp = { PluginBridge.ping(context, authority = authority) }
+                            titleCandidates = extensionTitleCandidates(authority, anime.anilistId, titleCandidates),
+                            findSlug = { candidate -> PluginBridge.findSlug(context, candidate, authority) { sourceFailure = it } },
+                            getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority) { sourceFailure = it } },
+                            warmUp = { PluginBridge.ping(context, authority = authority) },
+                            retryDelaysMs = if (isExtension) emptyList() else listOf(450L, 900L)
                         )
 
                         if (episodes.isEmpty()) {
-                            resolutionState = StreamResolutionState.Error("Anime '${anime.title}' was not found on ${activePlugin.name}.")
+                            resolutionState = StreamResolutionState.Error(sourceFailure ?: "Anime '${anime.title}' was not found on ${activePlugin.name}.")
                             return@launch
                         }
 
                         val targetEp = episodes.firstOrNull { it.num == episode.episodeNumber.toDouble() }
                             ?: episodes.firstOrNull { Math.abs(it.num - episode.episodeNumber) < 0.1 }
-                            ?: episodes.firstOrNull()
+                            ?: episodes.firstOrNull()?.takeUnless { isExtension }
 
                         if (targetEp == null) {
                             resolutionState = StreamResolutionState.Error("Episode ${episode.episodeNumber} not found on ${activePlugin.name}.")
@@ -1565,7 +1696,12 @@ fun PlayerSessionHost(
                         }
 
                         resolutionState = StreamResolutionState.Loading("Loading server nodes...")
-                        servers = PluginBridge.getServers(context, targetEp.id, authority = authority)
+                        if (!isExtension || !alreadyResolvedForActivePlugin || targetEp.id != episode.id || forceFresh) {
+                            servers = PluginBridge.getServers(context, targetEp.id, authority = authority) { sourceFailure = it }
+                        }
+                    }
+                    if (isExtension && servers.isEmpty()) {
+                        android.util.Log.w("KAnimeExtensions", "${activePlugin.packageName} returned no servers for episode ${episode.episodeNumber}")
                     }
                     ResolvedStreamCache.putServers(episodeCacheKey, servers)
                 }
@@ -1574,7 +1710,8 @@ fun PlayerSessionHost(
                 val sortedServers = servers.sortedWith(preferredServerOrder(selectedAudioType))
                 val serversToTry = planServersToTry(
                     sortedServers = sortedServers,
-                    serverToUse = serverToUse,
+                    serverToUse = if (isExtension && forceFresh && serverToUse != null)
+                        servers.firstOrNull { it.name == serverToUse.name && it.type == serverToUse.type } else serverToUse,
                     autoChain = autoChain,
                     preferredManualServerName = preferredManualServerName,
                     selectedAudioType = selectedAudioType,
@@ -1582,7 +1719,7 @@ fun PlayerSessionHost(
                     lockToPreferredManualServer = !autoSelectStream,
                 )
                 if (serversToTry.isEmpty()) {
-                    resolutionState = StreamResolutionState.Error("No streaming servers available for this episode.")
+                    resolutionState = StreamResolutionState.Error(sourceFailure ?: "No streaming servers available for this episode.")
                     return@launch
                 }
 
@@ -1653,7 +1790,7 @@ fun PlayerSessionHost(
                     }
                     resolutionState = StreamResolutionState.Success(foundStream)
                 } else {
-                    resolutionState = StreamResolutionState.Error("Unable to connect to streaming servers on ${activePlugin.name}. Please verify plugin is installed and active.")
+                    resolutionState = StreamResolutionState.Error(sourceFailure ?: "Unable to connect to streaming servers on ${activePlugin.name}. Please verify plugin is installed and active.")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1736,7 +1873,7 @@ fun PlayerSessionHost(
         // The failed server's cached stream is a dead link: forget it so the next attempt
         // re-extracts a fresh stream instead of replaying the expired one.
         if (!failedSourceId.isNullOrBlank()) {
-            val videoPlugins = PluginManager.plugins.value.filter { it.isVideoPlugin }
+            val videoPlugins = PluginManager.sources.value.filter { it.isVideoPlugin }
             val pluginForEpisode = videoPlugins.firstOrNull { it.id == activeSourceId }
                 ?: videoPlugins.firstOrNull { it.isInstalled && it.isEnabled }
                 ?: videoPlugins.firstOrNull()
@@ -1888,7 +2025,6 @@ fun PlayerSessionHost(
         }
     }
 
-    val playbackBridge = remember { PlayerPlaybackBridge() }
     val density = LocalDensity.current.density
     var viewportWidthDp by remember(context) { mutableFloatStateOf(0f) }
     var viewportHeightDp by remember(context) { mutableFloatStateOf(0f) }
@@ -1986,6 +2122,7 @@ fun PlayerSessionHost(
                         }
                     }
                     var videoEffectsDisabledByError by remember(streamUrl) { mutableStateOf(false) }
+                    var streamMimeOverride by remember(streamUrl) { mutableStateOf<String?>(null) }
                     var animeRebuildGeneration by remember(streamUrl) { mutableIntStateOf(0) }
                     var measuredVideoAspectRatio by remember(streamUrl) { mutableFloatStateOf(16f / 9f) }
                     var detectedVideoFrameRate by remember(streamUrl) { mutableFloatStateOf(0f) }
@@ -2003,7 +2140,7 @@ fun PlayerSessionHost(
                         liveRenderState.targetFrameRate = detectedVideoFrameRate
                     }
 
-                    val exoPlayer = remember(streamUrl, anime.id, episode.episodeNumber, animeRebuildGeneration, videoEffectsDisabledByError) {
+                    val exoPlayer = remember(streamUrl, stream.extensionHeaders, anime.id, episode.episodeNumber, animeRebuildGeneration, videoEffectsDisabledByError, streamMimeOverride) {
                         // Drop any TrackGroup reference captured from a previous ExoPlayer instance.
                         pendingVideoTrackSelection = null
                         val validSourceSubtitles = filterPlayableSourceSubtitles(stream.subtitles)
@@ -2033,7 +2170,7 @@ fun PlayerSessionHost(
                             // (instant start, no network) with the original referer for any gaps.
                             DownloadEngine.playbackDataSourceFactory(streamUrl, stream.referer)
                         } else {
-                            buildRoutedMediaDataSourceFactory(context, stream.referer)
+                            buildRoutedMediaDataSourceFactory(context, stream.referer, stream.extensionHeaders)
                         }
                         val mediaSourceFactory = DefaultMediaSourceFactory(context)
                             .setDataSourceFactory(dataSourceFactory)
@@ -2126,10 +2263,14 @@ fun PlayerSessionHost(
                             .setLoadControl(loadControl)
                             .setBandwidthMeter(bandwidthMeter)
                             .setTrackSelector(trackSelector)
-                            .setMediaSourceFactory(mediaSourceFactory)
+                            .setMediaSourceFactory(com.kanime.app.ui.player.ExtensionAudioSourceFactory(
+                                mediaSourceFactory, streamUrl,
+                                if (playingOfflineDownload == null) stream.audioTracks else emptyList()
+                            ))
                             .setHandleAudioBecomingNoisy(true)
                             .build().apply {
                                 val streamMimeType = playingOfflineDownload?.request?.mimeType
+                                    ?: streamMimeOverride
                                     ?: detectStreamMimeType(streamUrl, stream.type)
                                 val offlineStreamKeys = playingOfflineDownload?.request?.streamKeys.orEmpty()
 
@@ -2281,6 +2422,18 @@ fun PlayerSessionHost(
                                         ) {
                                             CatalogConfig.setAudioPassthroughEnabled(false)
                                             aspectRatioToastMessage = "Dolby passthrough not supported on this output — decoding on device"
+                                            return
+                                        }
+
+                                        if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                                            playingOfflineDownload == null &&
+                                            streamMimeOverride == null &&
+                                            detectStreamMimeType(streamUrl, stream.type) != MimeTypes.APPLICATION_M3U8
+                                        ) {
+                                            resumePositionRef.longValue = currentPosition.takeIf { it > 0L }
+                                                ?: resumePositionRef.longValue
+                                            resumePlayWhenReadyRef.value = true
+                                            streamMimeOverride = MimeTypes.APPLICATION_M3U8
                                             return
                                         }
 
@@ -2504,7 +2657,7 @@ fun PlayerSessionHost(
 
                         val updatedMediaItem = MediaItem.Builder()
                             .setUri(Uri.parse(streamUrl))
-                            .setMimeType(detectStreamMimeType(streamUrl, stream.type))
+                            .setMimeType(streamMimeOverride ?: detectStreamMimeType(streamUrl, stream.type))
                             .setSubtitleConfigurations(updatedConfigs)
                             .build()
 
@@ -2617,6 +2770,7 @@ fun PlayerSessionHost(
                         val observer = LifecycleEventObserver { _, event ->
                             when (event) {
                                 Lifecycle.Event.ON_PAUSE -> {
+                                    endPlaybackHold()
                                     val inPipNow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                                         activity?.isInPictureInPictureMode == true
                                     val pausePos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -2969,14 +3123,14 @@ fun PlayerSessionHost(
                                     positionMs = pos,
                                     isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady,
                                     isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
-                                    isUserScrubbing = isUserScrubbing,
+                                    isUserScrubbing = isUserScrubbing || heldPlayback?.direction == PlaybackHold.REWIND,
                                     playbackSpeed = playbackSpeed,
                                 )
                             }
                             val canAutoSkip = !latestWtState.isSessionActive || latestWtState.isHost
-                            if (canAutoSkip && segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
+                            if (canAutoSkip && heldPlayback == null && segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
                                 val segKey = "${segNow.type}_${segNow.startMs}"
-                                if (segKey !in autoSkippedSegmentKeys && pos < segNow.endMs - 1500L) {
+                                if (segKey !in autoSkippedSegmentKeys && pos >= segNow.startMs && pos < segNow.endMs - 1500L) {
                                     autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
                                     pendingUndoSkip = segNow to pos
                                     val target = if (dur > 0L) segNow.endMs.coerceAtMost(dur) else segNow.endMs
@@ -3009,7 +3163,7 @@ fun PlayerSessionHost(
                                 anime = anime,
                                 episodeNumber = episode.episodeNumber,
                                 episodeLengthSec = durationMs / 1000.0,
-                            )
+                            ).withNextEpisode(durationMs, latestOnNextEpisode != null)
                         }
                     }
 
@@ -3078,6 +3232,9 @@ fun PlayerSessionHost(
                     }
 
                     DisposableEffect(exoPlayer) {
+                        if (com.kanime.app.data.anilist.accountsEnabled) {
+                            listTracker[0] = com.kanime.app.data.anilist.PlaybackCompletion(exoPlayer, anime, episode)
+                        }
                         if (com.kanime.app.BuildConfig.WRAPPED) {
                             tracker[0] = com.kanime.app.data.stats.PlaybackTracker(exoPlayer, anime, episode.episodeNumber)
                         }
@@ -3099,6 +3256,7 @@ fun PlayerSessionHost(
                         playerView.onResume()
                         onDispose {
                             exoPlayer.removeListener(cueFilter)
+                            if (heldPlayback?.player === exoPlayer) endPlaybackHold()
                             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val dur = exoPlayer.duration.coerceAtLeast(0L)
                             if (pos > 0L) resumePositionRef.longValue = pos
@@ -3114,6 +3272,8 @@ fun PlayerSessionHost(
                             }
                             tracker[0]?.close()
                             tracker[0] = null
+                            listTracker[0]?.close()
+                            listTracker[0] = null
                             exoPlayer.release()
                         }
                     }
@@ -3202,6 +3362,13 @@ fun PlayerSessionHost(
 
                     fun skipSegmentTo(seg: SkipSegment) {
                         val maxDur = exoPlayer.duration.coerceAtLeast(0L)
+                        val canAdvance = !latestWtState.isSessionActive || latestWtState.isHost
+                        if (seg.label == NEXT_EPISODE_LABEL && canAdvance && !autoPlayTriggered.value) {
+                            autoPlayTriggered.value = true
+                            latestOnSaveProgress?.invoke(maxDur, maxDur)
+                            latestOnNextEpisode?.invoke()
+                            return
+                        }
                         val target = if (maxDur > 0L) seg.endMs.coerceAtMost(maxDur) else seg.endMs
                         exoPlayer.seekTo(target)
                         livePositionRef.set(target)
@@ -3485,9 +3652,8 @@ fun PlayerSessionHost(
                     val roomSpeed = latestWtState.activeRoom?.playbackSpeed
                     if (roomSpeed != null && kotlin.math.abs(cmd.speed - roomSpeed) <= 0.001f) {
                         wtNudgedSpeed = null
-                        if (kotlin.math.abs(playbackSpeed - cmd.speed) > 0.001f) {
-                            playbackSpeed = cmd.speed
-                        }
+                        endPlaybackHold()
+                        preferredSpeed = cmd.speed
                     } else {
                         wtNudgedSpeed = cmd.speed
                     }
@@ -3570,6 +3736,7 @@ fun PlayerSessionHost(
                     onForward10 = { handleUserDoubleTapSeek(+10) },
                     onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
                     onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
+                    onSpeedLongPress = ::handleSpeedLongPress,
                     onSeekTo = { targetMs -> handleUserSeekTo(targetMs) },
                     onRetryClick = { retryPlaybackStream() },
                     onSwitchSourceClick = { showSourceSheet = true },
@@ -3773,6 +3940,7 @@ fun PlayerSessionHost(
                                     onToggleControls = { showControls = !showControls },
                                     onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
                                     onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
+                                    onSpeedLongPress = ::handleSpeedLongPress,
                                     onPlayPauseToggle = { handleUserPlayPauseToggle() },
                                     onRewind10 = { handleUserDoubleTapSeek(-10) },
                                     onForward10 = { handleUserDoubleTapSeek(+10) },
@@ -4003,9 +4171,10 @@ fun PlayerSessionHost(
                                     val matchingServers = availableServers
                                         .filter { it.type.equals(selectedAudioType, ignoreCase = true) }
                                         .ifEmpty { availableServers }
-                                        .sortedByDescending { VideoQualitySelector.serverQualityRank(it) }
+                                        .sortedWith(compareByDescending<PluginServer> { VideoQualitySelector.streamHeight(it.name) ?: 0 }
+                                            .thenByDescending { VideoQualitySelector.serverQualityRank(it) })
                                         .distinctBy { it.name }
-                                        .take(6)
+                                        .take(10)
 
                                     val list = mutableListOf<LandscapePillOption>()
                                     if (embeddedVideoTracks.size >= 2) {
@@ -4030,7 +4199,7 @@ fun PlayerSessionHost(
                                             list.add(
                                                 LandscapePillOption(
                                                     id = "srv:${srv.sourceId}",
-                                                    label = srv.name,
+                                                    label = VideoQualitySelector.shortServerLabel(srv.name),
                                                     isSelected = selectedServer?.sourceId == srv.sourceId
                                                 )
                                             )
@@ -4047,7 +4216,7 @@ fun PlayerSessionHost(
                                             list.add(
                                                 LandscapePillOption(
                                                     id = "srv:${srv.sourceId}",
-                                                    label = srv.name,
+                                                    label = VideoQualitySelector.shortServerLabel(srv.name),
                                                     isSelected = selectedServer?.sourceId == srv.sourceId
                                                 )
                                             )
@@ -4248,29 +4417,35 @@ fun PlayerSessionHost(
                                     },
                                     onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
                                     onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
+                                    onSpeedLongPress = ::handleSpeedLongPress,
+                                    onVerticalDragEnd = { gestureType = null },
                                     onVerticalDragStart = { isLeftSide ->
                                         if (isLeftSide) {
                                             gestureType = "brightness"
+                                            val override = activity?.window?.attributes?.screenBrightness ?: -1f
+                                            brightness = if (override >= 0f) override else (android.provider.Settings.System.getInt(
+                                                context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128
+                                            ) / 255f).coerceIn(0.01f, 1f)
                                             gestureLevel = brightness
                                         } else {
                                             gestureType = "volume"
-                                            gestureLevel = volume.toFloat() / maxVolume.toFloat()
+                                            volumeLevel = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
+                                            gestureLevel = volumeLevel
                                         }
                                     },
                                     onVerticalDragDelta = { dragAmount ->
                                         if (gestureType == "brightness") {
-                                            brightness = (brightness - (dragAmount / 350f)).coerceIn(0.01f, 1.0f)
+                                            brightness = (brightness - dragAmount).coerceIn(0.01f, 1f)
                                             gestureLevel = brightness
                                             activity?.window?.attributes = activity.window.attributes.apply {
                                                 screenBrightness = brightness
                                             }
                                         } else if (gestureType == "volume") {
-                                            val step = -(dragAmount / 25f).toInt()
-                                            val newVol = (volume + step).coerceIn(0, maxVolume)
-                                            if (newVol != volume) {
-                                                volume = newVol
-                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0)
-                                                gestureLevel = volume.toFloat() / maxVolume.toFloat()
+                                            volumeLevel = (volumeLevel - dragAmount).coerceIn(0f, 1f)
+                                            val target = (volumeLevel * maxVolume).roundToInt()
+                                            if (target != (gestureLevel * maxVolume).roundToInt()) {
+                                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                                gestureLevel = target.toFloat() / maxVolume
                                             }
                                         }
                                     },
@@ -4399,9 +4574,7 @@ fun PlayerSessionHost(
                                         }
                                     },
                                     onSelectSpeedOption = { spd ->
-                                        playbackSpeed = spd
-                                        wtNudgedSpeed = null
-                                        wtController?.onLocalSpeedChanged(spd)
+                                        setPlayerSpeed(spd)
                                         aspectRatioToastMessage = "Playback Speed: ${spd}x"
                                     },
                                     onSelectAudioOption = { opt ->
@@ -4461,12 +4634,12 @@ fun PlayerSessionHost(
             // FLOATING TOAST OVERLAY (Quality / Aspect Ratio / Sync / Speed)
             // ══════════════════════════════════════════════════════════════
             AnimatedVisibility(
-                visible = !effectiveInPip && aspectRatioToastMessage != null,
+                visible = !effectiveInPip && (heldPlayback != null || aspectRatioToastMessage != null),
                 enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
                 exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 70.dp)
+                    .padding(top = if (isFullscreenMode && !isLandscape) 148.dp else 70.dp)
                     .zIndex(25f)
             ) {
                 val liquidToast = LocalLiquidGlass.current
@@ -4482,14 +4655,22 @@ fun PlayerSessionHost(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Icon(
-                            Icons.Default.AutoAwesome,
+                            when (heldPlayback?.direction) {
+                                PlaybackHold.FORWARD -> Icons.Default.FastForward
+                                PlaybackHold.REWIND -> Icons.Default.FastRewind
+                                null -> Icons.Default.AutoAwesome
+                            },
                             contentDescription = null,
                             tint = IconTint.AMBER.color,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = aspectRatioToastMessage ?: "",
+                            text = when (heldPlayback?.direction) {
+                                PlaybackHold.FORWARD -> "2× speed"
+                                PlaybackHold.REWIND -> "2× rewind"
+                                null -> aspectRatioToastMessage.orEmpty()
+                            },
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -5075,9 +5256,7 @@ fun PlayerSessionHost(
                         {
                             KanimeTextButton(
                                 onClick = {
-                                    playbackSpeed = 1.0f
-                                    wtNudgedSpeed = null
-                                    wtController?.onLocalSpeedChanged(1.0f)
+                                    setPlayerSpeed(1f)
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
@@ -5096,9 +5275,7 @@ fun PlayerSessionHost(
                         isWide = isWide,
                         playbackSpeed = playbackSpeed,
                         onSelectSpeed = { spd ->
-                            playbackSpeed = spd
-                            wtNudgedSpeed = null
-                            wtController?.onLocalSpeedChanged(spd)
+                            setPlayerSpeed(spd)
                             showSpeedSheet = false
                         }
                     )
@@ -5851,6 +6028,14 @@ private fun BoxScope.SkipSegmentOverlay(
                     style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (current.label != NEXT_EPISODE_LABEL) {
+                    val seconds = current.endMs / 1000
+                    Text(
+                        text = "to ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalContentColor.current.copy(alpha = 0.72f)
+                    )
+                }
             }
         }
     }

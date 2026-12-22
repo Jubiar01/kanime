@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import com.kanime.app.data.anilist.target
+
 import com.kanime.app.ui.theme.liquidPanelGlass
 import com.kanime.app.ui.theme.liquidControlColor
 import com.kanime.app.ui.theme.GlassTone
@@ -140,6 +142,8 @@ import com.kanime.app.data.model.MalTheme
 import com.kanime.app.data.model.MalVideo
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import com.kanime.app.data.plugin.PluginBridge
+import com.kanime.app.data.extension.EXT_PREFIX
+import com.kanime.app.data.extension.extensionTitleCandidates
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.data.repository.AnimeRepository
 import com.kanime.app.ui.components.AnimeDateFormatter
@@ -235,7 +239,7 @@ fun DetailScreen(
         }
     }
 
-    val allPlugins by PluginManager.plugins.collectAsStateWithLifecycle()
+    val allPlugins by PluginManager.sources.collectAsStateWithLifecycle()
     val availablePlugins = remember(allPlugins) { allPlugins.filter { it.isVideoPlugin } }
     val activeSourceId by PluginManager.activeSourceId.collectAsStateWithLifecycle()
 
@@ -382,11 +386,13 @@ fun DetailScreen(
         sourceAvailability = SourceAvailabilityState.Checking(currentPlugin.name)
         try {
             val authority = currentPlugin.providerAuthority
+            var extensionFailure: String? = null
             val fetchedEpisodes = PluginBridge.resolvePluginEpisodesWithRetry(
-                titleCandidates = titleCandidates,
-                findSlug = { title -> PluginBridge.findSlug(context, title, authority = authority) },
-                getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority = authority) },
-                warmUp = { PluginBridge.ping(context, authority = authority) }
+                titleCandidates = extensionTitleCandidates(authority, anime.anilistId, titleCandidates),
+                findSlug = { title -> PluginBridge.findSlug(context, title, authority) { extensionFailure = it } },
+                getEpisodes = { slug -> PluginBridge.getEpisodes(context, slug, authority) { extensionFailure = it } },
+                warmUp = { PluginBridge.ping(context, authority = authority) },
+                retryDelaysMs = if (authority.startsWith(EXT_PREFIX)) emptyList() else listOf(450L, 900L)
             )
 
             if (fetchedEpisodes.isNotEmpty()) {
@@ -421,6 +427,9 @@ fun DetailScreen(
                         verifiedAlts.add(alt)
                         continue
                     }
+                    // Keep other installed sources selectable without searching every language
+                    // in every installed extension factory on a single failed lookup.
+                    if (alt.id.startsWith(EXT_PREFIX)) continue
                     var altFound = false
                     for (candidate in titleCandidates) {
                         val altSlug = PluginBridge.findSlug(context, candidate, authority = alt.providerAuthority)
@@ -436,7 +445,7 @@ fun DetailScreen(
 
                 val unavailState = SourceAvailabilityState.Unavailable(
                     pluginName = currentPlugin.name,
-                    reason = "'${anime.title}' is unavailable on ${currentPlugin.name}.",
+                    reason = extensionFailure ?: "'${anime.title}' is unavailable on ${currentPlugin.name}.",
                     verifiedAlternatives = verifiedAlts,
                     otherInstalledPlugins = otherInstalled
                 )
@@ -633,435 +642,319 @@ fun DetailScreen(
         it.isSessionActive || it.phase is com.kanime.app.data.watchtogether.WatchTogetherPhase.Joining
     })
     DetailScreenContent(
-        anime = anime,
-        allowContinuation = uiState.playingEpisode == null && !inParty,
-        requestedChapter = uiState.continuationChapter,
-        requestChapter = viewModel::requestChapter,
-        displayEpisodes = displayEpisodes,
-        isInWatchlist = isInWatchlist,
-        isLoadingDetails = uiState.isLoadingDetails,
-        isLoadingExtras = uiState.isLoadingExtras,
-        extras = uiState.selectedAnimeExtras,
-        selectedTab = selectedTab,
-        onSelectTab = onSelectTab,
-        onManageManga = { viewModel.openPlugins(manga = true) },
-        sourceAvailability = effectiveSourceAvailability,
-        activeSourceShortName = effectiveSourceShortName,
-        availablePlugins = availablePlugins,
-        activeSourceId = activePlugin?.id.orEmpty(),
-        showSourceSheet = showSourceSheet,
-        onManagePlugins = {
-            showSourceSheet = false
-            viewModel.openPlugins()
-        },
-        onShowSourceSheet = { showSourceSheet = it },
-        showCharacterSheet = uiState.showCharacterSheet,
-        isLoadingCharacter = uiState.isLoadingCharacter,
-        selectedCharacter = uiState.selectedCharacter,
-        selectedCharacterPictures = uiState.selectedCharacterPictures,
-        onBackClick = onBackClick,
-        onRefresh = {
-            if (isOfflineDownloadsOnly) {
-                viewModel.exitOfflineDownloadsMode()
-            } else {
-                viewModel.refreshSelectedAnime()
-                refreshPlugin()
-            }
-        },
-        onToggleWatchlist = {
-            val result = viewModel.toggleWatchlistWithUndo(anime.id)
-            if (result != null) {
-                if (result.isNowSaved) {
+        DetailScreenArgs(
+            anime = anime,
+            allowContinuation = uiState.playingEpisode == null && !inParty,
+            requestedChapter = uiState.continuationChapter,
+            requestChapter = viewModel::requestChapter,
+            displayEpisodes = displayEpisodes,
+            isInWatchlist = isInWatchlist,
+            isLoadingDetails = uiState.isLoadingDetails,
+            isLoadingExtras = uiState.isLoadingExtras,
+            extras = uiState.selectedAnimeExtras,
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
+            onManageManga = { viewModel.openPlugins(manga = true) },
+            sourceAvailability = effectiveSourceAvailability,
+            activeSourceShortName = effectiveSourceShortName,
+            availablePlugins = availablePlugins,
+            activeSourceId = activePlugin?.id.orEmpty(),
+            showSourceSheet = showSourceSheet,
+            onManagePlugins = {
+                showSourceSheet = false
+                viewModel.openPlugins()
+            },
+            onShowSourceSheet = { showSourceSheet = it },
+            showCharacterSheet = uiState.showCharacterSheet,
+            isLoadingCharacter = uiState.isLoadingCharacter,
+            selectedCharacter = uiState.selectedCharacter,
+            selectedCharacterPictures = uiState.selectedCharacterPictures,
+            onBackClick = onBackClick,
+            onRefresh = {
+                if (isOfflineDownloadsOnly) {
+                    viewModel.exitOfflineDownloadsMode()
+                } else {
+                    viewModel.refreshSelectedAnime()
+                    refreshPlugin()
+                }
+            },
+            onToggleWatchlist = {
+                val result = viewModel.toggleWatchlistWithUndo(anime.id)
+                if (result != null) {
+                    if (result.isNowSaved) {
+                        showFeedback(
+                            message = context.getString(R.string.snackbar_saved_watchlist, result.anime.title),
+                            actionLabel = context.getString(R.string.action_view_library),
+                            onAction = { viewModel.openSavedWatchlist() }
+                        )
+                    } else {
+                        showFeedback(
+                            message = context.getString(R.string.snackbar_removed_watchlist, result.anime.title),
+                            actionLabel = context.getString(R.string.action_undo),
+                            onAction = { viewModel.restoreWatchlistItem(result.anime, result.previousIndex) }
+                        )
+                    }
+                }
+            },
+            onPlayEpisode = { ep -> viewModel.playEpisode(animeForPlayback, ep) },
+            onOpenHistory = viewModel::openWatchHistory,
+            onSwitchPlugin = { plugin ->
+                if (!plugin.isInstalled) {
                     showFeedback(
-                        message = context.getString(R.string.snackbar_saved_watchlist, result.anime.title),
-                        actionLabel = context.getString(R.string.action_view_library),
-                        onAction = { viewModel.openSavedWatchlist() }
+                        message = context.getString(R.string.plugins_msg_not_installed, plugin.name),
+                        actionLabel = context.getString(R.string.action_open_plugins),
+                        onAction = { viewModel.openPlugins() }
+                    )
+                } else if (!plugin.isEnabled) {
+                    showFeedback(
+                        message = context.getString(R.string.plugins_msg_disabled, plugin.name),
+                        actionLabel = context.getString(R.string.action_open_plugins),
+                        onAction = { viewModel.openPlugins() }
                     )
                 } else {
-                    showFeedback(
-                        message = context.getString(R.string.snackbar_removed_watchlist, result.anime.title),
-                        actionLabel = context.getString(R.string.action_undo),
-                        onAction = { viewModel.restoreWatchlistItem(result.anime, result.previousIndex) }
-                    )
+                    PluginManager.setActiveSource(plugin.id)
+                    showSourceSheet = false
+                    showFeedback(context.getString(R.string.plugins_msg_source_switched, plugin.name))
                 }
-            }
-        },
-        onPlayEpisode = { ep -> viewModel.playEpisode(animeForPlayback, ep) },
-        onOpenHistory = viewModel::openWatchHistory,
-        onSwitchPlugin = { plugin ->
-            if (!plugin.isInstalled) {
-                showFeedback(
-                    message = context.getString(R.string.plugins_msg_not_installed, plugin.name),
-                    actionLabel = context.getString(R.string.action_open_plugins),
-                    onAction = { viewModel.openPlugins() }
-                )
-            } else if (!plugin.isEnabled) {
-                showFeedback(
-                    message = context.getString(R.string.plugins_msg_disabled, plugin.name),
-                    actionLabel = context.getString(R.string.action_open_plugins),
-                    onAction = { viewModel.openPlugins() }
-                )
-            } else {
-                PluginManager.setActiveSource(plugin.id)
-                showSourceSheet = false
-                showFeedback(context.getString(R.string.plugins_msg_source_switched, plugin.name))
-            }
-        },
-        onOpenCharacter = { viewModel.openCharacter(it) },
-        onCloseCharacter = { viewModel.closeCharacter() },
-        onOpenAnimeByMalId = { malId, title, image ->
-            viewModel.closeCharacter()
-            viewModel.openAnimeByMalId(malId, title, image)
-        },
-        onOpenExternalUrl = { url -> openExternalUrl(context, url) },
-        onShare = {
-            val link = anime.malId?.let { "https://myanimelist.net/anime/$it" }
-            val text = listOfNotNull(anime.title, link).joinToString("\n")
-            try {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, text)
+            },
+            onOpenCharacter = { viewModel.openCharacter(it) },
+            onCloseCharacter = { viewModel.closeCharacter() },
+            onOpenAnimeByMalId = { malId, title, image ->
+                viewModel.closeCharacter()
+                viewModel.openAnimeByMalId(malId, title, image)
+            },
+            onOpenExternalUrl = { url -> openExternalUrl(context, url) },
+            onShare = {
+                val link = anime.malId?.let { "https://myanimelist.net/anime/$it" }
+                val text = listOfNotNull(anime.title, link).joinToString("\n")
+                try {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(send, null))
+                } catch (_: Exception) {
                 }
-                context.startActivity(Intent.createChooser(send, null))
-            } catch (_: Exception) {
+            },
+            episodeProgress = episodeProgress,
+            resumeTarget = resumeTarget,
+            downloadForEpisode = { downloadsByEpisode[it] },
+            isDownloadPending = { it in pendingNumbers },
+            onDownloadTap = { ep, download -> handleDownloadTap(ep, download) },
+            onDownloadAllEpisodes = { requestDownloadAllEpisodes() },
+            inlinePlayerSlots = inlinePlayerSlots,
+            isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+            downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+            onViewAllEpisodes = { viewModel.exitOfflineDownloadsMode() },
+            onCountdownElapsed = {
+                viewModel.refreshNextAiringForSelected()
+                refreshPlugin()
             }
-        },
-        episodeProgress = episodeProgress,
-        resumeTarget = resumeTarget,
-        downloadForEpisode = { downloadsByEpisode[it] },
-        isDownloadPending = { it in pendingNumbers },
-        onDownloadTap = { ep, download -> handleDownloadTap(ep, download) },
-        onDownloadAllEpisodes = { requestDownloadAllEpisodes() },
-        inlinePlayerSlots = inlinePlayerSlots,
-        isOfflineDownloadsOnly = isOfflineDownloadsOnly,
-        downloadedFallbackEpisodes = downloadedFallbackEpisodes,
-        onViewAllEpisodes = { viewModel.exitOfflineDownloadsMode() },
-        onCountdownElapsed = {
-            viewModel.refreshNextAiringForSelected()
-            refreshPlugin()
-        }
+        )
     )
 }
 
+internal class DetailScreenArgs(
+    val anime: Anime,
+    val displayEpisodes: List<Episode>,
+    val isInWatchlist: Boolean,
+    val isLoadingDetails: Boolean,
+    val isLoadingExtras: Boolean,
+    val extras: AnimeExtras,
+    val selectedTab: Int,
+    val onSelectTab: (Int) -> Unit,
+    val sourceAvailability: SourceAvailabilityState,
+    val activeSourceShortName: String,
+    val availablePlugins: List<AnimeSourcePlugin>,
+    val activeSourceId: String,
+    val showSourceSheet: Boolean,
+    val onShowSourceSheet: (Boolean) -> Unit,
+    val showCharacterSheet: Boolean,
+    val isLoadingCharacter: Boolean,
+    val selectedCharacter: MalCharacterDetails?,
+    val selectedCharacterPictures: List<MalPicture>,
+    val onBackClick: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onToggleWatchlist: () -> Unit,
+    val onPlayEpisode: (Episode) -> Unit,
+    val onSwitchPlugin: (AnimeSourcePlugin) -> Unit,
+    val onOpenCharacter: (Int) -> Unit,
+    val onCloseCharacter: () -> Unit,
+    val onOpenAnimeByMalId: (Int, String, String?) -> Unit,
+    val onOpenExternalUrl: (String) -> Unit,
+    val onShare: () -> Unit = {},
+    val onOpenHistory: (() -> Unit)? = null,
+    val episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
+    val resumeTarget: ResumeTarget? = null,
+    val downloadForEpisode: (Int) -> Download? = { null },
+    val isDownloadPending: (Int) -> Boolean = { false },
+    val onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
+    val onDownloadAllEpisodes: () -> Unit = {},
+    val onCountdownElapsed: () -> Unit = {},
+    val inlinePlayerSlots: InlinePlayerSlots? = null,
+    val isOfflineDownloadsOnly: Boolean = false,
+    val downloadedFallbackEpisodes: List<Episode> = emptyList(),
+    val onViewAllEpisodes: () -> Unit = {},
+    val onManageManga: () -> Unit = {},
+    val onManagePlugins: () -> Unit = {},
+    val requestedChapter: String? = null,
+    val allowContinuation: Boolean = true,
+    val requestChapter: (String?) -> Unit = {}
+)
+
 @Composable
-internal fun DetailScreenContent(
-    anime: Anime,
-    displayEpisodes: List<Episode>,
-    isInWatchlist: Boolean,
-    isLoadingDetails: Boolean,
-    isLoadingExtras: Boolean,
-    extras: AnimeExtras,
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    sourceAvailability: SourceAvailabilityState,
-    activeSourceShortName: String,
-    availablePlugins: List<AnimeSourcePlugin>,
-    activeSourceId: String,
-    showSourceSheet: Boolean,
-    onShowSourceSheet: (Boolean) -> Unit,
-    showCharacterSheet: Boolean,
-    isLoadingCharacter: Boolean,
-    selectedCharacter: MalCharacterDetails?,
-    selectedCharacterPictures: List<MalPicture>,
-    onBackClick: () -> Unit,
-    onRefresh: () -> Unit,
-    onToggleWatchlist: () -> Unit,
-    onPlayEpisode: (Episode) -> Unit,
-    onSwitchPlugin: (AnimeSourcePlugin) -> Unit,
-    onOpenCharacter: (Int) -> Unit,
-    onCloseCharacter: () -> Unit,
-    onOpenAnimeByMalId: (Int, String, String?) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
-    onShare: () -> Unit = {},
-    onOpenHistory: (() -> Unit)? = null,
-    episodeProgress: Map<Int, EpisodeProgress> = emptyMap(),
-    resumeTarget: ResumeTarget? = null,
-    downloadForEpisode: (Int) -> Download? = { null },
-    isDownloadPending: (Int) -> Boolean = { false },
-    onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
-    onDownloadAllEpisodes: () -> Unit = {},
-    onCountdownElapsed: () -> Unit = {},
-    inlinePlayerSlots: InlinePlayerSlots? = null,
-    isOfflineDownloadsOnly: Boolean = false,
-    downloadedFallbackEpisodes: List<Episode> = emptyList(),
-    onViewAllEpisodes: () -> Unit = {},
-    onManageManga: () -> Unit = {},
-    onManagePlugins: () -> Unit = {},
-    requestedChapter: String? = null,
-    allowContinuation: Boolean = true,
-    requestChapter: (String?) -> Unit = {}
-) {
-    val windowSize = LocalWindowSizeClass.current
-    val lowPowerDevice = LocalLowPowerDevice.current
-    var isSynopsisExpanded by remember(anime.id) { mutableStateOf(false) }
-    val compactListState = rememberLazyListState()
-    val splitPane = windowSize.useTwoPaneDetail || (inlinePlayerSlots != null && windowSize.isLandscape)
-    val episodeListState = if (splitPane) rememberLazyListState() else compactListState
-    LaunchedEffect(anime.id, splitPane) { episodeListState.scrollToItem(0) }
-    val topBarScrimAlpha = remember(compactListState) {
-        derivedStateOf {
-            if (compactListState.firstVisibleItemIndex > 0) 0.92f
-            else (compactListState.firstVisibleItemScrollOffset / 360f).coerceIn(0f, 0.92f)
-        }
-    }
-    val topBarBgColor = MaterialTheme.colorScheme.background
-    var mangaRefresh by remember(anime.id) { mutableIntStateOf(0) }
-    val refreshTab: () -> Unit = if (selectedTab == 1 && !isOfflineDownloadsOnly) {
-        { mangaRefresh++ }
-    } else onRefresh
-    val mangaItems = storyItems(anime, displayEpisodes, selectedTab, requestedChapter, requestChapter,
-        onSelectTab, allowContinuation && inlinePlayerSlots == null) { pending ->
-        key(mangaRefresh) {
-            mangaTabItems(anime, isOfflineDownloadsOnly, onViewAllEpisodes, onManageManga, mangaRefresh > 0,
-                pending = pending, consume = { requestChapter(null) }) {
-                inlinePlayerSlots?.pauseForReading?.invoke()
+internal fun DetailScreenContent(args: DetailScreenArgs) {
+    with(args) {
+        val windowSize = LocalWindowSizeClass.current
+        val lowPowerDevice = LocalLowPowerDevice.current
+        var isSynopsisExpanded by remember(anime.id) { mutableStateOf(false) }
+        val compactListState = rememberLazyListState()
+        val splitPane = windowSize.useTwoPaneDetail || (inlinePlayerSlots != null && windowSize.isLandscape)
+        val episodeListState = if (splitPane) rememberLazyListState() else compactListState
+        LaunchedEffect(anime.id, splitPane) { episodeListState.scrollToItem(0) }
+        val topBarScrimAlpha = remember(compactListState) {
+            derivedStateOf {
+                if (compactListState.firstVisibleItemIndex > 0) 0.92f
+                else (compactListState.firstVisibleItemScrollOffset / 360f).coerceIn(0f, 0.92f)
             }
         }
-    }
-    val playingEpisodeNumber = inlinePlayerSlots?.playingEpisodeNumber
-    var selectedEpisode by remember(anime.id) { mutableStateOf<Episode?>(null) }
-    val episodePageSize = if (lowPowerDevice) 40 else 60
-    val activeEpisodeIndex = remember(displayEpisodes, playingEpisodeNumber, resumeTarget) {
-        val targetEp = playingEpisodeNumber ?: resumeTarget?.episode?.episodeNumber
-        if (targetEp != null) displayEpisodes.indexOfFirst { it.episodeNumber == targetEp } else -1
-    }
-    var episodeWindowLimit by remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
-        val initial = if (displayEpisodes.size <= episodePageSize) {
-            displayEpisodes.size
-        } else {
-            val activeFloor = if (activeEpisodeIndex >= 0) activeEpisodeIndex + 20 else episodePageSize
-            maxOf(episodePageSize, activeFloor).coerceAtMost(displayEpisodes.size)
+        val topBarBgColor = MaterialTheme.colorScheme.background
+        var mangaRefresh by remember(anime.id) { mutableIntStateOf(0) }
+        val refreshTab: () -> Unit = if (selectedTab == 1 && !isOfflineDownloadsOnly) {
+            { mangaRefresh++ }
+        } else onRefresh
+        val mangaItems = storyItems(anime, displayEpisodes, selectedTab, requestedChapter, requestChapter,
+            onSelectTab, allowContinuation && inlinePlayerSlots == null) { pending ->
+            key(mangaRefresh) {
+                mangaTabItems(anime, isOfflineDownloadsOnly, onViewAllEpisodes, onManageManga, mangaRefresh > 0,
+                    pending = pending, consume = { requestChapter(null) }) {
+                    inlinePlayerSlots?.pauseForReading?.invoke()
+                }
+            }
         }
-        mutableIntStateOf(initial)
-    }
-    val loadMoreEpisodes: () -> Unit = remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
-        {
-            episodeWindowLimit = (episodeWindowLimit + episodePageSize).coerceAtMost(displayEpisodes.size)
+        val trackingEpisodes = when (sourceAvailability) {
+            is SourceAvailabilityState.Available -> displayEpisodes
+            is SourceAvailabilityState.Checking -> emptyList()
+            else -> downloadedFallbackEpisodes
         }
-    }
-    // Only observe the list that is on screen, and emit on crossing the prefetch threshold.
-    LaunchedEffect(episodeListState, selectedTab, loadMoreEpisodes) {
-        if (selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
-        snapshotFlow {
-            val info = episodeListState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            last >= 0 && last >= info.totalItemsCount - 6
-        }.collect { nearEnd ->
-            if (nearEnd && episodeWindowLimit < displayEpisodes.size) loadMoreEpisodes()
+        val aniList = rememberAniListProgress(anime.target(), trackingEpisodes)
+        val playTarget = aniList?.playTarget(resumeTarget, episodeProgress) ?: resumeTarget
+        val playingEpisodeNumber = inlinePlayerSlots?.playingEpisodeNumber
+        var selectedEpisode by remember(anime.id) { mutableStateOf<Episode?>(null) }
+        val episodePageSize = if (lowPowerDevice) 40 else 60
+        val activeEpisodeIndex = remember(displayEpisodes, playingEpisodeNumber, playTarget) {
+            val targetEp = playingEpisodeNumber ?: playTarget?.episode?.episodeNumber
+            if (targetEp != null) displayEpisodes.indexOfFirst { it.episodeNumber == targetEp } else -1
         }
-    }
+        var episodeWindowLimit by remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
+            val initial = if (displayEpisodes.size <= episodePageSize) {
+                displayEpisodes.size
+            } else {
+                val activeFloor = if (activeEpisodeIndex >= 0) activeEpisodeIndex + 20 else episodePageSize
+                maxOf(episodePageSize, activeFloor).coerceAtMost(displayEpisodes.size)
+            }
+            mutableIntStateOf(initial)
+        }
+        // AniList may finish restoring after the initial episode window is created.
+        LaunchedEffect(activeEpisodeIndex, displayEpisodes.size) {
+            if (activeEpisodeIndex >= episodeWindowLimit) {
+                episodeWindowLimit = (activeEpisodeIndex + 20).coerceAtMost(displayEpisodes.size)
+            }
+        }
+        val loadMoreEpisodes: () -> Unit = remember(anime.id, activeSourceId, displayEpisodes.size, episodePageSize) {
+            {
+                episodeWindowLimit = (episodeWindowLimit + episodePageSize).coerceAtMost(displayEpisodes.size)
+            }
+        }
+        // Only observe the list that is on screen, and emit on crossing the prefetch threshold.
+        LaunchedEffect(episodeListState, selectedTab, loadMoreEpisodes) {
+            if (selectedTab != 0 || displayEpisodes.size <= episodePageSize) return@LaunchedEffect
+            snapshotFlow {
+                val info = episodeListState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                last >= 0 && last >= info.totalItemsCount - 6
+            }.collect { nearEnd ->
+                if (nearEnd && episodeWindowLimit < displayEpisodes.size) loadMoreEpisodes()
+            }
+        }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (windowSize.useTwoPaneDetail) {
-            // Two-pane Detail layout for foldables & tablets: Left (player/poster + info) | Right (tabs + episodes)
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .displayCutoutPadding()
-                    .padding(top = 64.dp, start = KanimeSpacing.xl, end = KanimeSpacing.xl),
-                horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xl)
-            ) {
-                Column(
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (windowSize.useTwoPaneDetail) {
+                // Two-pane Detail layout for foldables & tablets: Left (player/poster + info) | Right (tabs + episodes)
+                Row(
                     modifier = Modifier
-                        .weight(if (inlinePlayerSlots != null) 0.44f else 0.42f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(top = 64.dp, start = KanimeSpacing.xl, end = KanimeSpacing.xl),
+                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.xl)
                 ) {
-                    if (inlinePlayerSlots != null) {
-                        inlinePlayerSlots.viewport(
-                            Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f)
-                                .clip(MaterialTheme.shapes.extraLarge)
-                        )
-                    }
-
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .navigationBarsPadding()
-                            .padding(bottom = KanimeSpacing.xl),
+                            .weight(if (inlinePlayerSlots != null) 0.44f else 0.42f)
+                            .fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
                     ) {
                         if (inlinePlayerSlots != null) {
-                            inlinePlayerSlots.controlsBar()
-                        } else {
-                            DetailBackdropCard(anime = anime, height = 220.dp)
+                            inlinePlayerSlots.viewport(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(MaterialTheme.shapes.extraLarge)
+                            )
                         }
-                        DetailHeroMetaAndActions(
-                            anime = anime,
-                            displayEpisodes = displayEpisodes,
-                            isInWatchlist = isInWatchlist,
-                            isLoadingDetails = isLoadingDetails,
-                            isSynopsisExpanded = isSynopsisExpanded,
-                            onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
-                            sourceAvailability = sourceAvailability,
-                            activeSourceShortName = activeSourceShortName,
-                            onToggleWatchlist = onToggleWatchlist,
-                            onOpenSourceSheet = { onShowSourceSheet(true) },
-                            resumeTarget = resumeTarget,
-                            onPlayFirst = { (resumeTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
-                            onSwitchPlugin = onSwitchPlugin
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(if (inlinePlayerSlots != null) 0.56f else 0.58f)
-                        .fillMaxHeight()
-                ) {
-                    DetailTabBar(
-                        selectedTab = selectedTab,
-                        onSelectTab = onSelectTab
-                    )
-                    Spacer(modifier = Modifier.height(KanimeSpacing.md))
-                    LazyColumn(
-                        state = episodeListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 48.dp),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                    ) {
-                        detailTabItems(
-                            mangaItems = mangaItems,
-                            selectedTab = selectedTab,
-                            anime = anime,
-                            displayEpisodes = displayEpisodes,
-                            sourceAvailability = sourceAvailability,
-                            activeSourceShortName = activeSourceShortName,
-                            isLoadingExtras = isLoadingExtras,
-                            extras = extras,
-                            onPlayEpisode = onPlayEpisode,
-                            onEpisodeLongClick = { selectedEpisode = it },
-                            onSwitchPlugin = onSwitchPlugin,
-                            onOpenSourceSheet = { onShowSourceSheet(true) },
-                            onOpenCharacter = onOpenCharacter,
-                            onOpenAnimeByMalId = onOpenAnimeByMalId,
-                            onOpenExternalUrl = onOpenExternalUrl,
-                            episodeProgress = episodeProgress,
-                            downloadForEpisode = downloadForEpisode,
-                            isDownloadPending = isDownloadPending,
-                            onDownloadTap = onDownloadTap,
-                            onDownloadAllEpisodes = onDownloadAllEpisodes,
-                            onCountdownElapsed = onCountdownElapsed,
-                            horizontalPadding = 0.dp,
-                            playingEpisodeNumber = playingEpisodeNumber,
-                            episodeWindowLimit = episodeWindowLimit,
-                            onLoadMoreEpisodes = loadMoreEpisodes,
-                            isOfflineDownloadsOnly = isOfflineDownloadsOnly,
-                            downloadedFallbackEpisodes = downloadedFallbackEpisodes,
-                            onViewAllEpisodes = onViewAllEpisodes
-                        )
-                    }
-                }
-            }
-        } else if (inlinePlayerSlots != null && windowSize.isLandscape) {
-            // Compact landscape phone inline layout: keep side-by-side 16:9 player + tabs without forcing fullscreen
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .displayCutoutPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
-            ) {
-                val maxVideoHeight = (maxHeight * 0.62f).coerceAtLeast(150.dp)
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(0.48f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-                    ) {
-                        inlinePlayerSlots.viewport(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = maxVideoHeight)
-                                .aspectRatio(16f / 9f)
-                                .clip(MaterialTheme.shapes.large)
-                        )
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                                .verticalScroll(rememberScrollState())
+                                .navigationBarsPadding()
+                                .padding(bottom = KanimeSpacing.xl),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = stringResource(R.string.action_back),
-                                        tint = IconTint.GREEN.color
-                                    )
-                                }
-                                Text(
-                                    text = anime.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = stringResource(R.string.action_refresh),
-                                        tint = IconTint.TEAL.color,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                        contentDescription = stringResource(R.string.cd_watchlist),
-                                        tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                KanimeIconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Share,
-                                        contentDescription = stringResource(R.string.action_share),
-                                        tint = IconTint.BLUE.color,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            if (inlinePlayerSlots != null) {
+                                inlinePlayerSlots.controlsBar()
+                            } else {
+                                DetailBackdropCard(anime = anime, height = 220.dp)
                             }
-                            inlinePlayerSlots.controlsBar()
+                            DetailHeroMetaAndActions(
+                                anime = anime,
+                                displayEpisodes = displayEpisodes,
+                                isInWatchlist = isInWatchlist,
+                                isLoadingDetails = isLoadingDetails,
+                                isSynopsisExpanded = isSynopsisExpanded,
+                                onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
+                                sourceAvailability = sourceAvailability,
+                                activeSourceShortName = activeSourceShortName,
+                                onToggleWatchlist = onToggleWatchlist,
+                                onOpenSourceSheet = { onShowSourceSheet(true) },
+                                resumeTarget = playTarget,
+                                onPlayFirst = { (playTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
+                                onSwitchPlugin = onSwitchPlugin
+                            )
                         }
                     }
 
                     Column(
                         modifier = Modifier
-                            .weight(0.52f)
+                            .weight(if (inlinePlayerSlots != null) 0.56f else 0.58f)
                             .fillMaxHeight()
                     ) {
                         DetailTabBar(
                             selectedTab = selectedTab,
                             onSelectTab = onSelectTab
                         )
-                        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
+                        Spacer(modifier = Modifier.height(KanimeSpacing.md))
                         LazyColumn(
                             state = episodeListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 32.dp),
+                            contentPadding = PaddingValues(bottom = 48.dp),
                             verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                         ) {
                             detailTabItems(
                                 mangaItems = mangaItems,
+                                aniList = aniList,
                                 selectedTab = selectedTab,
                                 anime = anime,
                                 displayEpisodes = displayEpisodes,
@@ -1093,111 +986,331 @@ internal fun DetailScreenContent(
                         }
                     }
                 }
-            }
-        } else if (inlinePlayerSlots != null) {
-            // Compact portrait phone inline layout: pinned 16:9 docked player above scrollable details & tabs
-            val compactHorizontalPad = windowSize.horizontalPadding
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .navigationBarsPadding()
-            ) {
-                Box(
+            } else if (inlinePlayerSlots != null && windowSize.isLandscape) {
+                // Compact landscape phone inline layout: keep side-by-side 16:9 player + tabs without forcing fullscreen
+                BoxWithConstraints(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
+                        .fillMaxSize()
                         .statusBarsPadding()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .displayCutoutPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
                 ) {
-                    inlinePlayerSlots.viewport(
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                    )
-                }
-
-                LazyColumn(
-                    state = compactListState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = 48.dp)
-                ) {
-                    item(key = "inline_hero", contentType = "inline_hero") {
+                    val maxVideoHeight = (maxHeight * 0.62f).coerceAtLeast(150.dp)
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+                    ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = compactHorizontalPad, vertical = KanimeSpacing.md),
-                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                                .weight(0.48f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                         ) {
-                            inlinePlayerSlots.controlsBar()
+                            inlinePlayerSlots.viewport(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = maxVideoHeight)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(MaterialTheme.shapes.large)
+                            )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
                             ) {
-                                KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = stringResource(R.string.action_back),
-                                        tint = IconTint.GREEN.color
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = stringResource(R.string.action_back),
+                                            tint = IconTint.GREEN.color
+                                        )
+                                    }
+                                    Text(
+                                        text = anime.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = stringResource(R.string.action_refresh),
+                                            tint = IconTint.TEAL.color,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                            contentDescription = stringResource(R.string.cd_watchlist),
+                                            tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = stringResource(R.string.action_share),
+                                            tint = IconTint.BLUE.color,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = anime.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(38.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = stringResource(R.string.action_refresh),
-                                        tint = IconTint.TEAL.color,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
-                                    Icon(
-                                        imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                        contentDescription = stringResource(R.string.cd_watchlist),
-                                        tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                KanimeIconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Share,
-                                        contentDescription = stringResource(R.string.action_share),
-                                        tint = IconTint.BLUE.color,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                                inlinePlayerSlots.controlsBar()
                             }
+                        }
 
-                            DetailMetaChips(anime, displayEpisodes)
-                            DetailLoadingBar(isLoadingDetails)
-                            DetailSynopsis(anime, isSynopsisExpanded, { isSynopsisExpanded = !isSynopsisExpanded }, collapsedLines = 2)
-                            DetailGenreRow(anime)
-
+                        Column(
+                            modifier = Modifier
+                                .weight(0.52f)
+                                .fillMaxHeight()
+                        ) {
                             DetailTabBar(
                                 selectedTab = selectedTab,
                                 onSelectTab = onSelectTab
                             )
+                            Spacer(modifier = Modifier.height(KanimeSpacing.sm))
+                            LazyColumn(
+                                state = episodeListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 32.dp),
+                                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
+                            ) {
+                                detailTabItems(
+                                    mangaItems = mangaItems,
+                                    aniList = aniList,
+                                    selectedTab = selectedTab,
+                                    anime = anime,
+                                    displayEpisodes = displayEpisodes,
+                                    sourceAvailability = sourceAvailability,
+                                    activeSourceShortName = activeSourceShortName,
+                                    isLoadingExtras = isLoadingExtras,
+                                    extras = extras,
+                                    onPlayEpisode = onPlayEpisode,
+                                    onEpisodeLongClick = { selectedEpisode = it },
+                                    onSwitchPlugin = onSwitchPlugin,
+                                    onOpenSourceSheet = { onShowSourceSheet(true) },
+                                    onOpenCharacter = onOpenCharacter,
+                                    onOpenAnimeByMalId = onOpenAnimeByMalId,
+                                    onOpenExternalUrl = onOpenExternalUrl,
+                                    episodeProgress = episodeProgress,
+                                    downloadForEpisode = downloadForEpisode,
+                                    isDownloadPending = isDownloadPending,
+                                    onDownloadTap = onDownloadTap,
+                                    onDownloadAllEpisodes = onDownloadAllEpisodes,
+                                    onCountdownElapsed = onCountdownElapsed,
+                                    horizontalPadding = 0.dp,
+                                    playingEpisodeNumber = playingEpisodeNumber,
+                                    episodeWindowLimit = episodeWindowLimit,
+                                    onLoadMoreEpisodes = loadMoreEpisodes,
+                                    isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                                    downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                                    onViewAllEpisodes = onViewAllEpisodes
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (inlinePlayerSlots != null) {
+                // Compact portrait phone inline layout: pinned 16:9 docked player above scrollable details & tabs
+                val compactHorizontalPad = windowSize.horizontalPadding
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .statusBarsPadding()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    ) {
+                        inlinePlayerSlots.viewport(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                        )
+                    }
+
+                    LazyColumn(
+                        state = compactListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 48.dp)
+                    ) {
+                        item(key = "inline_hero", contentType = "inline_hero") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = compactHorizontalPad, vertical = KanimeSpacing.md),
+                                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
+                            ) {
+                                inlinePlayerSlots.controlsBar()
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = stringResource(R.string.action_back),
+                                            tint = IconTint.GREEN.color
+                                        )
+                                    }
+                                    Text(
+                                        text = anime.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = stringResource(R.string.action_refresh),
+                                            tint = IconTint.TEAL.color,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                            contentDescription = stringResource(R.string.cd_watchlist),
+                                            tint = if (isInWatchlist) IconTint.ROSE.color else IconTint.INDIGO.color,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = stringResource(R.string.action_share),
+                                            tint = IconTint.BLUE.color,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                DetailMetaChips(anime, displayEpisodes)
+                                DetailLoadingBar(isLoadingDetails)
+                                DetailSynopsis(anime, isSynopsisExpanded, { isSynopsisExpanded = !isSynopsisExpanded }, collapsedLines = 2)
+                                DetailGenreRow(anime)
+
+                                DetailTabBar(
+                                    selectedTab = selectedTab,
+                                    onSelectTab = onSelectTab
+                                )
+                            }
+                        }
+
+                        detailTabItems(
+                            mangaItems = mangaItems,
+                            aniList = aniList,
+                            selectedTab = selectedTab,
+                            anime = anime,
+                            displayEpisodes = displayEpisodes,
+                            sourceAvailability = sourceAvailability,
+                            activeSourceShortName = activeSourceShortName,
+                            isLoadingExtras = isLoadingExtras,
+                            extras = extras,
+                            onPlayEpisode = onPlayEpisode,
+                            onEpisodeLongClick = { selectedEpisode = it },
+                            onSwitchPlugin = onSwitchPlugin,
+                            onOpenSourceSheet = { onShowSourceSheet(true) },
+                            onOpenCharacter = onOpenCharacter,
+                            onOpenAnimeByMalId = onOpenAnimeByMalId,
+                            onOpenExternalUrl = onOpenExternalUrl,
+                            episodeProgress = episodeProgress,
+                            downloadForEpisode = downloadForEpisode,
+                            isDownloadPending = isDownloadPending,
+                            onDownloadTap = onDownloadTap,
+                            onDownloadAllEpisodes = onDownloadAllEpisodes,
+                            onCountdownElapsed = onCountdownElapsed,
+                            horizontalPadding = compactHorizontalPad,
+                            playingEpisodeNumber = playingEpisodeNumber,
+                            episodeWindowLimit = episodeWindowLimit,
+                            onLoadMoreEpisodes = loadMoreEpisodes,
+                            isOfflineDownloadsOnly = isOfflineDownloadsOnly,
+                            downloadedFallbackEpisodes = downloadedFallbackEpisodes,
+                            onViewAllEpisodes = onViewAllEpisodes
+                        )
+                    }
+                }
+            } else {
+                // Single-column Compact phone or short-landscape layout (no active inline player)
+                val compactHorizontalPad = windowSize.horizontalPadding
+                val compactBackdropHeight = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 220.dp else 320.dp
+                val compactHeroTop = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 116.dp else 196.dp
+                LazyColumn(
+                    state = compactListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 56.dp)
+                ) {
+                    // Backdrop + poster-led hero + tab bar in one item so the poster can overlap the artwork.
+                    item(key = "hero", contentType = "hero") {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            DetailFullBleedBackdrop(
+                                anime = anime,
+                                height = compactBackdropHeight,
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = compactHeroTop)
+                                    .padding(horizontal = compactHorizontalPad),
+                                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
+                            ) {
+                                DetailCompactHero(
+                                    anime = anime,
+                                    displayEpisodes = displayEpisodes,
+                                    isInWatchlist = isInWatchlist,
+                                    isLoadingDetails = isLoadingDetails,
+                                    isSynopsisExpanded = isSynopsisExpanded,
+                                    onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
+                                    sourceAvailability = sourceAvailability,
+                                    activeSourceShortName = activeSourceShortName,
+                                    onToggleWatchlist = onToggleWatchlist,
+                                    onOpenSourceSheet = { onShowSourceSheet(true) },
+                                    resumeTarget = playTarget,
+                                    onPlayFirst = { (playTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
+                                    onSwitchPlugin = onSwitchPlugin
+                                )
+
+                                DetailTabBar(
+                                    selectedTab = selectedTab,
+                                    onSelectTab = onSelectTab
+                                )
+                                Spacer(modifier = Modifier.height(KanimeSpacing.xs))
+                            }
                         }
                     }
 
                     detailTabItems(
                         mangaItems = mangaItems,
+                        aniList = aniList,
                         selectedTab = selectedTab,
                         anime = anime,
                         displayEpisodes = displayEpisodes,
@@ -1228,180 +1341,99 @@ internal fun DetailScreenContent(
                     )
                 }
             }
-        } else {
-            // Single-column Compact phone or short-landscape layout (no active inline player)
-            val compactHorizontalPad = windowSize.horizontalPadding
-            val compactBackdropHeight = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 220.dp else 320.dp
-            val compactHeroTop = if (windowSize.heightSizeClass == KanimeWindowHeightSizeClass.Compact) 116.dp else 196.dp
-            LazyColumn(
-                state = compactListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 56.dp)
-            ) {
-                // Backdrop + poster-led hero + tab bar in one item so the poster can overlap the artwork.
-                item(key = "hero", contentType = "hero") {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        DetailFullBleedBackdrop(
-                            anime = anime,
-                            height = compactBackdropHeight,
-                            modifier = Modifier.align(Alignment.TopCenter)
+
+            if (inlinePlayerSlots == null || windowSize.useTwoPaneDetail) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            val a = topBarScrimAlpha.value
+                            if (a > 0.01f) {
+                                drawRect(color = topBarBgColor.copy(alpha = a))
+                            }
+                        }
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KanimeMediaIconButton(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        onClick = onBackClick
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
+                        KanimeMediaIconButton(
+                            icon = Icons.Default.Refresh,
+                            iconTint = IconTint.TEAL,
+                            contentDescription = stringResource(R.string.action_refresh),
+                            onClick = refreshTab
                         )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = compactHeroTop)
-                                .padding(horizontal = compactHorizontalPad),
-                            verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)
-                        ) {
-                            DetailCompactHero(
-                                anime = anime,
-                                displayEpisodes = displayEpisodes,
-                                isInWatchlist = isInWatchlist,
-                                isLoadingDetails = isLoadingDetails,
-                                isSynopsisExpanded = isSynopsisExpanded,
-                                onToggleSynopsis = { isSynopsisExpanded = !isSynopsisExpanded },
-                                sourceAvailability = sourceAvailability,
-                                activeSourceShortName = activeSourceShortName,
-                                onToggleWatchlist = onToggleWatchlist,
-                                onOpenSourceSheet = { onShowSourceSheet(true) },
-                                resumeTarget = resumeTarget,
-                                onPlayFirst = { (resumeTarget?.episode ?: displayEpisodes.firstOrNull())?.let(onPlayEpisode) },
-                                onSwitchPlugin = onSwitchPlugin
-                            )
-
-                            DetailTabBar(
-                                selectedTab = selectedTab,
-                                onSelectTab = onSelectTab
-                            )
-                            Spacer(modifier = Modifier.height(KanimeSpacing.xs))
-                        }
+                        KanimeMediaIconButton(
+                            icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            iconTint = if (isInWatchlist) IconTint.ROSE else IconTint.INDIGO,
+                            contentDescription = stringResource(R.string.cd_watchlist),
+                            selected = isInWatchlist,
+                            onClick = onToggleWatchlist
+                        )
+                        KanimeMediaIconButton(
+                            icon = Icons.Default.Share,
+                            iconTint = IconTint.BLUE,
+                            contentDescription = stringResource(R.string.action_share),
+                            onClick = onShare
+                        )
                     }
                 }
+            }
 
-                detailTabItems(
-                    mangaItems = mangaItems,
-                    selectedTab = selectedTab,
-                    anime = anime,
-                    displayEpisodes = displayEpisodes,
-                    sourceAvailability = sourceAvailability,
-                    activeSourceShortName = activeSourceShortName,
-                    isLoadingExtras = isLoadingExtras,
-                    extras = extras,
-                    onPlayEpisode = onPlayEpisode,
-                    onEpisodeLongClick = { selectedEpisode = it },
-                    onSwitchPlugin = onSwitchPlugin,
-                    onOpenSourceSheet = { onShowSourceSheet(true) },
-                    onOpenCharacter = onOpenCharacter,
-                    onOpenAnimeByMalId = onOpenAnimeByMalId,
-                    onOpenExternalUrl = onOpenExternalUrl,
-                    episodeProgress = episodeProgress,
-                    downloadForEpisode = downloadForEpisode,
-                    isDownloadPending = isDownloadPending,
-                    onDownloadTap = onDownloadTap,
-                    onDownloadAllEpisodes = onDownloadAllEpisodes,
-                    onCountdownElapsed = onCountdownElapsed,
-                    horizontalPadding = compactHorizontalPad,
-                    playingEpisodeNumber = playingEpisodeNumber,
-                    episodeWindowLimit = episodeWindowLimit,
-                    onLoadMoreEpisodes = loadMoreEpisodes,
-                    isOfflineDownloadsOnly = isOfflineDownloadsOnly,
-                    downloadedFallbackEpisodes = downloadedFallbackEpisodes,
-                    onViewAllEpisodes = onViewAllEpisodes
+            selectedEpisode?.let { ep ->
+                val number = ep.episodeNumber
+                val download = downloadForEpisode(number)
+                val canDownload = !isOfflineDownloadsOnly && !isDownloadPending(number) &&
+                    (download == null || download.state == Download.STATE_FAILED)
+                EpisodeActionsSheet(
+                    animeId = anime.id,
+                    animeTitle = anime.title,
+                    number = number,
+                    title = ep.title,
+                    progress = episodeProgress[number],
+                    onSetCompleted = { WatchHistoryStore.setEpisodeCompleted(anime, ep, it) },
+                    onOpenHistory = onOpenHistory,
+                    onDismiss = { selectedEpisode = null },
+                    onPlayback = if (playingEpisodeNumber == number) null else ({ onPlayEpisode(ep) }),
+                    onDownload = if (canDownload) ({ onDownloadTap(ep, download) }) else null
                 )
             }
-        }
 
-        if (inlinePlayerSlots == null || windowSize.useTwoPaneDetail) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .drawBehind {
-                        val a = topBarScrimAlpha.value
-                        if (a > 0.01f) {
-                            drawRect(color = topBarBgColor.copy(alpha = a))
-                        }
-                    }
-                    .statusBarsPadding()
-                    .displayCutoutPadding()
-                    .padding(horizontal = KanimeSpacing.lg, vertical = KanimeSpacing.sm)
-                    .align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            KanimeBottomSheet(
+                visible = showCharacterSheet,
+                onDismiss = onCloseCharacter
             ) {
-                KanimeMediaIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onBackClick
+                CharacterDetailsSheetBody(
+                    isLoading = isLoadingCharacter,
+                    character = selectedCharacter,
+                    pictures = selectedCharacterPictures,
+                    onDismiss = onCloseCharacter,
+                    onOpenAnime = onOpenAnimeByMalId
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                    KanimeMediaIconButton(
-                        icon = Icons.Default.Refresh,
-                        iconTint = IconTint.TEAL,
-                        contentDescription = stringResource(R.string.action_refresh),
-                        onClick = refreshTab
-                    )
-                    KanimeMediaIconButton(
-                        icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        iconTint = if (isInWatchlist) IconTint.ROSE else IconTint.INDIGO,
-                        contentDescription = stringResource(R.string.cd_watchlist),
-                        selected = isInWatchlist,
-                        onClick = onToggleWatchlist
-                    )
-                    KanimeMediaIconButton(
-                        icon = Icons.Default.Share,
-                        iconTint = IconTint.BLUE,
-                        contentDescription = stringResource(R.string.action_share),
-                        onClick = onShare
-                    )
-                }
             }
-        }
 
-        selectedEpisode?.let { ep ->
-            val number = ep.episodeNumber
-            val download = downloadForEpisode(number)
-            val canDownload = !isOfflineDownloadsOnly && !isDownloadPending(number) &&
-                (download == null || download.state == Download.STATE_FAILED)
-            EpisodeActionsSheet(
-                animeId = anime.id,
-                animeTitle = anime.title,
-                number = number,
-                title = ep.title,
-                progress = episodeProgress[number],
-                onSetCompleted = { WatchHistoryStore.setEpisodeCompleted(anime, ep, it) },
-                onOpenHistory = onOpenHistory,
-                onDismiss = { selectedEpisode = null },
-                onPlayback = if (playingEpisodeNumber == number) null else ({ onPlayEpisode(ep) }),
-                onDownload = if (canDownload) ({ onDownloadTap(ep, download) }) else null
-            )
-        }
-
-        KanimeBottomSheet(
-            visible = showCharacterSheet,
-            onDismiss = onCloseCharacter
-        ) {
-            CharacterDetailsSheetBody(
-                isLoading = isLoadingCharacter,
-                character = selectedCharacter,
-                pictures = selectedCharacterPictures,
-                onDismiss = onCloseCharacter,
-                onOpenAnime = onOpenAnimeByMalId
-            )
-        }
-
-        KanimeBottomSheet(
-            visible = showSourceSheet && !isOfflineDownloadsOnly,
-            onDismiss = { onShowSourceSheet(false) }
-        ) {
-            SourcePickerSheetBody(
-                availablePlugins = availablePlugins,
-                activeSourceId = activeSourceId,
-                sourceAvailability = sourceAvailability,
-                onManagePlugins = onManagePlugins,
-                onSelectPlugin = onSwitchPlugin,
+            KanimeBottomSheet(
+                visible = showSourceSheet && !isOfflineDownloadsOnly,
                 onDismiss = { onShowSourceSheet(false) }
-            )
+            ) {
+                SourcePickerSheetBody(
+                    availablePlugins = availablePlugins,
+                    activeSourceId = activeSourceId,
+                    sourceAvailability = sourceAvailability,
+                    onManagePlugins = onManagePlugins,
+                    onSelectPlugin = onSwitchPlugin,
+                    onDismiss = { onShowSourceSheet(false) }
+                )
+            }
         }
     }
 }
@@ -1897,6 +1929,7 @@ private fun OfflineDownloadsBannerBar(
 
 private fun LazyListScope.detailTabItems(
     mangaItems: LazyListScope.() -> Unit,
+    aniList: AniListEpisodeProgress?,
     selectedTab: Int,
     anime: Anime,
     displayEpisodes: List<Episode>,
@@ -1927,6 +1960,28 @@ private fun LazyListScope.detailTabItems(
 ) {
     // Tab 0: Episodes
     if (selectedTab == 0) {
+        if (com.kanime.app.data.anilist.accountsEnabled) item("anilist_tracking") {
+            val target = anime.target()
+            val padding = Modifier.padding(horizontal = horizontalPadding)
+            val vm = LocalLists.current
+            if (aniList == null || vm == null) {
+                AniListChip(target, padding)
+            } else {
+                val media = aniList.entry.media
+                AniListProgressCard(
+                    tracking = aniList,
+                    checking = sourceAvailability is SourceAvailabilityState.Checking,
+                    offline = isOfflineDownloadsOnly,
+                    playing = playingEpisodeNumber,
+                    onPlay = onPlayEpisode,
+                    onEdit = { vm.open(ListPage.Edit(media, aniList.pending)) },
+                    onExtras = { vm.open(ListPage.Detail(media)) },
+                    onRematch = { vm.open(ListPage.Find(target.copy(id = null, mal = null))) },
+                    onChangeSource = if (isOfflineDownloadsOnly) onViewAllEpisodes else onOpenSourceSheet,
+                    modifier = padding
+                )
+            }
+        }
         mangaItems()
         if (isOfflineDownloadsOnly) {
             item(key = "offline_downloads_banner", contentType = "offline_banner") {
@@ -3131,40 +3186,42 @@ private fun DetailScreenPreview() {
     KAnimeTheme(animateTransition = false) {
         Surface(color = MaterialTheme.colorScheme.background) {
             DetailScreenContent(
-                anime = sample,
-                displayEpisodes = eps,
-                isInWatchlist = true,
-                isLoadingDetails = false,
-                isLoadingExtras = false,
-                extras = AnimeExtras(),
-                selectedTab = 0,
-                onSelectTab = {},
-                sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
-                activeSourceShortName = "KAnikoto",
-                availablePlugins = emptyList(),
-                activeSourceId = "kanikoto",
-                showSourceSheet = false,
-                onShowSourceSheet = {},
-                showCharacterSheet = false,
-                isLoadingCharacter = false,
-                selectedCharacter = null,
-                selectedCharacterPictures = emptyList(),
-                onBackClick = {},
-                onRefresh = {},
-                onToggleWatchlist = {},
-                onPlayEpisode = {},
-                onSwitchPlugin = {},
-                onOpenCharacter = {},
-                onCloseCharacter = {},
-                onOpenAnimeByMalId = { _, _, _ -> },
-                onOpenExternalUrl = {}
+                DetailScreenArgs(
+                    anime = sample,
+                    displayEpisodes = eps,
+                    isInWatchlist = true,
+                    isLoadingDetails = false,
+                    isLoadingExtras = false,
+                    extras = AnimeExtras(),
+                    selectedTab = 0,
+                    onSelectTab = {},
+                    sourceAvailability = SourceAvailabilityState.Available("KAnikoto", eps.size),
+                    activeSourceShortName = "KAnikoto",
+                    availablePlugins = emptyList(),
+                    activeSourceId = "kanikoto",
+                    showSourceSheet = false,
+                    onShowSourceSheet = {},
+                    showCharacterSheet = false,
+                    isLoadingCharacter = false,
+                    selectedCharacter = null,
+                    selectedCharacterPictures = emptyList(),
+                    onBackClick = {},
+                    onRefresh = {},
+                    onToggleWatchlist = {},
+                    onPlayEpisode = {},
+                    onSwitchPlugin = {},
+                    onOpenCharacter = {},
+                    onCloseCharacter = {},
+                    onOpenAnimeByMalId = { _, _, _ -> },
+                    onOpenExternalUrl = {}
+                )
             )
         }
     }
 }
 
 
-/** What the main Play button should start: [isContinue] = resume a half-watched episode. */
+/** [isContinue] labels a local resume or the next episode of a series in progress. */
 internal data class ResumeTarget(
     val episode: Episode,
     val isContinue: Boolean

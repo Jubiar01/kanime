@@ -31,11 +31,15 @@ interface SManga {
 
     var thumbnail_url: String?
 
+    var banner: String?
+
     var artist: String?
 
     var author: String?
 
     var status: Int
+
+    var contentRating: ContentRating?
 
     var description: String?
 
@@ -44,11 +48,23 @@ interface SManga {
 
     var genres: List<String>
 
+    var trackers: Map<Tracker, String>
+
+    var readingMode: ReadingMode?
+
     var update_strategy: UpdateStrategy
 
     var memo: JsonObject
 
     var initialized: Boolean
+
+    // Current Keiyoushi APKs reference these nested types even on the 1.6 update API.
+    enum class ContentRating { Everyone, Teen, Mature, Adults }
+    enum class ReadingMode { RightToLeft, LeftToRight, LongStrip }
+    enum class Tracker {
+        AniList, Bangumi, Comick, Hikka, Kitsu, MangaBaka, MangaUpdates, MyAnimeList,
+        Shikimori, AnimePlanet, NovelUpdates,
+    }
 
     companion object {
         const val UNKNOWN = 0
@@ -67,12 +83,16 @@ private class SMangaRecord : SManga {
     override var url: String = ""
     override var title: String = ""
     override var thumbnail_url: String? = null
+    override var banner: String? = null
     override var artist: String? = null
     override var author: String? = null
     override var status: Int = 0
+    override var contentRating: SManga.ContentRating? = null
     override var description: String? = null
     override var genre: String? = null
     override var genres: List<String> = emptyList()
+    override var trackers: Map<SManga.Tracker, String> = emptyMap()
+    override var readingMode: SManga.ReadingMode? = null
     override var update_strategy: UpdateStrategy = UpdateStrategy.ALWAYS_UPDATE
     override var memo: JsonObject = JsonObject(emptyMap())
     override var initialized: Boolean = false
