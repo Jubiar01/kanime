@@ -3,6 +3,9 @@ package com.kanime.app.data.manga
 import android.content.Context
 import android.util.Log
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.ContinuationPayload
+import com.kanime.app.data.backup.RestoreMode
 import com.kanime.app.data.model.Anime
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
@@ -37,6 +40,28 @@ internal class ContinuationStore(context: Context) {
         val json = WatchHistoryStore.encodeAnime(anime.copy(synopsis = "")).put("revision",target.revision)
             .put("manga",target.manga).put("mangaMal",target.mangaMal).put("chapter",target.chapter)
         prefs.edit().putString("saved:${anime.id}",json.toString()).apply()
+        revision.value++
+    }
+
+    fun exportRaw(): ContinuationPayload {
+        val all = prefs.all
+        return ContinuationPayload(
+            saved = all.entries.mapNotNull { (key, value) ->
+                if (key.startsWith("saved:") && value is String) key.removePrefix("saved:") to value else null
+            }.toMap(),
+            hidden = all.entries.filter { it.key.startsWith("hidden:") && it.value == true }
+                .map { it.key.removePrefix("hidden:") }.toSet(),
+        )
+    }
+
+    fun applyRaw(payload: ContinuationPayload, mode: RestoreMode) {
+        val target = if (mode == RestoreMode.REPLACE) payload
+        else BackupCodec.mergeContinuations(exportRaw(), payload)
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("saved:") || it.startsWith("hidden:") }.forEach { editor.remove(it) }
+        target.saved.forEach { (id, row) -> editor.putString("saved:$id", row) }
+        target.hidden.forEach { editor.putBoolean("hidden:$it", true) }
+        check(editor.commit()) { "Could not save continuations" }
         revision.value++
     }
 

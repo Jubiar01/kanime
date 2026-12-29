@@ -1068,7 +1068,7 @@ private fun KanimeComponentsPreview() {
                     KanimeTopAppBar(
                         title = {
                             Text(
-                                text = "KAnime",
+                                text = stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )

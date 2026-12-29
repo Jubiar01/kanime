@@ -56,7 +56,7 @@ class AniListTrackingTest {
         assertNull(a.match(title.anime().copy(id = "kitsu_23").target()))
         assertNull(a.match(title.anime().copy(anilistId = 10).target()))
         assertNull(a.match(Target("test", true, null, title.mal, title.title)))
-        assertEquals(Tracking.Ask, a.mode(title))
+        assertEquals(Tracking.Automatic, a.mode(title))
         assertEquals(Tracking.Off, a.copy(modes = mapOf("anime" to Tracking.Automatic, title.key to Tracking.Off)).mode(title))
     }
 

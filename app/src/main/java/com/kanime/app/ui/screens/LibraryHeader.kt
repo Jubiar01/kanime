@@ -111,7 +111,7 @@ internal fun LibraryHeader(
                     }) {
                         if (account.avatar.isNotEmpty()) {
                             coil3.compose.AsyncImage(account.avatar, "My AniList", Modifier.size(32.dp).clip(CircleShape))
-                        } else Text("AL", style = MaterialTheme.typography.labelLarge)
+                        } else Text(stringResource(R.string.ui_al), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 if (onClear != null) {
@@ -139,7 +139,7 @@ internal fun LibraryHeader(
                         ) {
                             Icon(Icons.Default.BarChart, if (compactActions) "Wrapped" else null, Modifier.size(21.dp),
                                 tint = if (LocalGlassTheme.current) colors.tertiary else colors.primary)
-                            if (!compactActions) Text("Wrapped", style = MaterialTheme.typography.labelLarge)
+                            if (!compactActions) Text(stringResource(R.string.ui_wrapped), style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }

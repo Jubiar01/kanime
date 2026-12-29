@@ -77,6 +77,13 @@ object TmdbApi {
         val overview: String? = null
     )
 
+    data class TmdbEpisodePreview(
+        val youtubeId: String,
+        val name: String
+    )
+
+    private const val PREVIEW_DATE_TOLERANCE_MS = 2L * 24L * 60L * 60L * 1000L
+
     private data class TmdbMatch(
         val id: Int,
         val name: String
@@ -507,6 +514,72 @@ object TmdbApi {
         }
         CatalogCache.set(cacheKey, map, CatalogCache.Bucket.EPISODES)
         return map
+    }
+
+    // ── Next Episode Preview ─────────────────────────────────────────────────
+
+    /**
+     * Official preview video for the not-yet-aired episode, or null when TMDB has none.
+     * The episode is matched by air date, so absolute vs. per-season numbering cannot
+     * pick the wrong one.
+     */
+    suspend fun getNextEpisodePreview(
+        rawTitles: List<String>,
+        airingAtSec: Long
+    ): TmdbEpisodePreview? {
+        if (!isConfigured() || airingAtSec <= 0L) return null
+        val titles = computeTmdbTitleCandidates(rawTitles).titles
+        if (titles.isEmpty()) return null
+        val cacheKey = "tmdb:preview:${titles.first().lowercase()}:$airingAtSec"
+        when (val cached = CatalogCache.lookup<TmdbEpisodePreview>(cacheKey)) {
+            is CatalogCache.CacheLookup.Hit -> return cached.value
+            CatalogCache.CacheLookup.Miss -> Unit
+        }
+
+        var show: TmdbMatch? = null
+        for (title in titles) {
+            show = searchShow(title)
+            if (show != null) break
+        }
+        if (show == null) return null
+
+        val next = getJson("/tv/${show.id}")?.optJSONObject("next_episode_to_air") ?: return null
+        val airDate = parseDateMillis(next.optString("air_date")) ?: return null
+        if (abs(airDate - airingAtSec * 1000L) > PREVIEW_DATE_TOLERANCE_MS) return null
+        val season = next.optInt("season_number", -1)
+        val episode = next.optInt("episode_number", -1)
+        if (season <= 0 || episode <= 0) return null
+
+        val res = getJson(
+            "/tv/${show.id}/season/$season/episode/$episode/videos",
+            mapOf("include_video_language" to "en,ja,null")
+        ) ?: return null
+        val preview = pickPreview(res.optJSONArray("results"))
+        // A preview can be uploaded at any time before airing, so retry misses sooner.
+        CatalogCache.set(
+            cacheKey,
+            preview,
+            if (preview != null) CatalogCache.Bucket.EPISODES else CatalogCache.Bucket.STREAM
+        )
+        return preview
+    }
+
+    internal fun pickPreview(videos: JSONArray?): TmdbEpisodePreview? {
+        if (videos == null) return null
+        val typeOrder = listOf("Teaser", "Clip", "Trailer")
+        val best = (0 until videos.length())
+            .mapNotNull { videos.optJSONObject(it) }
+            .filter {
+                it.optString("site") == "YouTube" &&
+                    it.optString("key").isNotBlank() &&
+                    it.optString("type") in typeOrder
+            }
+            .minByOrNull { video ->
+                val name = video.optString("name")
+                if (name.contains("preview", ignoreCase = true) || name.contains("予告")) -1
+                else typeOrder.indexOf(video.optString("type"))
+            } ?: return null
+        return TmdbEpisodePreview(best.optString("key"), best.optString("name"))
     }
 
     suspend fun getShowEpisodeCount(animeTitle: String): Int? {

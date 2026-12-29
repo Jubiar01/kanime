@@ -1042,7 +1042,7 @@ internal fun PluginsScreenContent(
                                 }
                             }
                         },
-                        placeholder = { Text("Search plugins", maxLines = 1) }
+                        placeholder = { Text(stringResource(R.string.ui_search_plugins), maxLines = 1) }
                     )
                 }
                 if (query.isBlank()) item(key = "overview", contentType = "overview") {
@@ -1125,7 +1125,7 @@ private fun PluginSectionLabel(type: PluginFilter, members: List<AnimeSourcePlug
                 KanimeTonalButton(modifier = Modifier.fillMaxWidth(), onClick = openExtensionManager()) {
                     Icon(Icons.Default.Extension, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Manage extensions · KKeiyoushi")
+                    Text(stringResource(R.string.ui_manage_extensions_kkeiyoushi))
                 }
                 Text(sources.error ?: when {
                     sources.loading -> "Checking installed extensions…"
@@ -1194,11 +1194,11 @@ private fun MangaPreferences(ready: List<AnimeSourcePlugin>) {
                     }
                     if (ready.any { it.id == MANGA_DEX }) {
                         item {
-                            Text("MangaDex English backup", style = MaterialTheme.typography.titleSmall)
-                            Text("Applies in Auto mode. Pinned sources stay independent.",
+                            Text(stringResource(R.string.ui_mangadex_english_backup), style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.ui_applies_in_auto_mode_pinned_sources_stay),
                                 style = MaterialTheme.typography.bodySmall)
                             if (backup.isNotEmpty() && backupChoices.none { it.id == backup }) {
-                                Text("Backup unavailable. Enable it or choose another.")
+                                Text(stringResource(R.string.ui_backup_unavailable_enable_it_or_choose_a))
                             }
                             KanimeFilterChip(label = "Off", selected = backup.isEmpty(),
                                 onClick = { store.englishBackup = ""; backup = "" })

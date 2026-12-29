@@ -91,7 +91,7 @@ internal fun rememberReadingShelf(
 internal fun ContinueReadingSection(shelf: ReadingShelf, horizontalPad: Dp) {
     Column {
         if (shelf.saved.isNotEmpty()) {
-            Text("Saved continuations", Modifier.padding(horizontal = horizontalPad, vertical = 12.dp),
+            Text(stringResource(R.string.ui_saved_continuations), Modifier.padding(horizontal = horizontalPad, vertical = 12.dp),
                 style = MaterialTheme.typography.titleLarge)
             LazyRow(contentPadding = PaddingValues(horizontal = horizontalPad),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -99,7 +99,7 @@ internal fun ContinueReadingSection(shelf: ReadingShelf, horizontalPad: Dp) {
                     Card(Modifier.width(276.dp)) {
                         Column(Modifier.padding(14.dp)) {
                             Text(saved.anime.title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                            if (saved.changed) Text("Recommendation changed", color = MaterialTheme.colorScheme.primary)
+                            if (saved.changed) Text(stringResource(R.string.ui_recommendation_changed), color = MaterialTheme.colorScheme.primary)
                             Text(saved.target?.label ?: "Recommendation unavailable")
                             saved.target?.takeIf { it.earlier.isNotEmpty() }?.let { mapping ->
                                 TextButton({
@@ -110,7 +110,7 @@ internal fun ContinueReadingSection(shelf: ReadingShelf, horizontalPad: Dp) {
                                 TextButton({ shelf.openSaved(saved) }) {
                                     Text(if (saved.target == null) "Details" else "Read Manga")
                                 }
-                                TextButton({ shelf.removeSaved(saved.anime.id) }) { Text("Remove") }
+                                TextButton({ shelf.removeSaved(saved.anime.id) }) { Text(stringResource(R.string.explore_remove_recent)) }
                             }
                         }
                     }
@@ -176,7 +176,7 @@ private fun HistorySheet(revision: Int, dismiss: () -> Unit, removed: () -> Unit
         val rows = history
         if (rows == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            if (rows.isEmpty()) item { Text("No reading history yet.", Modifier.padding(20.dp)) }
+            if (rows.isEmpty()) item { Text(stringResource(R.string.ui_no_reading_history_yet), Modifier.padding(20.dp)) }
             items(rows.take(limit), key = { it.id }) { entry ->
                 ListItem(
                     modifier = Modifier.clickable { open(entry) },
@@ -197,7 +197,7 @@ private fun HistorySheet(revision: Int, dismiss: () -> Unit, removed: () -> Unit
                 )
             }
             if (rows.size > limit) item {
-                TextButton(onClick = { limit += 50 }, modifier = Modifier.fillMaxWidth()) { Text("Show more") }
+                TextButton(onClick = { limit += 50 }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.ui_show_more)) }
             }
         }
     }
@@ -215,7 +215,7 @@ internal fun ResumeReader(request: ReadingRequest, dismiss: () -> Unit, manage: 
         val sources = rememberMangaSources(installed)
         if (sources.loading) {
             AlertDialog(onDismissRequest = dismiss, text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
-                confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
+                confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.action_cancel)) } })
             return
         }
         sources.choices
@@ -228,7 +228,7 @@ internal fun ResumeReader(request: ReadingRequest, dismiss: () -> Unit, manage: 
         listOfNotNull(primary, fallback).associate { it.id to MangaBridge(context, it) }
     }
     if (request.chapter.sourceId !in bridges) {
-        AlertDialog(onDismissRequest = dismiss, title = { Text("Manga source unavailable") },
+        AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.ui_manga_source_unavailable)) },
             text = { Text("Enable ${request.chapter.sourceLabel(series.primary)} to resume this edition.") },
             confirmButton = { TextButton(onClick = manage) { Text(stringResource(R.string.detail_manage_plugins)) } },
             dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.action_close)) } })

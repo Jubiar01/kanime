@@ -261,6 +261,7 @@ object DownloadEngine {
             } else {
                 scheduleLeaseReconcile()
             }
+            SmartDownloadCleanup.onDownloadIndexLoaded()
         }.onFailure { error -> Log.w(TAG, "Could not read the download index", error) }
     }
 
@@ -1511,6 +1512,10 @@ object DownloadEngine {
         return failed.size
     }
 
+    /** Total bytes currently stored across all known downloads. */
+    fun totalStoredBytes(): Long =
+        _downloads.value.values.sumOf { it.bytesDownloaded.coerceAtLeast(0L) }
+
     /** Cancels and deletes all downloads and subtitle sidecars on this device. */
     fun clearAllDownloads(context: Context) {
         if (!this::appContext.isInitialized) {
@@ -1518,6 +1523,7 @@ object DownloadEngine {
         }
         val currentIds = (_downloads.value.keys + _pendingEpisodeIds.value).toSet()
         _pendingEpisodeIds.value = emptySet()
+        SmartDownloadPreferences.removePendingDeleteIds(currentIds)
         batchWorkerJob?.cancel()
         engineScope.launch {
             batchMutex.withLock { pendingBatchQueue.clear() }
@@ -1550,6 +1556,7 @@ object DownloadEngine {
             appContext = context.applicationContext
         }
         _pendingEpisodeIds.value = _pendingEpisodeIds.value - downloadId
+        SmartDownloadPreferences.removePendingDeleteIds(listOf(downloadId))
         inFlightSubmissions.remove(downloadId)
         retryStates.remove(downloadId)
         retryJobs.remove(downloadId)?.cancel()

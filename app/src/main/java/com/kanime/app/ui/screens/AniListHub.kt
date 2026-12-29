@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -159,6 +161,20 @@ internal fun AniListHost(anime: AnimeViewModel, selectedAnimeId: String?, conten
             }
         }
     }
+    var lastSynced by remember(account.viewer) { mutableStateOf<Pending?>(null) }
+    LaunchedEffect(account.queue) {
+        val update = account.queue.values.lastOrNull { it.automatic && it.issue.isEmpty() }
+            ?: return@LaunchedEffect
+        if (page == null && update != lastSynced) {
+            lastSynced = update
+            val media = update.base.media
+            val unit = if (media.manga) "Chapter" else "Episode"
+            snackbar?.showMessage("$unit ${update.proposed.progress} of ${media.title} is syncing to AniList", "Edit") {
+                val current = vm.account.value
+                if (current.viewer == account.viewer) vm.open(ListPage.Edit(media, media.key in current.queue))
+            }
+        }
+    }
     LaunchedEffect(account.viewer) {
         if (account.viewer == 0 && page != ListPage.Settings) vm.reset()
     }
@@ -200,7 +216,7 @@ internal fun AniListHost(anime: AnimeViewModel, selectedAnimeId: String?, conten
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(account.error, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 if (account.viewer > 0 && !account.expired)
-                                    KanimeTextButton(AniListAccount::retry) { Text("Retry") }
+                                    KanimeTextButton(AniListAccount::retry) { Text(stringResource(R.string.schedule_retry)) }
                             }
                         }
                         if (account.queue.isNotEmpty() && page != ListPage.Changes && page !is ListPage.Edit) {
@@ -251,8 +267,9 @@ internal fun ListChoices(
 @Composable
 internal fun TrackingMode(a: Account, key: String, title: String, inherit: Boolean = false) {
     Text(title, style = MaterialTheme.typography.titleMedium)
-    val options = (if (inherit) listOf("Default") else emptyList()) + Tracking.entries.map { it.name }
-    ListChoices(options, a.modes[key]?.name ?: if (inherit) "Default" else "Ask") {
+    val options = (if (inherit) listOf("Default") else emptyList()) +
+        listOf(Tracking.Automatic, Tracking.Ask, Tracking.Off).map { it.name }
+    ListChoices(options, a.modes[key]?.name ?: if (inherit) "Default" else Tracking.Automatic.name) {
         AniListAccount.settings(key, Tracking.entries.firstOrNull { mode -> mode.name == it })
     }
 }
@@ -268,11 +285,12 @@ private fun AccountPanel(a: Account, vm: ListViewModel) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TrackingMode(a, "anime", "Episode tracking")
                     TrackingMode(a, "manga", "Chapter tracking")
-                    Text("Ask lets you review each update. Automatic sends consecutive progress on linked titles.",
+                    Text("Automatic updates AniList when you finish the next episode or chapter of a title on your list. " +
+                        "It still asks before completing a title or skipping ahead. Ask reviews every update.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     HorizontalDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Personalized Home rows", Modifier.weight(1f))
+                        Text(stringResource(R.string.ui_personalized_home_rows), Modifier.weight(1f))
                         Switch(a.home, { AniListAccount.toggleHome() })
                     }
                 }
@@ -282,8 +300,8 @@ private fun AccountPanel(a: Account, vm: ListViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Rounded.Link, null, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f)) {
-                        Text("Review local titles", style = MaterialTheme.typography.titleMedium)
-                        Text("Match your saved titles and history to AniList.", style = MaterialTheme.typography.bodySmall,
+                        Text(stringResource(R.string.ui_review_local_titles), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.ui_match_your_saved_titles_and_history_to_a), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
@@ -298,9 +316,9 @@ private fun AccountPanel(a: Account, vm: ListViewModel) {
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("Disconnect AniList?") },
+        title = { Text(stringResource(R.string.ui_disconnect_anilist)) },
         text = { Text("Clear this account on this device and discard ${a.queue.size} pending changes. Already submitted changes and local history remain.") },
-        confirmButton = { TextButton({ confirm = false; AniListAccount.disconnect(); vm.reset() }) { Text("Disconnect") } },
+        confirmButton = { TextButton({ confirm = false; AniListAccount.disconnect(); vm.reset() }) { Text(stringResource(R.string.ui_disconnect)) } },
         dismissButton = { TextButton({ confirm = false; if (a.queue.isNotEmpty()) vm.open(ListPage.Changes) }) {
             Text(if (a.queue.isEmpty()) "Cancel" else "Review first")
         } })
@@ -355,8 +373,8 @@ internal fun AniListIdentity(a: Account, vm: ListViewModel) {
             }
             if (vm.stack.lastOrNull() != ListPage.Profile) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    KanimeTextButton({ vm.open(ListPage.Library) }) { Text("My lists") }
-                    KanimeTextButton({ vm.open(ListPage.Profile) }) { Text("Profile") }
+                    KanimeTextButton({ vm.open(ListPage.Library) }) { Text(stringResource(R.string.ui_my_lists)) }
+                    KanimeTextButton({ vm.open(ListPage.Profile) }) { Text(stringResource(R.string.ui_profile)) }
                 }
             }
         }
@@ -445,7 +463,7 @@ private fun AniListLibrary(a: Account, vm: ListViewModel, gridState: LazyGridSta
                     label = { it }
                 )
                 OutlinedTextField(vm.query, { vm.query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    shape = MaterialTheme.shapes.large, label = { Text("Search my list") },
+                    shape = MaterialTheme.shapes.large, label = { Text(stringResource(R.string.ui_search_my_list)) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     trailingIcon = {
                         if (vm.query.isNotEmpty()) IconButton({ vm.query = "" }) {
@@ -486,9 +504,9 @@ private fun AniListLibrary(a: Account, vm: ListViewModel, gridState: LazyGridSta
                         manga -> "Your manga list is empty"
                         else -> "Your anime list is empty"
                     }, style = MaterialTheme.typography.titleMedium)
-                    if (filtered) KanimeTextButton({ vm.filter = "All"; vm.query = "" }) { Text("Clear filters") }
+                    if (filtered) KanimeTextButton({ vm.filter = "All"; vm.query = "" }) { Text(stringResource(R.string.ui_clear_filters)) }
                     KanimeTextButton({ vm.open(ListPage.Find(Target("", manga, null, null, vm.query))) }) {
-                        Text("Search all AniList titles")
+                        Text(stringResource(R.string.ui_search_all_anilist_titles))
                     }
                 }
             }
@@ -536,19 +554,19 @@ private fun LocalReview(a: Account, vm: ListViewModel) {
     val titles = (saved.map { it.target() } + history.map { it.anime.target() } + reading)
         .distinctBy { it.local }.filter { a.match(it)?.key !in a.entries.keys }
     LazyColumn {
-        item { Text("Choose one title to review. Nothing is uploaded automatically.") }
+        item { Text(stringResource(R.string.ui_choose_one_title_to_review_nothing_is_up)) }
         items(titles) { t ->
             TextButton({ vm.open(ListPage.Find(t)) }) { Text(t.title) }
         }
-        if (titles.isEmpty()) item { Text("No unmatched local titles") }
+        if (titles.isEmpty()) item { Text(stringResource(R.string.ui_no_unmatched_local_titles)) }
     }
 }
 
 @Composable
 private fun PendingPanel(a: Account, vm: ListViewModel) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { TextButton(AniListAccount::retry) { Text("Retry sync") } }
-        if (a.queue.isEmpty()) item { Text("All changes synced") }
+        item { TextButton(AniListAccount::retry) { Text(stringResource(R.string.ui_retry_sync)) } }
+        if (a.queue.isEmpty()) item { Text(stringResource(R.string.ui_all_changes_synced)) }
         items(a.queue.values.toList(), key = { it.base.media.key }) { edit ->
             val media = edit.base.media
             MediaRow(media, edit.issue.ifBlank { "Waiting to sync" }) {
@@ -556,8 +574,8 @@ private fun PendingPanel(a: Account, vm: ListViewModel) {
             }
             Text(if (edit.delete) "Remove from AniList" else edit.proposed.caption())
             Row {
-                TextButton({ vm.open(ListPage.Edit(media, true)) }) { Text("Review") }
-                TextButton({ AniListAccount.discard(media.key) }) { Text("Discard") }
+                TextButton({ vm.open(ListPage.Edit(media, true)) }) { Text(stringResource(R.string.ui_review)) }
+                TextButton({ AniListAccount.discard(media.key) }) { Text(stringResource(R.string.ui_discard)) }
             }
         }
     }

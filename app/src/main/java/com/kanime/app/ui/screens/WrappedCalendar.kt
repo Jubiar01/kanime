@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,10 +74,10 @@ internal fun WrappedCalendar(data: YearStats, initialMonth: Int) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val stacked = maxWidth < 290.dp || LocalDensity.current.fontScale > 1.25f
                 Column {
-                    if (stacked) Text("Activity", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (stacked) Text(stringResource(R.string.ui_activity), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (!stacked) {
-                            Text("Activity", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                            Text(stringResource(R.string.ui_activity), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold)
                         }
                         KanimeIconButton({ month-- }, enabled = month > 0) {
@@ -130,9 +132,9 @@ internal fun WrappedCalendar(data: YearStats, initialMonth: Int) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Less", style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.detail_less), style = MaterialTheme.typography.labelMedium)
                 bands.forEach { Box(Modifier.size(16.dp).background(it, RoundedCornerShape(4.dp))) }
-                Text("More", style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.detail_tab_more_info), style = MaterialTheme.typography.labelMedium)
             }
             if (explain) {
                 Text("Minutes watched · 0, 1–29, 30–59, 60–119, 120+\n• Chapter read",

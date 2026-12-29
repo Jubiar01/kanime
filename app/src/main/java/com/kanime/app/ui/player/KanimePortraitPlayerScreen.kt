@@ -538,7 +538,7 @@ private fun EpisodesSectionHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Episodes",
+            text = stringResource(R.string.detail_tab_episodes),
             color = MaterialTheme.colorScheme.onBackground,
             fontFamily = GeistFontFamily,
             fontSize = 18.sp,
@@ -893,7 +893,7 @@ private fun PrimaryActionButtonsRow(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Episodes",
+                text = stringResource(R.string.detail_tab_episodes),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -913,7 +913,7 @@ private fun PrimaryActionButtonsRow(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Next",
+                text = stringResource(R.string.player_next),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

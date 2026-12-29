@@ -3,6 +3,8 @@ package com.kanime.app.data.api
 import android.content.Context
 import android.content.SharedPreferences
 import com.kanime.app.BuildConfig
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.RestoreMode
 import com.kanime.app.ui.player.CaptionBackground
 import com.kanime.app.ui.player.CaptionColor
 import com.kanime.app.ui.player.CaptionEdgeStyle
@@ -44,6 +46,12 @@ object CatalogConfig {
     private const val KEY_MATCH_FRAME_RATE = "match_display_frame_rate"
     private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough_enabled"
     private const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
+    private const val KEY_AUTO_DELETE_WATCHED = "smart_download_auto_delete_watched"
+    private const val KEY_KEEP_LAST_WATCHED_DOWNLOAD = "smart_download_keep_last_watched"
+    private const val KEY_SKIP_FILLER_DOWNLOADS = "smart_download_skip_filler"
+    private const val KEY_SKIP_RECAP_DOWNLOADS = "smart_download_skip_recap"
+    private const val KEY_DOWNLOAD_MAX_STORAGE_MB = "smart_download_max_storage_mb"
+    private const val KEY_AUTO_DOWNLOAD_LIMIT_PER_SERIES = "smart_download_auto_limit_per_series"
     private const val KEY_NIGHT_MODE_AUDIO = "night_mode_audio"
     private const val KEY_AUTO_SKIP_SEGMENTS = "auto_skip_intro_outro"
     private const val KEY_REMEMBER_ANIME_PREFS = "remember_anime_prefs"
@@ -159,6 +167,42 @@ object CatalogConfig {
     val downloadWifiOnly: Boolean
         get() = _downloadWifiOnly.value
 
+    private val _autoDeleteWatched = MutableStateFlow(false)
+    val autoDeleteWatchedFlow: StateFlow<Boolean> = _autoDeleteWatched.asStateFlow()
+
+    val autoDeleteWatched: Boolean
+        get() = _autoDeleteWatched.value
+
+    private val _keepLastWatchedDownload = MutableStateFlow(true)
+    val keepLastWatchedDownloadFlow: StateFlow<Boolean> = _keepLastWatchedDownload.asStateFlow()
+
+    val keepLastWatchedDownload: Boolean
+        get() = _keepLastWatchedDownload.value
+
+    private val _skipFillerDownloads = MutableStateFlow(false)
+    val skipFillerDownloadsFlow: StateFlow<Boolean> = _skipFillerDownloads.asStateFlow()
+
+    val skipFillerDownloads: Boolean
+        get() = _skipFillerDownloads.value
+
+    private val _skipRecapDownloads = MutableStateFlow(false)
+    val skipRecapDownloadsFlow: StateFlow<Boolean> = _skipRecapDownloads.asStateFlow()
+
+    val skipRecapDownloads: Boolean
+        get() = _skipRecapDownloads.value
+
+    private val _downloadMaxStorageMb = MutableStateFlow(0)
+    val downloadMaxStorageMbFlow: StateFlow<Int> = _downloadMaxStorageMb.asStateFlow()
+
+    val downloadMaxStorageMb: Int
+        get() = _downloadMaxStorageMb.value
+
+    private val _autoDownloadLimitPerSeries = MutableStateFlow(3)
+    val autoDownloadLimitPerSeriesFlow: StateFlow<Int> = _autoDownloadLimitPerSeries.asStateFlow()
+
+    val autoDownloadLimitPerSeries: Int
+        get() = _autoDownloadLimitPerSeries.value
+
     private val _nightModeAudio = MutableStateFlow(false)
     val nightModeAudioFlow: StateFlow<Boolean> = _nightModeAudio.asStateFlow()
 
@@ -201,6 +245,12 @@ object CatalogConfig {
 
     internal fun resetForTests() {
         prefs = null
+        _autoDeleteWatched.value = false
+        _keepLastWatchedDownload.value = true
+        _skipFillerDownloads.value = false
+        _skipRecapDownloads.value = false
+        _downloadMaxStorageMb.value = 0
+        _autoDownloadLimitPerSeries.value = 3
     }
 
     fun init(context: Context) {
@@ -258,9 +308,25 @@ object CatalogConfig {
         _matchDisplayFrameRate.value = sp.getBoolean(KEY_MATCH_FRAME_RATE, true)
         _audioPassthroughEnabled.value = sp.getBoolean(KEY_AUDIO_PASSTHROUGH, false)
         _downloadWifiOnly.value = sp.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, true)
+        _autoDeleteWatched.value = sp.getBoolean(KEY_AUTO_DELETE_WATCHED, false)
+        _keepLastWatchedDownload.value = sp.getBoolean(KEY_KEEP_LAST_WATCHED_DOWNLOAD, true)
+        _skipFillerDownloads.value = sp.getBoolean(KEY_SKIP_FILLER_DOWNLOADS, false)
+        _skipRecapDownloads.value = sp.getBoolean(KEY_SKIP_RECAP_DOWNLOADS, false)
+        _downloadMaxStorageMb.value = sp.getInt(KEY_DOWNLOAD_MAX_STORAGE_MB, 0).coerceAtLeast(0)
+        _autoDownloadLimitPerSeries.value = sp.getInt(KEY_AUTO_DOWNLOAD_LIMIT_PER_SERIES, 3).coerceIn(1, 20)
         _nightModeAudio.value = sp.getBoolean(KEY_NIGHT_MODE_AUDIO, false)
         _autoSkipIntroOutro.value = sp.getBoolean(KEY_AUTO_SKIP_SEGMENTS, false)
         _rememberAnimePrefs.value = sp.getBoolean(KEY_REMEMBER_ANIME_PREFS, true)
+        // Move existing installs to the new caption look once; later choices are kept.
+        if (!sp.getBoolean("caption_outline_default_v1", false)) {
+            sp.edit()
+                .remove(KEY_CAPTION_FONT)
+                .remove(KEY_CAPTION_EDGE)
+                .remove(KEY_CAPTION_BG)
+                .remove(KEY_CAPTION_BOLD)
+                .putBoolean("caption_outline_default_v1", true)
+                .apply()
+        }
         _captionStyle.value = CaptionStyleSettings(
             font = CaptionFont.fromId(sp.getString(KEY_CAPTION_FONT, null)),
             textSize = CaptionTextSize.fromId(sp.getString(KEY_CAPTION_SIZE, null)),
@@ -272,6 +338,92 @@ object CatalogConfig {
             preserveEmbeddedStyles = sp.getBoolean(KEY_CAPTION_PRESERVE_STYLES, false)
         )
         _recentSearches.value = decodeRecentSearches(sp.getString(KEY_RECENT_SEARCHES, null))
+    }
+
+    /** Allowlisted settings for backups. The TMDB key and migration flags are deliberately absent. */
+    internal fun exportSettings(): Map<String, Any> = mapOf(
+        "autoPlayNext" to _autoPlayNext.value,
+        "spoilerFree" to _spoilerFree.value,
+        "animeUpscale" to animeUpscaleEnabled,
+        "lineSharpening" to animeLineSharpening,
+        "deband" to animeDebandEnabled,
+        "target4k" to animeTarget4kEnabled,
+        "smoothMotion" to smoothMotion60Fps,
+        "matchFrameRate" to matchDisplayFrameRate,
+        "audioPassthrough" to audioPassthroughEnabled,
+        "downloadWifiOnly" to downloadWifiOnly,
+        "autoDeleteWatched" to autoDeleteWatched,
+        "keepLastWatched" to keepLastWatchedDownload,
+        "skipFiller" to skipFillerDownloads,
+        "skipRecap" to skipRecapDownloads,
+        "nightMode" to nightModeAudio,
+        "autoSkip" to autoSkipIntroOutro,
+        "rememberAnimePrefs" to rememberAnimePrefs,
+        "soundBoostDb" to _soundBoostLevel.value.decibels,
+        "maxStorageMb" to downloadMaxStorageMb,
+        "autoLimitPerSeries" to autoDownloadLimitPerSeries,
+        "upscaleQuality" to animeUpscaleQuality.id,
+        "sharpenStrength" to animeSharpenStrength.id,
+        "colorProfile" to animeColorProfile.id,
+        "captionFont" to captionStyle.font.id,
+        "captionSize" to captionStyle.textSize.id,
+        "captionColor" to captionStyle.textColor.id,
+        "captionEdge" to captionStyle.edgeStyle.id,
+        "captionBackground" to captionStyle.background.id,
+        "captionPosition" to captionStyle.position.id,
+        "captionBold" to captionStyle.isBold,
+        "captionPreserveStyles" to captionStyle.preserveEmbeddedStyles,
+        BackupCodec.RECENT_SEARCHES to _recentSearches.value,
+    )
+
+    /** Applies only the fields present, through the normal setters so the UI updates live. */
+    internal fun applySettings(values: Map<String, Any>, mode: RestoreMode) {
+        fun flag(key: String, set: (Boolean) -> Unit) { (values[key] as? Boolean)?.let(set) }
+        fun number(key: String, set: (Int) -> Unit) { (values[key] as? Int)?.let(set) }
+        fun text(key: String, set: (String) -> Unit) { (values[key] as? String)?.let(set) }
+        flag("autoPlayNext", ::setAutoPlayNext)
+        flag("spoilerFree", ::setSpoilerFree)
+        flag("animeUpscale", ::setAnimeUpscaleEnabled)
+        flag("lineSharpening", ::setAnimeLineSharpening)
+        flag("deband", ::setAnimeDebandEnabled)
+        flag("target4k", ::setAnimeTarget4kEnabled)
+        flag("smoothMotion", ::setSmoothMotion60Fps)
+        flag("matchFrameRate", ::setMatchDisplayFrameRate)
+        flag("audioPassthrough", ::setAudioPassthroughEnabled)
+        flag("downloadWifiOnly", ::setDownloadWifiOnly)
+        flag("autoDeleteWatched", ::setAutoDeleteWatched)
+        flag("keepLastWatched", ::setKeepLastWatchedDownload)
+        flag("skipFiller", ::setSkipFillerDownloads)
+        flag("skipRecap", ::setSkipRecapDownloads)
+        flag("nightMode", ::setNightModeAudio)
+        flag("autoSkip", ::setAutoSkipIntroOutro)
+        flag("rememberAnimePrefs", ::setRememberAnimePrefs)
+        number("soundBoostDb") { if (it in 0..SoundBoostLevel.MAX_DB) setSoundBoostLevel(SoundBoostLevel(it)) }
+        number("maxStorageMb", ::setDownloadMaxStorageMb)
+        number("autoLimitPerSeries", ::setAutoDownloadLimitPerSeries)
+        text("upscaleQuality") { setAnimeUpscaleQuality(AnimeUpscaleQuality.fromId(it)) }
+        text("sharpenStrength") { setAnimeSharpenStrength(AnimeSharpenStrength.fromId(it)) }
+        text("colorProfile") { setAnimeColorProfile(AnimeColorProfile.fromId(it)) }
+        updateCaptionStyle { current ->
+            fun id(key: String, fallback: String) = values[key] as? String ?: fallback
+            current.copy(
+                font = CaptionFont.fromId(id("captionFont", current.font.id)),
+                textSize = CaptionTextSize.fromId(id("captionSize", current.textSize.id)),
+                textColor = CaptionColor.fromId(id("captionColor", current.textColor.id)),
+                edgeStyle = CaptionEdgeStyle.fromId(id("captionEdge", current.edgeStyle.id)),
+                background = CaptionBackground.fromId(id("captionBackground", current.background.id)),
+                position = CaptionPosition.fromId(id("captionPosition", current.position.id)),
+                isBold = values["captionBold"] as? Boolean ?: current.isBold,
+                preserveEmbeddedStyles = values["captionPreserveStyles"] as? Boolean
+                    ?: current.preserveEmbeddedStyles,
+            )
+        }
+        (values[BackupCodec.RECENT_SEARCHES] as? List<*>)?.let { list ->
+            val existing = if (mode == RestoreMode.REPLACE) emptyList() else _recentSearches.value
+            persistRecentSearches(
+                BackupCodec.mergeStringListCapped(existing, list.filterIsInstance<String>(), MAX_RECENT_SEARCHES),
+            )
+        }
     }
 
     fun addRecentSearch(query: String) {
@@ -406,6 +558,38 @@ object CatalogConfig {
     fun setDownloadWifiOnly(enabled: Boolean) {
         _downloadWifiOnly.value = enabled
         prefs?.edit()?.putBoolean(KEY_DOWNLOAD_WIFI_ONLY, enabled)?.apply()
+    }
+
+    fun setAutoDeleteWatched(enabled: Boolean) {
+        _autoDeleteWatched.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AUTO_DELETE_WATCHED, enabled)?.apply()
+    }
+
+    fun setKeepLastWatchedDownload(enabled: Boolean) {
+        _keepLastWatchedDownload.value = enabled
+        prefs?.edit()?.putBoolean(KEY_KEEP_LAST_WATCHED_DOWNLOAD, enabled)?.apply()
+    }
+
+    fun setSkipFillerDownloads(enabled: Boolean) {
+        _skipFillerDownloads.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SKIP_FILLER_DOWNLOADS, enabled)?.apply()
+    }
+
+    fun setSkipRecapDownloads(enabled: Boolean) {
+        _skipRecapDownloads.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SKIP_RECAP_DOWNLOADS, enabled)?.apply()
+    }
+
+    fun setDownloadMaxStorageMb(maxMb: Int) {
+        val safe = maxMb.coerceAtLeast(0)
+        _downloadMaxStorageMb.value = safe
+        prefs?.edit()?.putInt(KEY_DOWNLOAD_MAX_STORAGE_MB, safe)?.apply()
+    }
+
+    fun setAutoDownloadLimitPerSeries(limit: Int) {
+        val safe = limit.coerceIn(1, 20)
+        _autoDownloadLimitPerSeries.value = safe
+        prefs?.edit()?.putInt(KEY_AUTO_DOWNLOAD_LIMIT_PER_SERIES, safe)?.apply()
     }
 
     fun setNightModeAudio(enabled: Boolean) {

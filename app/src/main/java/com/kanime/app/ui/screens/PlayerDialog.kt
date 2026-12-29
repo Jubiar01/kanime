@@ -223,6 +223,13 @@ import com.kanime.app.ui.player.VideoQualitySelector
 import com.kanime.app.ui.player.RecoveryAction
 import com.kanime.app.ui.player.ServerRecoveryTracker
 import com.kanime.app.ui.player.applyCaptionStyle
+import com.kanime.app.ui.player.outlinedCaptionView
+import com.kanime.app.ui.player.CAPTION_STROKE_RATIO
+import androidx.media3.common.text.CueGroup
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.text.font.Font
 import com.kanime.app.ui.player.extractHttpStatusCode
 import com.kanime.app.ui.player.isLoopbackStreamUrl
 import com.kanime.app.ui.player.planServersToTry
@@ -270,285 +277,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-
-sealed interface StreamResolutionState {
-    data class Loading(val message: String) : StreamResolutionState
-    data class Success(val stream: PluginStream) : StreamResolutionState
-    data class Error(val message: String) : StreamResolutionState
-}
-
-internal fun detectSubtitleMimeType(url: String): String {
-    val clean = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-    return when {
-        clean.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-        clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-        clean.endsWith(".srt") ||
-            url.contains("opensubtitles", ignoreCase = true) ||
-            url.contains("strem.io", ignoreCase = true) ||
-            url.contains("subencoding-", ignoreCase = true) -> MimeTypes.APPLICATION_SUBRIP
-        else -> MimeTypes.APPLICATION_SUBRIP
-    }
-}
-
-internal fun detectStreamMimeType(streamUrl: String, streamType: String?): String? {
-    val cleanPath = streamUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-    val looksLikeDirectVideo = cleanPath.endsWith(".mp4") ||
-        cleanPath.endsWith(".m4v") ||
-        cleanPath.endsWith(".mkv") ||
-        cleanPath.endsWith(".webm") ||
-        streamUrl.contains("googlevideo.com", ignoreCase = true)
-    return when {
-        streamType.equals("dash", true) || cleanPath.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
-        cleanPath.endsWith(".m3u8") || streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-        streamType.equals("mp4", ignoreCase = true) || looksLikeDirectVideo -> MimeTypes.VIDEO_MP4
-        streamType.equals("hls", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-        else -> null
-    }
-}
-
-/**
- * Playback preference order for a plugin's servers: the user's audio type first, then
- * quality-ranked names (1080p/HD-1/HD-2/Vidstream/MegaCloud ahead of lower tiers and kiwi
- * mirrors). Shared by stream resolution and transport-error auto-fallback so both walk the
- * exact same order.
- */
-internal fun preferredServerOrder(selectedAudioType: String): Comparator<PluginServer> {
-    return compareByDescending<PluginServer> { it.type.equals(selectedAudioType, ignoreCase = true) }
-        .thenByDescending { VideoQualitySelector.serverQualityRank(it) }
-        .thenByDescending { !it.sourceId.startsWith("kiwi") }
-}
-
-/**
- * Picks the next untried server after a transport-level playback failure (bad HTTP status,
- * expired/blocked stream link, refused local proxy port, malformed manifest). Returns null when
- * every known server has already been attempted, so the caller can surface the manual error UI.
- */
-internal fun nextTransportFallbackServer(
-    availableServers: List<PluginServer>,
-    failedSourceIds: Set<String>,
-    selectedAudioType: String
-): PluginServer? = selectTransportFallbackCandidate(
-    availableServers = availableServers,
-    failedSourceIds = failedSourceIds,
-    selectedAudioType = selectedAudioType
-)
-
-/**
- * Session-scoped memory of the last known-good servers & streams per (plugin, anime, episode).
- *
- * The plugin's stream extraction (embed-page scrape) is the slowest step of opening a player, so
- * without this cache every reopen — and every auto-fallback onto an already-good server — walked
- * the whole "Resolving anime → Loading servers → Connecting to X..." chain again even though the
- * server had just worked ("player is always finding a server"). A hit replays the known-good
- * stream instantly; entries expire quickly (stream links are short-lived) and are purged as soon
- * as ExoPlayer reports a transport error, so dead links are always re-extracted fresh.
- */
-internal object ResolvedStreamCache {
-    private const val ENTRY_TTL_MS = 30L * 60L * 1000L
-
-    private data class CachedServers(val servers: List<PluginServer>, val cachedAtMs: Long)
-    private data class CachedStream(val server: PluginServer, val stream: PluginStream, val cachedAtMs: Long)
-
-    private val serversByKey = LinkedHashMap<String, CachedServers>(64, 0.75f, true)
-    private val streamsByKey = LinkedHashMap<String, CachedStream>(128, 0.75f, true)
-
-    fun episodeKey(pluginId: String, animeId: String, episodeNumber: Int): String =
-        "$pluginId|$animeId|$episodeNumber"
-
-    fun streamKey(episodeKey: String, serverSourceId: String): String =
-        "$episodeKey|$serverSourceId"
-
-    @Synchronized
-    fun servers(episodeKey: String, nowMs: Long = System.currentTimeMillis()): List<PluginServer>? {
-        val entry = serversByKey[episodeKey] ?: return null
-        val ttl = if (episodeKey.startsWith(EXT_PREFIX)) 120_000L else ENTRY_TTL_MS
-        if (nowMs - entry.cachedAtMs > ttl) {
-            serversByKey.remove(episodeKey)
-            return null
-        }
-        return entry.servers
-    }
-
-    @Synchronized
-    fun putServers(episodeKey: String, servers: List<PluginServer>, nowMs: Long = System.currentTimeMillis()) {
-        if (servers.isEmpty()) {
-            if (episodeKey.startsWith(EXT_PREFIX)) serversByKey.remove(episodeKey)
-            return
-        }
-        serversByKey[episodeKey] = CachedServers(servers, nowMs)
-        if (serversByKey.size > 64) serversByKey.remove(serversByKey.keys.first())
-    }
-
-    @Synchronized
-    fun stream(streamKey: String, nowMs: Long = System.currentTimeMillis()): Pair<PluginServer, PluginStream>? {
-        val entry = streamsByKey[streamKey] ?: return null
-        if (nowMs - entry.cachedAtMs > ENTRY_TTL_MS) {
-            streamsByKey.remove(streamKey)
-            return null
-        }
-        return entry.server to entry.stream
-    }
-
-    @Synchronized
-    fun putStream(streamKey: String, server: PluginServer, stream: PluginStream, nowMs: Long = System.currentTimeMillis()) {
-        // A relay can change port or lose its session whenever the extension process restarts.
-        if (stream.extensionHeaders != null) return
-        if (stream.m3u8.isNullOrBlank() && stream.type.equals("iframe", ignoreCase = true)) return
-        streamsByKey[streamKey] = CachedStream(server, stream, nowMs)
-        if (streamsByKey.size > 128) streamsByKey.remove(streamsByKey.keys.first())
-    }
-
-    /** Forgets a server's cached stream, e.g. when ExoPlayer reports its link as dead. */
-    @Synchronized
-    fun purgeStream(streamKey: String) {
-        streamsByKey.remove(streamKey)
-    }
-
-    @Synchronized
-    fun clear() {
-        serversByKey.clear()
-        streamsByKey.clear()
-    }
-}
-
-internal fun parseDurationMinutes(raw: String): Int {
-    if (raw.isBlank()) return 0
-    val hrMatch = Regex("""(\d+)\s*(?:hr|h)\b""", RegexOption.IGNORE_CASE).find(raw)
-    val minMatch = Regex("""(\d+)\s*(?:min|m)\b""", RegexOption.IGNORE_CASE).find(raw)
-    if (hrMatch != null || minMatch != null) {
-        val hrs = hrMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val mins = minMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        return hrs * 60 + mins
-    }
-    return Regex("""\d+""").find(raw)?.value?.toIntOrNull() ?: 0
-}
-
-internal fun filterPlayableSourceSubtitles(subs: List<PluginSubtitle>): List<PluginSubtitle> {
-    return subs.filter { sub ->
-        val url = sub.url.trim()
-        val cleanPath = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-        url.isNotBlank() &&
-            !cleanPath.endsWith(".m3u8") &&
-            !url.contains("thumbnails", ignoreCase = true) &&
-            !url.contains("sprite", ignoreCase = true) &&
-            !sub.lang.contains("thumbnail", ignoreCase = true) &&
-            !sub.lang.contains("chapter", ignoreCase = true) &&
-            !sub.lang.contains("unknown", ignoreCase = true)
-    }
-}
-
-internal fun needsLocalSubtitlePreparation(
-    sub: PluginSubtitle,
-    isTargetTrack: Boolean,
-    offsetMs: Long,
-    scale: Double
-): Boolean {
-    val cleanPath = sub.url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
-    if (cleanPath.endsWith(".m3u8")) return false
-    if ((offsetMs != 0L || scale != 1.0) && isTargetTrack) return true
-    if (cleanPath.endsWith(".ass") || cleanPath.endsWith(".ssa")) return true
-    // The active SRT/VTT track is always rewritten locally so overlapping cues are split/stacked
-    // instead of being drawn on top of each other by ExoPlayer's SubtitleView.
-    return isTargetTrack
-}
-
-internal fun formatShortSubtitleLabel(rawLabel: String): String {
-    val cleaned = rawLabel.trim()
-        .removeSuffix(" (OpenSubtitles)")
-        .removeSuffix("(OpenSubtitles)")
-        .trim()
-    val base = cleaned.substringBefore(" · ").substringBefore(" (").substringBefore(" [").trim()
-    val dotTag = cleaned.substringAfter(" · ", "").trim()
-    if (dotTag.isNotBlank()) {
-        return "$base · $dotTag".take(26)
-    }
-    val paren = cleaned.substringAfter("(", "").substringBeforeLast(")", "").trim()
-    if (paren.isNotBlank()) {
-        val compactTag = when {
-            paren.contains("Signs", ignoreCase = true) -> "Signs & Songs"
-            paren.contains("Dubtitle", ignoreCase = true) -> "Dubtitle"
-            paren.contains("Full", ignoreCase = true) -> "Full"
-            else -> paren.replace(Regex("""\[[^\]]*]"""), "").trim()
-        }.take(16).trim()
-        if (compactTag.isNotBlank() && !compactTag.equals(base, ignoreCase = true)) {
-            return "$base · $compactTag"
-        }
-    }
-    return base.ifBlank { rawLabel.trim() }
-}
-
-/**
- * Short label for the subtitle chip: the active language ("English") instead of a generic
- * "Subtitles", or "Off". Variant tags ("· Signs & Songs") are dropped; the chip stays compact and
- * the full label remains in the Subtitles sheet.
- */
-internal fun subtitleChipLabel(enabled: Boolean, selectedTrack: String): String {
-    if (!enabled || selectedTrack.isBlank() || selectedTrack.equals("Off", ignoreCase = true)) return "Off"
-    val language = formatShortSubtitleLabel(selectedTrack).substringBefore(" · ").trim()
-    return language.ifBlank { "Subtitles" }
-}
-
-internal fun subtitleLanguageCode(label: String, explicitLangCode: String? = null): String {
-    val rawCode = explicitLangCode?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    val baseLabel = label.trim()
-        .substringBefore(" ·")
-        .substringBefore(" (")
-        .substringBefore(" [")
-        .trim()
-        .lowercase(Locale.ROOT)
-    val l = rawCode.ifBlank { baseLabel }
-    return when {
-        l == "en" || l == "eng" || l.startsWith("english") -> "en"
-        l == "es" || l == "spa" || l.startsWith("spanish") -> "es"
-        l == "pt" || l == "por" || l == "pob" || l == "pb" || l == "pt-br" || l.startsWith("portuguese") -> "pt"
-        l == "fr" || l == "fre" || l == "fra" || l.startsWith("french") -> "fr"
-        l == "id" || l == "ind" || l == "in" || l.startsWith("indonesian") -> "id"
-        l == "ms" || l == "msa" || l == "may" || l.startsWith("malay") -> "ms"
-        l == "de" || l == "deu" || l == "ger" || l.startsWith("german") -> "de"
-        l == "it" || l == "ita" || l.startsWith("italian") -> "it"
-        l == "ar" || l == "ara" || l.startsWith("arabic") -> "ar"
-        l == "ja" || l == "jpn" || l == "jap" || l.startsWith("japanese") -> "ja"
-        l == "ko" || l == "kor" || l.startsWith("korean") -> "ko"
-        l == "zh" || l == "zho" || l == "chi" || l == "zht" || l.startsWith("chinese") -> "zh"
-        l == "vi" || l == "vie" || l.startsWith("vietnamese") -> "vi"
-        l == "th" || l == "tha" || l.startsWith("thai") -> "th"
-        l == "ru" || l == "rus" || l.startsWith("russian") -> "ru"
-        l == "tr" || l == "tur" || l.startsWith("turkish") -> "tr"
-        l == "pl" || l == "pol" || l.startsWith("polish") -> "pl"
-        l == "nl" || l == "nld" || l == "dut" || l.startsWith("dutch") -> "nl"
-        l == "tl" || l == "tgl" || l == "fil" || l.startsWith("filipino") || l.startsWith("tagalog") -> "tl"
-        l == "ro" || l == "ron" || l == "rum" || l.startsWith("romanian") -> "ro"
-        l == "fi" || l == "fin" || l.startsWith("finnish") -> "fi"
-        l == "fa" || l == "per" || l == "fas" || l.startsWith("persian") || l.startsWith("farsi") -> "fa"
-        l == "bn" || l == "ben" || l.startsWith("bengali") -> "bn"
-        l == "el" || l == "ell" || l == "gre" || l.startsWith("greek") -> "el"
-        l == "ca" || l == "cat" || l.startsWith("catalan") -> "ca"
-        l == "hu" || l == "hun" || l.startsWith("hungarian") -> "hu"
-        l == "cs" || l == "ces" || l == "cze" || l.startsWith("czech") -> "cs"
-        l == "sv" || l == "swe" || l.startsWith("swedish") -> "sv"
-        l == "da" || l == "dan" || l.startsWith("danish") -> "da"
-        l == "no" || l == "nor" || l.startsWith("norwegian") -> "no"
-        l == "he" || l == "heb" || l.startsWith("hebrew") -> "he"
-        l == "uk" || l == "ukr" || l.startsWith("ukrainian") -> "uk"
-        l == "hi" || l == "hin" || l.startsWith("hindi") -> "hi"
-        l == "hr" || l == "hrv" || l.startsWith("croatian") -> "hr"
-        l == "sr" || l == "srp" || l.startsWith("serbian") -> "sr"
-        l == "bg" || l == "bul" || l.startsWith("bulgarian") -> "bg"
-        l == "sk" || l == "slk" || l == "slo" || l.startsWith("slovak") -> "sk"
-        else -> l.take(3).ifBlank { "en" }
-    }
-}
-
-internal fun pickPreferredSubtitleLabel(
-    externalSubtitles: List<PluginSubtitle>,
-    embeddedLabels: List<String>
-): String? {
-    return externalSubtitles.firstOrNull { it.isDefault }?.lang
-        ?: externalSubtitles.firstOrNull { subtitleLanguageCode(it.lang, it.langCode) == "en" }?.lang
-        ?: externalSubtitles.firstOrNull()?.lang
-        ?: embeddedLabels.firstOrNull { it.contains("English", ignoreCase = true) }
-        ?: embeddedLabels.firstOrNull()
-}
 
 private fun buildRoutedMediaDataSourceFactory(
     context: Context,
@@ -1092,6 +820,7 @@ fun PlayerSessionHost(
     var durationMs by remember { mutableLongStateOf(0L) }
     var showControls by remember { mutableStateOf(true) }
     var isControlsLocked by remember { mutableStateOf(false) }
+    var isUnlockHeld by remember { mutableStateOf(false) }
     var pictureMode by remember(anime.id) { mutableStateOf(VideoPictureMode.fromName(savedAnimePrefs?.pictureModeName)) }
     var videoZoom by remember { mutableFloatStateOf(1.0f) }
     val resizeMode = pictureMode.exoResizeMode
@@ -1485,6 +1214,20 @@ fun PlayerSessionHost(
         }
     }
 
+    // A locked player also holds its rotation, so turning over in bed does not flip the video.
+    DisposableEffect(isControlsLocked) {
+        val previous = activity?.requestedOrientation
+        if (isControlsLocked) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        }
+        onDispose {
+            // Leave it alone if something else (exit fullscreen) has already changed it.
+            if (previous != null && activity?.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LOCKED) {
+                activity?.requestedOrientation = previous
+            }
+        }
+    }
+
     // Restore screen orientation & disable auto-PiP when player dialog is dismissed
     DisposableEffect(Unit) {
         onDispose {
@@ -1522,6 +1265,7 @@ fun PlayerSessionHost(
         heldPlayback,
         isPlaying,
         isControlsLocked,
+        isUnlockHeld,
         showStreamsSheet,
         showSourceSheet,
         showSpeedSheet,
@@ -1534,11 +1278,16 @@ fun PlayerSessionHost(
         showWatchTogetherSheet,
         showPlaybackSettingsModal
     ) {
-        if (
+        if (isControlsLocked) {
+            // The unlock pill gets out of the way, even while paused.
+            if (showControls && !isUnlockHeld) {
+                delay(3000)
+                showControls = false
+            }
+        } else if (
             showControls &&
             !isUserScrubbing && gestureType == null && heldPlayback == null &&
             isPlaying &&
-            !isControlsLocked &&
             !showStreamsSheet &&
             !showSourceSheet &&
             !showSpeedSheet &&
@@ -3069,7 +2818,6 @@ fun PlayerSessionHost(
                     val latestShowControls by rememberUpdatedState(showControls)
                     val latestSkipTimes by rememberUpdatedState(skipTimes)
                     val latestAutoSkipIntroOutro by rememberUpdatedState(autoSkipIntroOutro)
-                    val latestIsControlsLocked by rememberUpdatedState(isControlsLocked)
                     val latestSecondaryEnabled by rememberUpdatedState(
                         subtitlesEnabled && !secondarySubtitleTrack.isNullOrBlank() && secondaryCues.isNotEmpty()
                     )
@@ -3128,7 +2876,7 @@ fun PlayerSessionHost(
                                 )
                             }
                             val canAutoSkip = !latestWtState.isSessionActive || latestWtState.isHost
-                            if (canAutoSkip && heldPlayback == null && segNow != null && latestAutoSkipIntroOutro && !latestIsControlsLocked) {
+                            if (canAutoSkip && heldPlayback == null && segNow != null && latestAutoSkipIntroOutro) {
                                 val segKey = "${segNow.type}_${segNow.startMs}"
                                 if (segKey !in autoSkippedSegmentKeys && pos >= segNow.startMs && pos < segNow.endMs - 1500L) {
                                     autoSkippedSegmentKeys = autoSkippedSegmentKeys + segKey
@@ -3198,7 +2946,19 @@ fun PlayerSessionHost(
                             isClassic43 = pictureMode == VideoPictureMode.CLASSIC_4_3,
                             areControlsVisible = showControls
                         )
+                        playerView.subtitleView?.outlinedCaptionView()?.setCues(exoPlayer.currentCues.cues)
                         playerView.subtitleView?.requestLayout()
+                    }
+
+                    // PlayerView only feeds its own painter, so hand the outlined view the same cues.
+                    DisposableEffect(playerView, exoPlayer) {
+                        val listener = object : Player.Listener {
+                            override fun onCues(cueGroup: CueGroup) {
+                                playerView.subtitleView?.outlinedCaptionView()?.setCues(cueGroup.cues)
+                            }
+                        }
+                        exoPlayer.addListener(listener)
+                        onDispose { exoPlayer.removeListener(listener) }
                     }
 
                     LaunchedEffect(playerView, subtitlesEnabled, selectedSubtitleTrack) {
@@ -4069,7 +3829,7 @@ fun PlayerSessionHost(
                                         )
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Text(
-                                            text = "Streaming Unavailable",
+                                            text = stringResource(R.string.ui_streaming_unavailable),
                                             color = MaterialTheme.colorScheme.onSurface,
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold,
@@ -4096,7 +3856,7 @@ fun PlayerSessionHost(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Retry")
+                                                Text(stringResource(R.string.schedule_retry))
                                             }
                                             KanimeFilledButton(onClick = { showSourceSheet = true }) {
                                                 Icon(
@@ -4106,7 +3866,7 @@ fun PlayerSessionHost(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Switch Source")
+                                                Text(stringResource(R.string.action_switch_source))
                                             }
                                             if (availableServers.isNotEmpty()) {
                                                 KanimeOutlinedButton(onClick = { showStreamsSheet = true }) {
@@ -4117,7 +3877,7 @@ fun PlayerSessionHost(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Servers")
+                                                    Text(stringResource(R.string.player_servers))
                                                 }
                                             }
                                         }
@@ -4409,11 +4169,7 @@ fun PlayerSessionHost(
                                     },
                                     onBack = { exitFullscreen() },
                                     onToggleControls = {
-                                        if (!isControlsLocked) {
-                                            showControls = !showControls
-                                        } else {
-                                            showControls = true
-                                        }
+                                        showControls = !showControls
                                     },
                                     onDoubleTapLeft = { handleUserDoubleTapSeek(-10) },
                                     onDoubleTapRight = { handleUserDoubleTapSeek(+10) },
@@ -4458,7 +4214,9 @@ fun PlayerSessionHost(
                                     onToggleLock = {
                                         showPlaybackSettingsModal = false
                                         isControlsLocked = !isControlsLocked
+                                        showControls = true
                                     },
+                                    onUnlockHoldChanged = { isUnlockHeld = it },
                                     onTogglePlaybackSettings = {
                                         showPlaybackSettingsModal = !showPlaybackSettingsModal
                                         if (showPlaybackSettingsModal) {
@@ -4979,7 +4737,7 @@ fun PlayerSessionHost(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Reset",
+                                    text = stringResource(R.string.watch_together_volume_reset),
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
@@ -5261,7 +5019,7 @@ fun PlayerSessionHost(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Reset",
+                                    text = stringResource(R.string.watch_together_volume_reset),
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
@@ -5308,7 +5066,7 @@ fun PlayerSessionHost(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "Reset",
+                                text = stringResource(R.string.watch_together_volume_reset),
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold
@@ -5432,14 +5190,14 @@ fun PlayerSessionHost(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Orig", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.ui_orig), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Slider(
                             value = splitCompareRatio,
                             onValueChange = { splitCompareRatio = it },
                             valueRange = 0f..1f,
                             modifier = Modifier.weight(1f)
                         )
-                        Text("Enh", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.ui_enh), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         KanimeIconButton(
                             onClick = { splitCompareEnabled = false },
                             modifier = Modifier.size(32.dp)
@@ -5584,11 +5342,15 @@ fun PlayerSessionHost(
             }
 
             if (!shouldRenderInline && !effectiveInPip && snackbarHostState != null) {
+                val videoFillsScreen = isFullscreenMode || isLandscape
                 KanimeSnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
+                        .align(if (videoFillsScreen) Alignment.TopCenter else Alignment.BottomCenter)
+                        .then(
+                            if (videoFillsScreen) Modifier.statusBarsPadding().displayCutoutPadding()
+                            else Modifier.navigationBarsPadding()
+                        )
                         .zIndex(30f)
                 )
             }
@@ -5629,6 +5391,8 @@ fun PlayerSessionHost(
                 showEnhanceSheet -> showEnhanceSheet = false
                 showPictureSheet -> showPictureSheet = false
                 showSettingsSheet -> showSettingsSheet = false
+                // Back only reveals the unlock pill; it must not leave a locked player.
+                isControlsLocked -> showControls = true
                 isFullscreenMode -> exitFullscreen()
                 else -> onDismiss()
             }
@@ -5697,533 +5461,6 @@ private class ExoVideoEffectsHolder {
             this.target4kEnabled == target4kEnabled &&
             this.colorGradingEnabled == colorGradingEnabled &&
             this.smoothMotion60Fps == smoothMotion60Fps
-}
-
-/**
- * Full-viewport buffering overlay: a soft radial vignette keeps the spinner readable on bright
- * scenes, a glassy centered spinner replaces the frozen frame feeling, and the pill below counts
- * animated dots plus how much of the episode is already buffered ahead ("· 24s ready"). If a
- * stall drags on, the pill quietly suggests trying another server instead of spinning forever.
- */
-@Composable
-private fun BoxScope.PlayerBufferingOverlay(
-    visible: Boolean,
-    controlsVisible: Boolean,
-    bufferedAheadMs: () -> Long
-) {
-    val reducedMotion = LocalReducedMotion.current
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reducedMotion) {
-            fadeIn(snap())
-        } else {
-            fadeIn(tween(180)) + scaleIn(initialScale = 0.86f, animationSpec = tween(180))
-        },
-        exit = if (reducedMotion) {
-            fadeOut(snap())
-        } else {
-            fadeOut(tween(150)) + scaleOut(targetScale = 0.92f, animationSpec = tween(150))
-        },
-        modifier = Modifier.matchParentSize()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val radius = size.minDimension * 0.62f
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
-                            center = center,
-                            radius = radius
-                        ),
-                        radius = radius,
-                        center = center
-                    )
-                }
-        )
-
-        // Step aside from the centered play/pause chrome while controls are on screen.
-        val indicatorOffset by animateDpAsState(
-            targetValue = if (controlsVisible) (-72).dp else 0.dp,
-            animationSpec = if (reducedMotion) snap() else tween(220),
-            label = "bufferingIndicatorOffset"
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .offset(y = indicatorOffset),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.45f),
-                contentColor = Color.White
-            ) {
-                Box(
-                    modifier = Modifier.size(64.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(34.dp),
-                        strokeWidth = 3.dp,
-                        color = Color.White
-                    )
-                }
-            }
-
-            BufferingLabel(bufferedAheadMs = bufferedAheadMs)
-        }
-    }
-}
-
-@Composable
-private fun BufferingLabel(bufferedAheadMs: () -> Long) {
-    val reducedMotion = LocalReducedMotion.current
-    val baseLabel = stringResource(R.string.player_buffering)
-        .removeSuffix("…")
-        .removeSuffix("...")
-
-    // How much of the episode sits ready beyond the playhead — reassuring while a seek refills.
-    var readyAheadSec by remember { mutableStateOf(0) }
-    var stalledForAWhile by remember { mutableStateOf(false) }
-    val latestBufferedAhead by rememberUpdatedState(bufferedAheadMs)
-    LaunchedEffect(Unit) {
-        while (true) {
-            val ahead = (latestBufferedAhead() / 1000L).toInt().coerceAtLeast(0)
-            readyAheadSec = if (ahead >= 3) ahead else 0
-            delay(500L)
-        }
-    }
-    LaunchedEffect(Unit) {
-        delay(10_000L)
-        stalledForAWhile = true
-    }
-
-    val dots = if (reducedMotion) {
-        3
-    } else {
-        val dotsProgress by rememberInfiniteTransition(label = "bufferingDots").animateFloat(
-            initialValue = 0f,
-            targetValue = 4f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "bufferingDotsStep"
-        )
-        dotsProgress.toInt().coerceIn(0, 3)
-    }
-
-    Surface(
-        shape = PillShape,
-        color = Color.Black.copy(alpha = 0.62f),
-        contentColor = Color.White
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = baseLabel + ".".repeat(dots),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (stalledForAWhile) {
-                Text(
-                    text = "Slow connection — try another server",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else if (readyAheadSec > 0) {
-                Text(
-                    text = "· ${readyAheadSec}s ready",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SecondarySubtitleOverlay(
-    positionState: LongState,
-    secondaryCues: List<SecondarySubtitleCue>,
-    enabled: Boolean,
-    trackLabel: String?,
-    textColor: Color,
-    backgroundArgb: Int,
-    isBold: Boolean,
-    compact: Boolean,
-    tablet: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    if (!enabled || trackLabel.isNullOrBlank() || secondaryCues.isEmpty()) return
-    val activeText by remember(secondaryCues) {
-        derivedStateOf {
-            SecondarySubtitleHelper.findActiveCueText(secondaryCues, positionState.longValue)
-        }
-    }
-    val line = activeText ?: return
-    SecondarySubtitleBanner(
-        text = line,
-        textColor = textColor,
-        backgroundArgb = backgroundArgb,
-        isBold = isBold,
-        compact = compact,
-        tablet = tablet,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun SecondarySubtitleBanner(
-    text: String,
-    textColor: Color,
-    backgroundArgb: Int,
-    isBold: Boolean,
-    compact: Boolean,
-    tablet: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val bgColor = if (backgroundArgb == android.graphics.Color.TRANSPARENT) {
-        Color.Black.copy(alpha = 0.56f)
-    } else {
-        Color(backgroundArgb)
-    }
-    val fontSize = when {
-        tablet -> 16.sp
-        compact -> 11.5.sp
-        else -> 13.5.sp
-    }
-    Box(
-        modifier = modifier
-            .widthIn(max = if (tablet) 640.dp else if (compact) 340.dp else 520.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .padding(
-                horizontal = if (tablet) 14.dp else if (compact) 8.dp else 12.dp,
-                vertical = if (tablet) 6.dp else if (compact) 3.dp else 5.dp
-            )
-    ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontFamily = GeistFontFamily,
-            fontSize = fontSize,
-            fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall.copy(
-                lineHeight = (fontSize.value * 1.32f).sp,
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.85f),
-                    offset = Offset(1f, 1f),
-                    blurRadius = 3f
-                )
-            ),
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun BoxScope.AutoSkipUndoOverlay(
-    undoState: Pair<SkipSegment, Long>?,
-    compact: Boolean,
-    bottomPadding: androidx.compose.ui.unit.Dp,
-    endPadding: androidx.compose.ui.unit.Dp,
-    onUndo: (Pair<SkipSegment, Long>) -> Unit
-) {
-    AnimatedVisibility(
-        visible = undoState != null,
-        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
-        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = endPadding, bottom = bottomPadding)
-            .zIndex(9f)
-    ) {
-        val current = undoState ?: return@AnimatedVisibility
-        val liquidUndo = LocalLiquidGlass.current
-        Surface(
-            onClick = { onUndo(current) },
-            shape = PillShape,
-            color = if (liquidUndo) Color.Transparent else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-            contentColor = if (liquidUndo) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.liquidHudGlass(PillShape)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(
-                    horizontal = if (compact) 12.dp else 16.dp,
-                    vertical = if (compact) 7.dp else 10.dp
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Replay,
-                    contentDescription = null,
-                    tint = IconTint.TEAL.color,
-                    modifier = Modifier.size(if (compact) 16.dp else 18.dp)
-                )
-                Text(
-                    text = "Undo Skip",
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BoxScope.SkipSegmentOverlay(
-    segment: SkipSegment?,
-    compact: Boolean,
-    bottomPadding: androidx.compose.ui.unit.Dp,
-    endPadding: androidx.compose.ui.unit.Dp,
-    onSkip: (SkipSegment) -> Unit
-) {
-    AnimatedVisibility(
-        visible = segment != null,
-        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it / 2 }),
-        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it / 2 }),
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = endPadding, bottom = bottomPadding)
-            .zIndex(8f)
-    ) {
-        val current = segment ?: return@AnimatedVisibility
-        val liquidSkip = LocalLiquidGlass.current
-        Surface(
-            onClick = { onSkip(current) },
-            shape = PillShape,
-            color = if (liquidSkip) Color.Transparent else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
-            contentColor = if (liquidSkip) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.liquidHudGlass(PillShape, highlighted = true)
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    horizontal = if (compact) 14.dp else 18.dp,
-                    vertical = if (compact) 9.dp else 12.dp
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = current.label,
-                    tint = IconTint.GREEN.color,
-                    modifier = Modifier.size(if (compact) 18.dp else 22.dp)
-                )
-                Text(
-                    text = current.label,
-                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (current.label != NEXT_EPISODE_LABEL) {
-                    val seconds = current.endMs / 1000
-                    Text(
-                        text = "to ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalContentColor.current.copy(alpha = 0.72f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BoxScope.DoubleTapSeekOverlay(
-    side: String?,
-    seconds: Int,
-    compact: Boolean
-) {
-    AnimatedVisibility(
-        visible = side != null && seconds > 0,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = Modifier
-            .align(if (side == "left") Alignment.CenterStart else Alignment.CenterEnd)
-            .padding(horizontal = if (compact) 24.dp else 64.dp)
-    ) {
-        val liquidSeek = LocalLiquidGlass.current
-        Surface(
-            shape = PillShape,
-            color = if (liquidSeek) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-            contentColor = if (liquidSeek) Color.White else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.liquidHudGlass(PillShape)
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    horizontal = if (compact) 16.dp else 20.dp,
-                    vertical = if (compact) 10.dp else 14.dp
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = if (side == "left") Icons.Default.FastRewind else Icons.Default.FastForward,
-                    contentDescription = null,
-                    tint = IconTint.AMBER.color,
-                    modifier = Modifier.size(if (compact) 22.dp else 26.dp)
-                )
-                Text(
-                    text = if (side == "left") "-${seconds}s" else "+${seconds}s",
-                    style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-private data class EmbeddedAudioTrack(
-    val key: String,
-    val groupIndex: Int,
-    val trackIndex: Int,
-    val displayName: String,
-    val shortLanguage: String,
-    val detail: String,
-    val isSelected: Boolean,
-    val trackGroup: TrackGroup,
-    val sampleMimeType: String? = null
-)
-
-private data class ServerAudioOption(
-    val typeKey: String,
-    val displayName: String,
-    val shortName: String,
-    val serverCount: Int
-)
-
-private fun audioLanguageSortOrder(typeKey: String): Int = when (typeKey.lowercase()) {
-    "sub", "ja", "jpn", "japanese" -> 0
-    "dub", "en", "eng", "english" -> 1
-    "id", "ind", "in", "indo", "indonesian" -> 2
-    "raw" -> 3
-    else -> 4
-}
-
-private fun audioTypeShortLanguage(typeKey: String): String {
-    val clean = typeKey.trim().lowercase()
-    return when {
-        clean == "sub" || clean == "raw" || clean == "ja" || clean == "jpn" || clean.contains("japan") -> "Japanese"
-        clean == "dub" || clean == "en" || clean == "eng" || clean.contains("english") -> "English"
-        clean == "id" || clean == "ind" || clean == "in" || clean.contains("indo") -> "Indonesian"
-        clean == "ms" || clean == "msa" || clean.contains("malay") -> "Malay"
-        clean == "ko" || clean == "kor" || clean.contains("korean") -> "Korean"
-        clean == "zh" || clean == "zho" || clean == "chi" || clean.contains("chin") -> "Chinese"
-        clean == "es" || clean == "spa" || clean.contains("span") -> "Spanish"
-        clean == "pt" || clean == "por" || clean.contains("portug") -> "Portuguese"
-        clean == "fr" || clean == "fra" || clean == "fre" || clean.contains("french") -> "French"
-        clean == "de" || clean == "deu" || clean == "ger" || clean.contains("german") -> "German"
-        clean == "th" || clean == "tha" || clean.contains("thai") -> "Thai"
-        clean == "vi" || clean == "vie" || clean.contains("viet") -> "Vietnamese"
-        clean == "ar" || clean == "ara" || clean.contains("arab") -> "Arabic"
-        clean == "hi" || clean == "hin" || clean.contains("hindi") -> "Hindi"
-        clean == "tl" || clean == "fil" || clean.contains("tagalog") || clean.contains("filip") -> "Filipino"
-        else -> {
-            val localeName = Locale.forLanguageTag(clean).getDisplayLanguage(Locale.ENGLISH)
-            if (localeName.isNotBlank() && !localeName.equals(clean, ignoreCase = true) && !localeName.equals("und", ignoreCase = true)) {
-                localeName.replaceFirstChar { it.uppercase() }
-            } else {
-                clean.replaceFirstChar { it.uppercase() }.ifBlank { "Japanese" }
-            }
-        }
-    }
-}
-
-private fun audioTypeDisplayName(typeKey: String): String {
-    return when (typeKey.trim().lowercase()) {
-        "sub" -> "Japanese (Original • Sub)"
-        "dub" -> "English (Dub)"
-        "raw" -> "Japanese (Raw)"
-        "id", "ind", "in", "indo", "indonesian" -> "Indonesian"
-        else -> audioTypeShortLanguage(typeKey)
-    }
-}
-
-private fun formatAudioLanguageName(
-    langCode: String?,
-    label: String?,
-    fallbackAudioType: String
-): Pair<String, String> {
-    val cleanLabel = label?.trim().orEmpty()
-    val cleanCode = langCode?.trim()?.lowercase().orEmpty()
-        .takeIf { it.isNotBlank() && it != "und" && it != "unknown" }
-
-    if (cleanCode != null) {
-        val shortLang = audioTypeShortLanguage(cleanCode)
-        val display = if (cleanLabel.isNotBlank() && !cleanLabel.equals(shortLang, ignoreCase = true) && !cleanLabel.equals(cleanCode, ignoreCase = true)) {
-            "$shortLang ($cleanLabel)"
-        } else {
-            shortLang
-        }
-        return Pair(display, shortLang)
-    }
-
-    if (cleanLabel.isNotBlank() && !cleanLabel.equals("und", ignoreCase = true) && !cleanLabel.equals("unknown", ignoreCase = true)) {
-        val shortLang = audioTypeShortLanguage(cleanLabel)
-        val display = if (cleanLabel.equals(shortLang, ignoreCase = true)) shortLang else cleanLabel
-        return Pair(display, shortLang)
-    }
-
-    val fallbackShort = audioTypeShortLanguage(fallbackAudioType)
-    return Pair(audioTypeDisplayName(fallbackAudioType), fallbackShort)
-}
-
-private fun extractEmbeddedAudioTracks(tracks: Tracks, fallbackAudioType: String): List<EmbeddedAudioTrack> {
-    val result = mutableListOf<EmbeddedAudioTrack>()
-    tracks.groups.forEachIndexed { groupIdx, group ->
-        if (group.type != C.TRACK_TYPE_AUDIO) return@forEachIndexed
-        val mediaGroup = group.mediaTrackGroup
-        for (trackIdx in 0 until mediaGroup.length) {
-            if (!group.isTrackSupported(trackIdx)) continue
-            val fmt = mediaGroup.getFormat(trackIdx)
-            val (displayName, shortLang) = formatAudioLanguageName(fmt.language, fmt.label, fallbackAudioType)
-            val channelLabel = when (fmt.channelCount) {
-                1 -> "Mono"
-                2 -> "Stereo"
-                6 -> "5.1 Surround"
-                8 -> "7.1 Surround"
-                else -> if (fmt.channelCount > 0) "${fmt.channelCount}ch" else null
-            }
-            val codecLabel = when {
-                fmt.sampleMimeType?.contains("mp4a", ignoreCase = true) == true || fmt.codecs?.startsWith("mp4a", ignoreCase = true) == true -> "AAC"
-                fmt.sampleMimeType?.contains("eac3", ignoreCase = true) == true -> "Dolby Digital+"
-                fmt.sampleMimeType?.contains("ac3", ignoreCase = true) == true -> "Dolby Digital"
-                fmt.sampleMimeType?.contains("opus", ignoreCase = true) == true -> "Opus"
-                fmt.sampleMimeType?.contains("flac", ignoreCase = true) == true -> "FLAC"
-                else -> null
-            }
-            val bitrateLabel = if (fmt.bitrate > 0) "${fmt.bitrate / 1000} kbps" else null
-            val detail = listOfNotNull(channelLabel, codecLabel, bitrateLabel).joinToString(" • ")
-
-            result.add(
-                EmbeddedAudioTrack(
-                    key = "${groupIdx}_${trackIdx}_${fmt.id.orEmpty()}_${fmt.language.orEmpty()}",
-                    groupIndex = groupIdx,
-                    trackIndex = trackIdx,
-                    displayName = displayName,
-                    shortLanguage = shortLang,
-                    detail = detail,
-                    isSelected = group.isTrackSelected(trackIdx),
-                    trackGroup = mediaGroup,
-                    sampleMimeType = fmt.sampleMimeType
-                )
-            )
-        }
-    }
-    return result
 }
 
 @Composable

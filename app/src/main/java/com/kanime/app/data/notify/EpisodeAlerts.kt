@@ -23,6 +23,9 @@ import com.kanime.app.R
 import com.kanime.app.data.api.AniListApi
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.download.PendingAutoDownload
+import com.kanime.app.data.download.SmartDownloadPreferences
+import com.kanime.app.data.download.SmartDownloadWorkerScheduler
 import java.util.concurrent.TimeUnit
 
 /** Scheduling + posting of "new episode" notifications for anime on the user's watchlist. */
@@ -56,7 +59,20 @@ object EpisodeAlerts {
     }
 
     fun cancel(context: Context) {
+        SmartDownloadPreferences.init(context)
+        if (SmartDownloadPreferences.subscriptionsFlow.value.isNotEmpty()) return
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+    }
+
+    /** Stops the periodic airing check only when both alerts and auto-downloads are off. */
+    fun cancelIfUnused(context: Context) {
+        EpisodeAlertPreferences.init(context)
+        SmartDownloadPreferences.init(context)
+        if (!EpisodeAlertPreferences.isEnabled() &&
+            SmartDownloadPreferences.subscriptionsFlow.value.isEmpty()
+        ) {
+            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
     }
 
     private fun ensureChannel(context: Context) {
@@ -109,24 +125,34 @@ object EpisodeAlerts {
         }
     }
 
-    /** One check: which watchlist anime aired an episode since the last check? */
+    /** One check: which watchlist or auto-download anime aired an episode since the last check? */
     internal suspend fun checkAndNotify(context: Context): Boolean {
         EpisodeAlertPreferences.init(context)
+        SmartDownloadPreferences.init(context)
         WatchHistoryStore.init(context)
         CatalogConfig.init(context)
 
-        if (!EpisodeAlertPreferences.isEnabled()) return true
+        val alertsEnabled = EpisodeAlertPreferences.isEnabled()
+        val subscriptionsByMal = SmartDownloadPreferences.subscriptionsFlow.value.values
+            .filter { it.malId != null && it.malId > 0 }
+            .groupBy { it.malId!! }
+        if (!alertsEnabled && subscriptionsByMal.isEmpty()) return true
 
         val nowSec = System.currentTimeMillis() / 1000L
         val lastCheck = EpisodeAlertPreferences.lastCheckSec()
         if (lastCheck <= 0L) {
-            // First run: just set the baseline, never announce old episodes.
+            // First run: just set the baseline, never announce or download old episodes.
             EpisodeAlertPreferences.setLastCheckSec(nowSec)
             return true
         }
 
-        val watchlistMalIds = WatchHistoryStore.watchlistFlow.value.mapNotNull { it.malId }.toSet()
-        if (watchlistMalIds.isEmpty()) {
+        val watchlistMalIds = if (alertsEnabled) {
+            WatchHistoryStore.watchlistFlow.value.mapNotNull { it.malId }.toSet()
+        } else {
+            emptySet()
+        }
+        val targetMalIds = watchlistMalIds + subscriptionsByMal.keys
+        if (targetMalIds.isEmpty()) {
             EpisodeAlertPreferences.setLastCheckSec(nowSec)
             return true
         }
@@ -134,13 +160,35 @@ object EpisodeAlerts {
         val since = maxOf(lastCheck, nowSec - MAX_LOOKBACK_SEC)
         val aired = AniListApi.getAiringSchedule(since, nowSec, useCache = false) ?: return false
 
+        var queuedAutoDownloads = false
+        val nowMs = nowSec * 1000L
         aired
-            .filter { it.malId in watchlistMalIds }
+            .filter { it.malId in targetMalIds }
             .forEach { entry ->
-                if (EpisodeAlertPreferences.markNotified(entry.malId, entry.episode)) {
-                    notifyEpisode(context, entry.malId, entry.title, entry.cover, entry.episode)
+                if (alertsEnabled && entry.malId in watchlistMalIds) {
+                    if (EpisodeAlertPreferences.markNotified(entry.malId, entry.episode)) {
+                        notifyEpisode(context, entry.malId, entry.title, entry.cover, entry.episode)
+                    }
+                }
+                subscriptionsByMal[entry.malId]?.forEach { sub ->
+                    val added = SmartDownloadPreferences.enqueuePendingAuto(
+                        PendingAutoDownload(
+                            animeId = sub.animeId,
+                            malId = entry.malId,
+                            episodeNumber = entry.episode,
+                            title = sub.title.ifBlank { entry.title },
+                            pluginId = sub.pluginId,
+                            coverUrl = sub.coverUrl.ifBlank { entry.cover.orEmpty() },
+                            discoveredAtMs = nowMs,
+                        )
+                    )
+                    if (added) queuedAutoDownloads = true
                 }
             }
+
+        if (queuedAutoDownloads) {
+            SmartDownloadWorkerScheduler.scheduleImmediate(context)
+        }
 
         EpisodeAlertPreferences.setLastCheckSec(nowSec)
         return true

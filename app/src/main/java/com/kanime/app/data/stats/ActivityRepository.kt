@@ -6,6 +6,13 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kanime.app.BuildConfig
+import com.kanime.app.data.backup.AliasRow
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.CompletedRow
+import com.kanime.app.data.backup.DailyRow
+import com.kanime.app.data.backup.RestoreMode
+import com.kanime.app.data.backup.TagRow
+import com.kanime.app.data.backup.WrappedStatsPayload
 import com.kanime.app.data.manga.ReadingSeries
 import com.kanime.app.data.model.Anime
 import kotlinx.coroutines.*
@@ -159,6 +166,77 @@ internal object ActivityRepository {
             }
             if (completion != null) complete(completion, "episode", key, episode.toString())
         }
+    }
+
+    private val backupAvailable
+        get() = ::app.isInitialized && !deleting.value && !preferences.getBoolean("pendingDelete", false)
+
+    private fun <T> SQLiteDatabase.rows(sql: String, read: (android.database.Cursor) -> T): List<T> =
+        rawQuery(sql, null).use { cursor -> buildList { while (cursor.moveToNext()) add(read(cursor)) } }
+
+    private fun jsonList(raw: String?): List<String> {
+        val array = runCatching { JSONArray(raw.orEmpty()) }.getOrNull() ?: return emptyList()
+        return List(array.length()) { array.optString(it) }
+    }
+
+    /** Null when statistics cannot be read right now. Session checkpoints are never exported. */
+    suspend fun exportBackupPayload(): WrappedStatsPayload? = withContext(io) {
+        if (!backupAvailable) return@withContext null
+        val db = database.readableDatabase
+        WrappedStatsPayload(
+            enabled = tracking.value,
+            trackingStartDay = db.rows("SELECT day FROM tracking") { it.getString(0) }.firstOrNull(),
+            daily = db.rows("SELECT day,series,ms FROM daily") { DailyRow(it.getString(0), it.getString(1), it.getLong(2)) },
+            tags = db.rows("SELECT series,genres,studios FROM tags") {
+                TagRow(it.getString(0), jsonList(it.getString(1)), jsonList(it.getString(2)))
+            },
+            aliases = db.rows("SELECT id,series FROM aliases") { AliasRow(it.getString(0), it.getString(1)) },
+            completed = db.rows("SELECT kind,series,slot,day FROM completed") {
+                CompletedRow(it.getString(0), it.getString(1), it.getString(2), it.getString(3))
+            },
+        )
+    }
+
+    /** Returns false if skipped. Merge takes the larger watch time per day, never the sum. */
+    suspend fun importBackupPayload(payload: WrappedStatsPayload, mode: RestoreMode): Boolean {
+        val applied = withContext(io) {
+            if (!backupAvailable) return@withContext false
+            database.writableDatabase.atomic {
+                if (mode == RestoreMode.REPLACE) {
+                    for (table in listOf("daily", "tags", "aliases", "completed", "tracking")) execSQL("DELETE FROM $table")
+                }
+                val known = rows("SELECT id,series FROM aliases") { it.getString(0) to it.getString(1) }.toMap()
+                val data = BackupCodec.remapStats(payload, known)
+                for (row in data.daily) {
+                    execSQL("INSERT OR IGNORE INTO daily VALUES(?,?,0)", arrayOf(row.day, row.series))
+                    execSQL("UPDATE daily SET ms=max(ms,?) WHERE day=? AND series=?", arrayOf<Any>(row.ms, row.day, row.series))
+                }
+                for (row in data.tags) {
+                    execSQL("INSERT OR IGNORE INTO tags VALUES(?,'[]','[]')", arrayOf(row.series))
+                    if (row.genres.isNotEmpty()) execSQL("UPDATE tags SET genres=? WHERE series=? AND genres='[]'",
+                        arrayOf(JSONArray(row.genres).toString(), row.series))
+                    if (row.studios.isNotEmpty()) execSQL("UPDATE tags SET studios=? WHERE series=? AND studios='[]'",
+                        arrayOf(JSONArray(row.studios).toString(), row.series))
+                }
+                for (row in data.aliases) execSQL("INSERT OR IGNORE INTO aliases VALUES(?,?)", arrayOf(row.id, row.series))
+                for (row in data.completed) {
+                    complete(row.day, row.kind, row.series, row.slot)
+                    execSQL("UPDATE completed SET day=min(day,?) WHERE year=? AND kind=? AND series=? AND slot=?",
+                        arrayOf(row.day, row.day.take(4), row.kind, row.series, row.slot))
+                }
+                data.trackingStartDay?.let {
+                    execSQL("INSERT OR IGNORE INTO tracking VALUES(1,?)", arrayOf(it))
+                    execSQL("UPDATE tracking SET day=min(day,?)", arrayOf(it))
+                }
+            }
+            revision.update { it + 1 }
+            true
+        }
+        // Merge never switches tracking back on for someone who turned it off.
+        if (applied) withContext(Dispatchers.Main) {
+            enable(if (mode == RestoreMode.REPLACE) payload.enabled else payload.enabled && tracking.value)
+        }
+        return applied
     }
 
     suspend fun summary(year: Int): YearStats = withContext(io) {

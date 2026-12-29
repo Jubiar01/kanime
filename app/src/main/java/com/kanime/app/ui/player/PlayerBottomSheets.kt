@@ -1,5 +1,9 @@
 package com.kanime.app.ui.player
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.text.font.Font
 import com.kanime.app.ui.screens.SourceIcon
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.kanime.app.ui.screens.SourceGroupHeader
@@ -614,7 +618,7 @@ internal fun PlayerStreamsSheetContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Video Quality",
+                            text = stringResource(R.string.ui_video_quality),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
@@ -1156,6 +1160,7 @@ internal fun PlayerSubtitlesSheetContent(
             }
         } else {
             val previewFontFamily = when (captionStyle.font) {
+                CaptionFont.CRUNCHY -> FontFamily(Font(R.font.fira_sans_bold, FontWeight.Bold))
                 CaptionFont.GEIST -> GeistFontFamily
                 CaptionFont.SANS_SERIF -> FontFamily.SansSerif
                 CaptionFont.SERIF -> FontFamily.Serif
@@ -1163,7 +1168,7 @@ internal fun PlayerSubtitlesSheetContent(
                 CaptionFont.CASUAL -> FontFamily.Cursive
             }
             val previewShadow = when (captionStyle.edgeStyle) {
-                CaptionEdgeStyle.OUTLINE -> Shadow(color = colorScheme.scrim, offset = Offset(0f, 0f), blurRadius = 6f)
+                CaptionEdgeStyle.OUTLINE -> Shadow(color = colorScheme.scrim, offset = Offset(0f, 3f), blurRadius = 4f)
                 CaptionEdgeStyle.DROP_SHADOW -> Shadow(color = colorScheme.scrim, offset = Offset(3f, 3f), blurRadius = 5f)
                 CaptionEdgeStyle.RAISED -> Shadow(color = colorScheme.scrim, offset = Offset(0f, 3f), blurRadius = 3f)
                 CaptionEdgeStyle.NONE -> Shadow.None
@@ -1197,8 +1202,26 @@ internal fun PlayerSubtitlesSheetContent(
                             .background(Color(captionStyle.background.argb))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
+                        if (captionStyle.edgeStyle == CaptionEdgeStyle.OUTLINE) {
+                            val strokePx = with(LocalDensity.current) {
+                                captionStyle.textSize.previewSp.sp.toPx()
+                            } * CAPTION_STROKE_RATIO
+                            Text(
+                                text = stringResource(R.string.ui_this_is_how_your_anime_captions_look),
+                                color = Color.Black,
+                                fontFamily = previewFontFamily,
+                                fontWeight = if (captionStyle.isBold) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = captionStyle.textSize.previewSp.sp,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    drawStyle = Stroke(width = strokePx, join = StrokeJoin.Round)
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics {}
+                            )
+                        }
                         Text(
-                            text = "This is how your anime captions look.",
+                            text = stringResource(R.string.ui_this_is_how_your_anime_captions_look),
                             color = Color(captionStyle.textColor.argb),
                             fontFamily = previewFontFamily,
                             fontWeight = if (captionStyle.isBold) FontWeight.Bold else FontWeight.Normal,
@@ -1250,7 +1273,7 @@ internal fun PlayerSubtitlesSheetContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Bold Captions",
+                                    text = stringResource(R.string.ui_bold_captions),
                                     color = colorScheme.onSurface,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold
@@ -1719,7 +1742,7 @@ internal fun PlayerSourceSheetContent(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search plugins or extensions",
+                            text = stringResource(R.string.ui_search_plugins_or_extensions),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colorScheme.onSurfaceVariant
                         )
@@ -1796,7 +1819,7 @@ internal fun PlayerSourceSheetContent(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Install or manage plugins in Settings → Video Source Plugins",
+                        text = stringResource(R.string.ui_install_or_manage_plugins_in_settings_vi),
                         color = colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -2018,7 +2041,7 @@ internal fun PlayerSpeedSheetContent(
                         color = colorScheme.primary
                     )
                     Text(
-                        text = "Tap preset or step ±0.25x",
+                        text = stringResource(R.string.ui_tap_preset_or_step_0_25x),
                         style = MaterialTheme.typography.labelSmall,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -2139,7 +2162,7 @@ internal fun PlayerPictureSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Video Zoom",
+                        text = stringResource(R.string.ui_video_zoom),
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
@@ -2259,7 +2282,7 @@ internal fun PlayerEnhanceSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Anime4K 2x Upscaler",
+                        text = stringResource(R.string.ui_anime4k_2x_upscaler),
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -2314,7 +2337,7 @@ internal fun PlayerEnhanceSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Anime Line Sharpening",
+                        text = stringResource(R.string.ui_anime_line_sharpening),
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -2353,7 +2376,7 @@ internal fun PlayerEnhanceSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Pre-Deband",
+                        text = stringResource(R.string.ui_pre_deband),
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -2371,7 +2394,7 @@ internal fun PlayerEnhanceSheetContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "4K Target (2160p)",
+                        text = stringResource(R.string.ui_4k_target_2160p),
                         color = colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -2427,13 +2450,13 @@ internal fun PlayerEnhanceSheetContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Before / After Split Compare",
+                            text = stringResource(R.string.ui_before_after_split_compare),
                             color = colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Left: Original • Right: Anime4K + Color",
+                            text = stringResource(R.string.ui_left_original_right_anime4k_color),
                             color = colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -2450,20 +2473,20 @@ internal fun PlayerEnhanceSheetContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Orig", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.ui_orig), style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
                         KanimeSlider(
                             value = splitCompareRatio,
                             onValueChange = onSplitCompareRatioChange,
                             valueRange = 0f..1f,
                             modifier = Modifier.weight(1f)
                         )
-                        Text("Enh", style = MaterialTheme.typography.labelSmall, color = colorScheme.primary)
+                        Text(stringResource(R.string.ui_enh), style = MaterialTheme.typography.labelSmall, color = colorScheme.primary)
                     }
                     KanimeTextButton(
                         onClick = onInspectFullscreen,
                         modifier = Modifier.align(Alignment.End)
                     ) {
-                        Text("Inspect Fullscreen")
+                        Text(stringResource(R.string.ui_inspect_fullscreen))
                     }
                 }
 
@@ -2474,13 +2497,13 @@ internal fun PlayerEnhanceSheetContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Smooth 60fps Motion (GPU Flow)",
+                            text = stringResource(R.string.ui_smooth_60fps_motion_gpu_flow),
                             color = colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Interpolates 24fps anime to 60fps with scene-cut protection",
+                            text = stringResource(R.string.ui_interpolates_24fps_anime_to_60fps_with_s),
                             color = colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -2500,7 +2523,7 @@ internal fun PlayerEnhanceSheetContent(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Match Display Refresh Rate",
+                            text = stringResource(R.string.ui_match_display_refresh_rate),
                             color = colorScheme.onSurface,
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.SemiBold

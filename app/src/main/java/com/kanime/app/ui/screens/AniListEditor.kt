@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -31,10 +33,10 @@ internal fun AniListChip(target: Target, modifier: Modifier = Modifier) {
             Text("AniList · " + (row?.caption() ?: "Add") + if (pending != null) " · Pending" else "")
         }
         if (m != null && !m.manga) TextButton({ vm.open(ListPage.Detail(m)) }) {
-            Text("AniList extras")
+            Text(stringResource(R.string.anilist_extras))
         }
         if (m != null) TextButton({ vm.open(ListPage.Find(target.copy(id = null, mal = null))) }) {
-            Text("Change match")
+            Text(stringResource(R.string.anilist_rematch))
         }
     }
 }
@@ -63,7 +65,7 @@ internal fun FindMatch(a: Account, vm: ListViewModel, target: Target) {
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text(if (target.manga) "Manga title" else "Anime title") })
             Button({ request = target.copy(title = text.trim(), id = null, mal = null); attempt++ },
-                enabled = text.isNotBlank()) { Text("Search") }
+                enabled = text.isNotBlank()) { Text(stringResource(R.string.ui_search)) }
             Text(message)
         }
         items(results) { m ->
@@ -155,16 +157,16 @@ internal fun EntryEditor(a: Account, vm: ListViewModel, m: Media, review: Boolea
                     keyboardType = if (k == "score") androidx.compose.ui.text.input.KeyboardType.Decimal
                     else androidx.compose.ui.text.input.KeyboardType.Number))
         }
-        if (a.scale == "POINT_3") Text("1 · Disliked     2 · Neutral     3 · Liked")
+        if (a.scale == "POINT_3") Text(stringResource(R.string.ui_1_disliked_2_neutral_3_liked))
         listOf("startedAt" to "Started", "completedAt" to "Finished").forEach { (k, label) ->
             OutlinedTextField(values[k].orEmpty(), { values[k] = it }, Modifier.fillMaxWidth(),
                 label = { Text("$label · YYYY-MM-DD") }, singleLine = true)
         }
         OutlinedTextField(values["notes"].orEmpty(), { values["notes"] = it }, Modifier.fillMaxWidth(),
-            label = { Text("Notes") })
+            label = { Text(stringResource(R.string.ui_notes)) })
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(values["private"].toBoolean(), { values["private"] = it.toString() })
-            Text("Private entry")
+            Text(stringResource(R.string.ui_private_entry))
         }
         val memberships = values["customLists"]?.let { JSONArray(it).strings() }.orEmpty()
         (if (m.manga) a.mangaLists else a.animeLists).forEach { name ->
@@ -176,20 +178,20 @@ internal fun EntryEditor(a: Account, vm: ListViewModel, m: Media, review: Boolea
             }
         }
         TrackingMode(a, m.key, "Tracking for this title", inherit = true)
-        if (!valid) Text("Check progress, score and dates.", color = MaterialTheme.colorScheme.error)
+        if (!valid) Text(stringResource(R.string.ui_check_progress_score_and_dates), color = MaterialTheme.colorScheme.error)
         Button({
             AniListAccount.edit(a.viewer, Pending(base, changes, scale = a.scale))
             vm.back()
         }, enabled = valid && changes.isNotEmpty() && a.queue[m.key] == queued) {
             Text(if (original.entryId == 0) "Add to AniList" else "Save to AniList")
         }
-        if (original.entryId != 0) TextButton({ removing = true }) { Text("Remove from AniList") }
+        if (original.entryId != 0) TextButton({ removing = true }) { Text(stringResource(R.string.ui_remove_from_anilist)) }
     }
     if (removing) AlertDialog(onDismissRequest = { removing = false },
         title = { Text("Remove ${m.title} from AniList?") },
-        text = { Text("Your local bookmark and history will remain.") },
+        text = { Text(stringResource(R.string.ui_your_local_bookmark_and_history_will_rem)) },
         confirmButton = { TextButton({
             AniListAccount.edit(a.viewer, Pending(original, emptyMap(), delete = true))
             vm.back()
-        }) { Text("Remove") } }, dismissButton = { TextButton({ removing = false }) { Text("Cancel") } })
+        }) { Text(stringResource(R.string.explore_remove_recent)) } }, dismissButton = { TextButton({ removing = false }) { Text(stringResource(R.string.action_cancel)) } })
 }

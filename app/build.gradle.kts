@@ -115,6 +115,13 @@ android {
     testOptions.unitTests.isIncludeAndroidResources = true
 }
 
+// Robolectric and Compose tests outgrow Gradle's default 512 MB test heap.
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "3g"
+    // Restart the test JVM now and then so memory held by Robolectric sandboxes is released.
+    forkEvery = 20
+}
+
 composeCompiler {
     // Treat immutable-by-convention types (e.g. kotlin.collections.List) as stable so
     // list-holding composables can skip recomposition.

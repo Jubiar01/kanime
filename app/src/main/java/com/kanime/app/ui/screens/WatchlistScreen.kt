@@ -76,7 +76,9 @@ import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.download.DownloadEngine
 import com.kanime.app.data.download.DownloadLibraryEntry
+import com.kanime.app.data.download.SmartDownloadCleanup
 import com.kanime.app.data.download.computeDownloadFraction
+import com.kanime.app.data.download.computeStorageSummary
 import com.kanime.app.data.download.formatDownloadBytes
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.repository.AnimeRepository
@@ -115,6 +117,12 @@ fun WatchlistScreen(
     val downloadEntries: List<DownloadLibraryEntry>? = if (showDownloads) {
         DownloadEngine.libraryEntriesFlow.collectAsStateWithLifecycle(initialValue = null).value
     } else emptyList()
+    val watchedEpisodeKeys: Set<String> = if (showDownloads) {
+        WatchHistoryStore.watchedEpisodeKeysFlow.collectAsStateWithLifecycle().value
+    } else emptySet()
+    val downloadMaxStorageMb: Int = if (showDownloads) {
+        CatalogConfig.downloadMaxStorageMbFlow.collectAsStateWithLifecycle().value
+    } else 0
 
     val watchlistAnime = remember(uiState.savedWatchlist, uiState.watchlistIds) {
         if (uiState.savedWatchlist.isNotEmpty() || uiState.watchlistIds.isEmpty()) {
@@ -137,6 +145,27 @@ fun WatchlistScreen(
         historyItems = uiState.watchHistory,
         downloadItems = downloadEntries.orEmpty(),
         downloadsLoading = downloadEntries == null,
+        watchedEpisodeKeys = watchedEpisodeKeys,
+        maxStorageMb = downloadMaxStorageMb,
+        onClearWatchedDownloads = {
+            val activeKey = uiState.playingEpisode?.let { (anime, ep) ->
+                SmartDownloadCleanup.playbackKey(anime.id, ep.episodeNumber)
+            }
+            val (deletedCount, freedBytes) = SmartDownloadCleanup.deleteWatchedDownloads(
+                context = context,
+                activePlaybackKey = activeKey,
+                keepLastWatched = false,
+            )
+            if (deletedCount > 0) {
+                showToastOrSnackbar(
+                    context.getString(
+                        R.string.library_cleared_watched_toast,
+                        deletedCount,
+                        formatDownloadBytes(freedBytes),
+                    )
+                )
+            }
+        },
         onToggleTheme = onToggleTheme,
         selectedTab = uiState.selectedLibraryTab,
         onSelectTab = { viewModel.selectLibraryTab(it) },
@@ -240,6 +269,9 @@ internal fun WatchlistScreenContent(
     onRetryFailedDownloads: () -> Unit = {},
     onRemoveDownload: (DownloadLibraryEntry) -> Unit = {},
     onClearDownloads: () -> Unit = {},
+    watchedEpisodeKeys: Set<String> = emptySet(),
+    maxStorageMb: Int = 0,
+    onClearWatchedDownloads: () -> Unit = {},
     onNavigateExplore: () -> Unit,
     onNavigateHome: () -> Unit,
     onNavigateSettings: (() -> Unit)? = null,
@@ -283,6 +315,7 @@ internal fun WatchlistScreenContent(
     var stats by rememberSaveable { mutableStateOf(false) }
     if (stats && com.kanime.app.BuildConfig.WRAPPED) StatsScreen { stats = false }
     var showClearDownloadsDialog by remember { mutableStateOf(false) }
+    var showClearWatchedDialog by remember { mutableStateOf(false) }
     var deleteDownloadTarget by remember { mutableStateOf<DownloadLibraryEntry?>(null) }
 
     val showClearAction = when (activeTab) {
@@ -465,60 +498,111 @@ internal fun WatchlistScreenContent(
                             )
                         }
                     } else {
-                        val (totalBytes, activeCount, failedCount) = remember(downloadResults) {
-                            var bytes = 0L
+                        val storageSummary = remember(downloadResults, watchedEpisodeKeys, maxStorageMb) {
+                            computeStorageSummary(downloadResults, watchedEpisodeKeys, maxStorageMb)
+                        }
+                        val (activeCount, failedCount) = remember(downloadResults) {
                             var active = 0
                             var failed = 0
                             for (entry in downloadResults) {
-                                bytes += entry.bytesDownloaded.coerceAtLeast(0L)
                                 if (entry.isActive) active++
                                 if (entry.isFailed) failed++
                             }
-                            Triple(bytes, active, failed)
+                            active to failed
                         }
 
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = horizontalPad)
                                 .padding(bottom = KanimeSpacing.sm),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            val summary = buildString {
-                                append("${downloadResults.size} episode${if (downloadResults.size == 1) "" else "s"}")
-                                if (totalBytes > 0L) {
-                                    append(" · ${formatDownloadBytes(totalBytes)}")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val summary = buildString {
+                                    append("${downloadResults.size} episode${if (downloadResults.size == 1) "" else "s"}")
+                                    val capBytes = storageSummary.maxBytes
+                                    if (capBytes != null && capBytes > 0L) {
+                                        append(
+                                            " · " + stringResource(
+                                                R.string.library_storage_usage,
+                                                formatDownloadBytes(storageSummary.totalBytes),
+                                                formatDownloadBytes(capBytes),
+                                            )
+                                        )
+                                    } else if (storageSummary.totalBytes > 0L) {
+                                        append(" · ${formatDownloadBytes(storageSummary.totalBytes)}")
+                                    }
+                                    if (activeCount > 0) {
+                                        append(" · $activeCount active")
+                                    }
                                 }
-                                if (activeCount > 0) {
-                                    append(" · $activeCount active")
+                                Text(
+                                    text = summary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (storageSummary.isOverLimit) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (storageSummary.watchedCount > 0 && !filtered) {
+                                        KanimeTextButton(
+                                            onClick = { showClearWatchedDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.library_clear_watched_downloads,
+                                                    storageSummary.watchedCount,
+                                                ),
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+                                    if (failedCount > 0 && !filtered) {
+                                        KanimeTextButton(
+                                            onClick = onRetryFailedDownloads,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                tint = IconTint.TEAL.color,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "${stringResource(R.string.library_retry_failed)} ($failedCount)",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            Text(
-                                text = summary,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (failedCount > 0 && !filtered) {
-                                KanimeTextButton(
-                                    onClick = onRetryFailedDownloads,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        tint = IconTint.TEAL.color,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "${stringResource(R.string.library_retry_failed)} ($failedCount)",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
+                            storageSummary.usageFraction?.let { fraction ->
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = if (storageSummary.isNearLimit) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    strokeCap = StrokeCap.Round,
+                                )
                             }
                         }
 
@@ -622,10 +706,10 @@ internal fun WatchlistScreenContent(
                 Column {
                     Text(stringResource(R.string.library_clear_history_body))
                     if (com.kanime.app.BuildConfig.WRAPPED) {
-                        Text("Statistics are kept unless selected below. Deletion cannot be undone.")
+                        Text(stringResource(R.string.ui_statistics_are_kept_unless_selected_belo))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.Checkbox(includeStats, { includeStats = it })
-                            Text("Also delete statistics and stop tracking")
+                            Text(stringResource(R.string.ui_also_delete_statistics_and_stop_tracking))
                         }
                     }
                 }
@@ -641,6 +725,46 @@ internal fun WatchlistScreenContent(
             },
             dismissButton = {
                 KanimeTextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showClearWatchedDialog) {
+        val watchedSummary = remember(downloadItems, watchedEpisodeKeys, maxStorageMb) {
+            computeStorageSummary(downloadItems, watchedEpisodeKeys, maxStorageMb)
+        }
+        AlertDialog(
+            onDismissRequest = { showClearWatchedDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text(stringResource(R.string.library_clear_watched_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.library_clear_watched_body,
+                        watchedSummary.watchedCount,
+                        formatDownloadBytes(watchedSummary.watchedBytes),
+                    )
+                )
+            },
+            confirmButton = {
+                KanimeFilledButton(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        onClearWatchedDownloads()
+                        showClearWatchedDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                KanimeTextButton(onClick = { showClearWatchedDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

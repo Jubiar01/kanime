@@ -29,11 +29,17 @@ enum class AnimeUpscaleQuality(
         shortLabel = "Fast",
         description = "Lightweight CNN-S + fast sharpening — 60+ FPS & low battery",
     ),
+    KANIME_LITE(
+        id = "kanime_lite",
+        label = "KAnime AI Lite",
+        shortLabel = "KLite",
+        description = "Small KAnime CNN — cleaner lines & less blocking on entry-level GPUs",
+    ),
     KANIME_CNN(
         id = "kanime_cnn",
         label = "KAnime AI (CNN)",
         shortLabel = "KCNN",
-        description = "Trained KAnime 32-ch residual CNN — crisp lines & smooth deblocking for mid-high GPUs",
+        description = "Trained KAnime 7-layer CNN — crisp lines & smooth deblocking for mid-high GPUs",
     ),
     HIGH(
         id = "high",
@@ -95,6 +101,7 @@ enum class AnimeSharpenStrength(
 
 internal enum class EffectiveShaderTier(val badge: String) {
     ULTRA("M+"),
+    KANIME_LITE("KLITE"),
     KANIME_CNN("KCNN"),
     HIGH("HQ"),
     FAST("Fast"),
@@ -136,6 +143,8 @@ internal object AnimeShaders {
     private const val UPSCALE_DENOISE_M_SHADER = "Anime4K_Upscale_Denoise_CNN_x2_M.glsl"
     private const val KANIME_RESTORE_CNN_SHADER = "KAnime_MidHigh_Restore_CNN.glsl"
     private const val KANIME_UPSCALE_CNN_SHADER = "KAnime_MidHigh_Upscale_CNN_x2.glsl"
+    private const val KANIME_LITE_RESTORE_SHADER = "KAnime_Low_Restore_CNN.glsl"
+    private const val KANIME_LITE_UPSCALE_SHADER = "KAnime_Low_Upscale_CNN_x2.glsl"
     private const val FINAL_SHARPEN_SHADER = "Nuvio_Line_Sharpen.glsl"
     private const val UPSCALE_CONDITION = "//!WHEN OUTPUT.w MAIN.w / 1.200 > OUTPUT.h MAIN.h / 1.200 > *"
     const val MINIMUM_UPSCALE_LONG_SIDE = 1920
@@ -148,6 +157,7 @@ internal object AnimeShaders {
         UPSCALE_M_SHADER,
         UPSCALE_DENOISE_M_SHADER,
         KANIME_UPSCALE_CNN_SHADER,
+        KANIME_LITE_UPSCALE_SHADER,
     )
 
     fun shaderNames(
@@ -160,6 +170,7 @@ internal object AnimeShaders {
         val tier = when (quality) {
             AnimeUpscaleQuality.AUTO -> EffectiveShaderTier.HIGH
             AnimeUpscaleQuality.FAST -> EffectiveShaderTier.FAST
+            AnimeUpscaleQuality.KANIME_LITE -> EffectiveShaderTier.KANIME_LITE
             AnimeUpscaleQuality.KANIME_CNN -> EffectiveShaderTier.KANIME_CNN
             AnimeUpscaleQuality.HIGH -> EffectiveShaderTier.HIGH
             AnimeUpscaleQuality.ULTRA -> EffectiveShaderTier.ULTRA
@@ -196,6 +207,14 @@ internal object AnimeShaders {
                     add(FINAL_SHARPEN_SHADER)
                 }
                 if (upscaleEnabled) add(UPSCALE_S_SHADER)
+            }
+            EffectiveShaderTier.KANIME_LITE -> {
+                add(CLAMP_HIGHLIGHTS_SHADER)
+                if (lineSharpenEnabled) {
+                    add(KANIME_LITE_RESTORE_SHADER)
+                    add(FINAL_SHARPEN_SHADER)
+                }
+                if (upscaleEnabled) add(KANIME_LITE_UPSCALE_SHADER)
             }
             EffectiveShaderTier.KANIME_CNN -> {
                 add(CLAMP_HIGHLIGHTS_SHADER)
@@ -310,6 +329,12 @@ internal object AnimeShaders {
                 listOf(EffectiveShaderTier.ULTRA_LIGHT)
             } else {
                 listOf(EffectiveShaderTier.FAST, EffectiveShaderTier.ULTRA_LIGHT)
+            }
+            // Anime4K-S costs more than Lite, so a struggling device drops straight to Ultra Light.
+            AnimeUpscaleQuality.KANIME_LITE -> if (qhdInput && gpuTier == GpuTier.LOW) {
+                listOf(EffectiveShaderTier.ULTRA_LIGHT)
+            } else {
+                listOf(EffectiveShaderTier.KANIME_LITE, EffectiveShaderTier.ULTRA_LIGHT)
             }
             AnimeUpscaleQuality.KANIME_CNN -> if (qhdInput && gpuTier == GpuTier.LOW) {
                 listOf(EffectiveShaderTier.ULTRA_LIGHT)
@@ -488,6 +513,7 @@ internal object AnimeShaders {
             it.endsWith("/$RESTORE_S_SHADER") ||
                 it.endsWith("/$RESTORE_M_SHADER") ||
                 it.endsWith("/$KANIME_RESTORE_CNN_SHADER") ||
+                it.endsWith("/$KANIME_LITE_RESTORE_SHADER") ||
                 it.endsWith("/$FINAL_SHARPEN_SHADER")
         }
         if (!upscaleEnabled && !lineSharpenEnabled) return null

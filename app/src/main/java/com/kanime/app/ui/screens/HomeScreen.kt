@@ -329,20 +329,32 @@ internal fun HomeScreenContent(
                     }
 
                     item(key = "hero_carousel", contentType = "hero") {
-                        if (heroItems.isEmpty() && isLoading) {
-                            val heroImmersive = heroBannerIsImmersive(windowSize, LocalChristmasTheme.current)
-                            Box(modifier = Modifier.padding(horizontal = if (heroImmersive) 0.dp else horizontalPad)) {
-                                HeroBannerSkeleton(statusBarInset = heroStatusInset)
+                        Box {
+                            if (heroItems.isEmpty() && isLoading) {
+                                val heroImmersive = heroBannerIsImmersive(windowSize, LocalChristmasTheme.current)
+                                Box(modifier = Modifier.padding(horizontal = if (heroImmersive) 0.dp else horizontalPad)) {
+                                    HeroBannerSkeleton(statusBarInset = heroStatusInset)
+                                }
+                            } else if (heroItems.isNotEmpty()) {
+                                HeroBannerCarousel(
+                                    animes = heroItems,
+                                    watchlistIds = watchlistIds,
+                                    onWatchClick = onOpenAnime,
+                                    onToggleWatchlist = onToggleWatchlist,
+                                    isActive = isTabActive && readingShelf?.readerOpen != true,
+                                    statusBarInset = heroStatusInset
+                                )
                             }
-                        } else if (heroItems.isNotEmpty()) {
-                            HeroBannerCarousel(
-                                animes = heroItems,
-                                watchlistIds = watchlistIds,
-                                onWatchClick = onOpenAnime,
-                                onToggleWatchlist = onToggleWatchlist,
-                                isActive = isTabActive && readingShelf?.readerOpen != true,
-                                statusBarInset = heroStatusInset
-                            )
+                            // Scrolls with the banner; the top bar takes over once it is gone.
+                            if (hasAniList) Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = heroStatusInset + 8.dp, end = horizontalPad),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                            ) {
+                                AniListProfileButton()
+                            }
                         }
                     }
 

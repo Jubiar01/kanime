@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
@@ -130,7 +132,7 @@ internal fun SourceGroupHeader(extension: Boolean, count: Int, onManage: (() -> 
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
             )
         }
-        if (onManage != null) TextButton(onClick = onManage) { Text("Manage") }
+        if (onManage != null) TextButton(onClick = onManage) { Text(stringResource(R.string.ui_manage)) }
     }
 }
 

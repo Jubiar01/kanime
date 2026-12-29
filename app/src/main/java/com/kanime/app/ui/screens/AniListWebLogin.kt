@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -57,7 +59,7 @@ internal fun AniListWebLogin(attempt: LoginAttempt, onDismiss: () -> Unit, onUse
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
                     CircularProgressIndicator()
-                    Text("Verifying your AniList account…", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.ui_verifying_your_anilist_account), style = MaterialTheme.typography.titleMedium)
                 }
                 return@Surface
             }
@@ -66,9 +68,9 @@ internal fun AniListWebLogin(attempt: LoginAttempt, onDismiss: () -> Unit, onUse
                     verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Close sign-in") }
                     Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("anilist.co", Modifier.weight(1f).padding(start = 6.dp),
+                    Text(stringResource(R.string.ui_anilist_co), Modifier.weight(1f).padding(start = 6.dp),
                         style = MaterialTheme.typography.titleMedium)
-                    KanimeTextButton(onClick = onUseToken) { Text("Use token") }
+                    KanimeTextButton(onClick = onUseToken) { Text(stringResource(R.string.ui_use_token)) }
                 }
                 if (loading && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val message = error
@@ -76,7 +78,7 @@ internal fun AniListWebLogin(attempt: LoginAttempt, onDismiss: () -> Unit, onUse
                     Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
                         Text(message, style = MaterialTheme.typography.bodyLarge)
-                        Button(onClick = { retry++; loading = true; error = null }) { Text("Try again") }
+                        Button(onClick = { retry++; loading = true; error = null }) { Text(stringResource(R.string.ui_try_again)) }
                     }
                 } else key(retry) {
                     AndroidView(

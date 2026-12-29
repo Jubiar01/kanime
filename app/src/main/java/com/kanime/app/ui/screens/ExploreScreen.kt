@@ -351,7 +351,7 @@ internal fun ExploreScreenContent(
                         horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                         listFilters()
                         if (!isQueryActive && displayList.isEmpty() && canLoadMore && !isLoadingMore) {
-                            androidx.compose.material3.TextButton(onClick = onLoadMore) { Text("Load more") }
+                            androidx.compose.material3.TextButton(onClick = onLoadMore) { Text(stringResource(R.string.ui_load_more)) }
                         }
                     }
                 }

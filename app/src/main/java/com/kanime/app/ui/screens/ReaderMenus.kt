@@ -107,7 +107,7 @@ internal fun ReaderLibrary(
         if (savedOnly) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 if (marks.isEmpty()) item {
-                    Text("Tap the bookmark icon on a page to save it here.", Modifier.padding(20.dp))
+                    Text(stringResource(R.string.ui_tap_the_bookmark_icon_on_a_page_to_save), Modifier.padding(20.dp))
                 }
                 items(marks) { mark ->
                     val edition = remember(catalog, mark) { mark.resolve(catalog) }
@@ -137,11 +137,11 @@ internal fun ReaderLibrary(
             OutlinedTextField(
                 value = query, onValueChange = { query = it.take(80) }, singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                placeholder = { Text("Chapter number or title") }, shape = PillShape,
+                placeholder = { Text(stringResource(R.string.ui_chapter_number_or_title)) }, shape = PillShape,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             )
             LazyColumn(state = chapters, modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                if (filtered.isEmpty()) item { Text("No matching chapters.", Modifier.padding(20.dp)) }
+                if (filtered.isEmpty()) item { Text(stringResource(R.string.ui_no_matching_chapters), Modifier.padding(20.dp)) }
                 items(filtered, key = { "${it.sourceId}:${it.id}" }) { item ->
                     ListItem(
                         headlineContent = { Text(item.label) },

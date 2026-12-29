@@ -2,6 +2,8 @@ package com.kanime.app.data.api
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.RestoreMode
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,6 +88,22 @@ object AnimePlaybackPrefsStore {
         persistExecutor.execute {
             val encoded = encodeEntries(snapshot)
             targetPrefs.edit().putString(KEY_ENTRIES, encoded).apply()
+        }
+    }
+
+    fun exportEntries(): List<AnimePlaybackPrefs> = synchronized(cache) { cache.values.toList() }
+
+    internal fun applyEntries(entries: List<AnimePlaybackPrefs>, mode: RestoreMode) {
+        val snapshot = synchronized(cache) {
+            val existing = if (mode == RestoreMode.REPLACE) emptyList() else cache.values.toList()
+            val result = BackupCodec.mergePlaybackPrefs(existing, entries)
+            cache.clear()
+            result.forEach { cache[it.animeId] = it }
+            result
+        }
+        val targetPrefs = prefs ?: return
+        persistExecutor.execute {
+            targetPrefs.edit().putString(KEY_ENTRIES, encodeEntries(snapshot)).apply()
         }
     }
 

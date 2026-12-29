@@ -121,6 +121,7 @@ internal fun AddRepositoryDialog(
     error: String?,
     onAddressChange: (String) -> Unit,
     onDismiss: () -> Unit,
+    suggestions: List<RepositoryTemplate>,
     onSubmit: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -152,7 +153,7 @@ internal fun AddRepositoryDialog(
             modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy,
             shape = MaterialTheme.shapes.medium, isError = issue != null,
             label = { Text(stringResource(R.string.extension_repository_url)) },
-            placeholder = { Text("https://…/index.json") },
+            placeholder = { Text(stringResource(R.string.ui_https_index_json)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focus.clearFocus(); submit() }),
             trailingIcon = {
@@ -174,12 +175,13 @@ internal fun AddRepositoryDialog(
         )
         if (issue != null) DialogError(issue)
         Text(stringResource(R.string.extension_repository_help), style = MaterialTheme.typography.bodySmall)
+        SuggestedRepositories(suggestions, busy, null, "Use") { onAddressChange(it.url) }
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLowest) {
             Column(Modifier.fillMaxWidth().padding(KanimeSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs)) {
                 Text(stringResource(R.string.extension_repository_shortcut),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Text("owner/repository", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.ui_owner_repository), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
                 Text(stringResource(R.string.extension_repository_branch), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

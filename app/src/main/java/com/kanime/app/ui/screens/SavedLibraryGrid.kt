@@ -149,7 +149,7 @@ private fun LibrarySortRow(sort: LibrarySort, onSort: (LibrarySort) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(
-            "Saved anime", Modifier.align(Alignment.CenterVertically).semantics { heading() },
+            stringResource(R.string.ui_saved_anime), Modifier.align(Alignment.CenterVertically).semantics { heading() },
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
         )
         Box(Modifier.align(Alignment.CenterVertically)) {

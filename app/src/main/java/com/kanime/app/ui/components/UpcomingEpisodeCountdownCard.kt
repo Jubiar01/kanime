@@ -1,5 +1,7 @@
 package com.kanime.app.ui.components
 
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -126,7 +128,8 @@ fun UpcomingEpisodeCountdownCard(
     totalEpisodes: Int? = null,
     duration: String? = null,
     studio: String? = null,
-    isUpcomingSeries: Boolean = false
+    isUpcomingSeries: Boolean = false,
+    onWatchPreview: (() -> Unit)? = null
 ) {
     val configuration = LocalConfiguration.current
     val windowSize = LocalWindowSizeClass.current
@@ -218,6 +221,8 @@ fun UpcomingEpisodeCountdownCard(
 
                     UpcomingReleaseDateBanner(fullDateAndZone = fullDateAndZone)
 
+                    onWatchPreview?.let { WatchPreviewButton(onClick = it) }
+
                     UpcomingCountdownTimerStrip(
                         parts = parts,
                         compactTiles = isNarrow
@@ -266,6 +271,8 @@ fun UpcomingEpisodeCountdownCard(
 
                             UpcomingReleaseDateBanner(fullDateAndZone = fullDateAndZone)
 
+                            onWatchPreview?.let { WatchPreviewButton(onClick = it) }
+
                             if (inlineCountdownInSplit) {
                                 UpcomingCountdownTimerStrip(
                                     parts = parts,
@@ -284,6 +291,15 @@ fun UpcomingEpisodeCountdownCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WatchPreviewButton(onClick: () -> Unit) {
+    Button(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Default.PlayArrow, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.detail_watch_preview))
     }
 }
 

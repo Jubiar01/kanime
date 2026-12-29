@@ -12,6 +12,7 @@ import com.kanime.app.R
 import kotlin.math.roundToInt
 
 enum class CaptionFont(val id: String, val label: String) {
+    CRUNCHY("fira", "Anime"),
     GEIST("geist", "Geist"),
     SANS_SERIF("sans_serif", "Sans-Serif"),
     SERIF("serif", "Serif"),
@@ -19,7 +20,7 @@ enum class CaptionFont(val id: String, val label: String) {
     CASUAL("casual", "Casual");
 
     companion object {
-        fun fromId(id: String?): CaptionFont = entries.firstOrNull { it.id == id } ?: GEIST
+        fun fromId(id: String?): CaptionFont = entries.firstOrNull { it.id == id } ?: CRUNCHY
     }
 }
 
@@ -308,11 +309,11 @@ internal fun computeCaptionViewMarginsDp(
 ).margins
 
 data class CaptionStyleSettings(
-    val font: CaptionFont = CaptionFont.GEIST,
+    val font: CaptionFont = CaptionFont.CRUNCHY,
     val textSize: CaptionTextSize = CaptionTextSize.MEDIUM,
     val textColor: CaptionColor = CaptionColor.WHITE,
-    val edgeStyle: CaptionEdgeStyle = CaptionEdgeStyle.DROP_SHADOW,
-    val background: CaptionBackground = CaptionBackground.TRANSLUCENT,
+    val edgeStyle: CaptionEdgeStyle = CaptionEdgeStyle.OUTLINE,
+    val background: CaptionBackground = CaptionBackground.NONE,
     val position: CaptionPosition = CaptionPosition.NORMAL,
     val isBold: Boolean = true,
     val preserveEmbeddedStyles: Boolean = false
@@ -336,6 +337,10 @@ fun applyCaptionStyle(
     subtitleView ?: return
     val typefaceStyle = if (style.isBold) Typeface.BOLD else Typeface.NORMAL
     val typeface = when (style.font) {
+        CaptionFont.CRUNCHY -> {
+            val fontRes = if (style.isBold) R.font.fira_sans_bold else R.font.fira_sans_medium
+            ResourcesCompat.getFont(context, fontRes) ?: Typeface.create(Typeface.SANS_SERIF, typefaceStyle)
+        }
         CaptionFont.GEIST -> {
             val fontRes = if (style.isBold) R.font.geist_bold else R.font.geist_medium
             ResourcesCompat.getFont(context, fontRes) ?: Typeface.create(Typeface.SANS_SERIF, typefaceStyle)
@@ -382,4 +387,34 @@ fun applyCaptionStyle(
     }
     subtitleView.setBottomPaddingFraction(resolved.bottomPaddingFraction)
     subtitleView.setPadding(hPadPx, topPadPx, hPadPx, bottomPadPx)
+
+    // The thick outline is drawn by our own view; boxed or embedded styles stay with Media3.
+    val useOutlined = style.edgeStyle == CaptionEdgeStyle.OUTLINE &&
+        style.background == CaptionBackground.NONE &&
+        !style.preserveEmbeddedStyles
+    var outlined = subtitleView.outlinedCaptionView()
+    if (useOutlined) {
+        if (outlined == null) {
+            outlined = OutlinedCaptionView(context)
+            subtitleView.addView(outlined)
+        }
+        val sizePx = if (resolved.useFixedSpTextSize) {
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                resolved.textSizeSp,
+                context.resources.displayMetrics
+            )
+        } else 0f
+        outlined.configure(
+            style.textColor.argb,
+            typeface,
+            sizePx,
+            resolved.fractionalTextSize,
+            resolved.bottomPaddingFraction
+        )
+        subtitleView.showStockOutput(false)
+    } else {
+        if (outlined != null) subtitleView.removeView(outlined)
+        subtitleView.showStockOutput(true)
+    }
 }

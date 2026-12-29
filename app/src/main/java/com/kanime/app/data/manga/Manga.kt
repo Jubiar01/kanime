@@ -1,6 +1,9 @@
 package com.kanime.app.data.manga
 
 import android.content.Context
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.MangaPrefsPayload
+import com.kanime.app.data.backup.RestoreMode
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.plugin.AnimeSourcePlugin
 import org.json.JSONObject
@@ -113,6 +116,48 @@ internal class MangaStore(context: Context) {
         ReadingProgress.decode(prefs.getString("progress:$plugin:$manga:$lang", null))
     fun save(plugin: String, manga: String, lang: String, progress: ReadingProgress) {
         prefs.edit().putString("progress:$plugin:$manga:$lang", progress.encode()).apply()
+    }
+
+    fun exportPrefs(): MangaPrefsPayload {
+        val all = prefs.all
+        fun strings(prefix: String) = all.entries.mapNotNull { (key, value) ->
+            if (key.startsWith(prefix) && value is String) key.removePrefix(prefix) to value else null
+        }.toMap()
+        val globals = buildMap<String, Any> {
+            BackupCodec.MANGA_GLOBAL_STRINGS.forEach { key -> (all[key] as? String)?.let { put(key, it) } }
+            (all[BackupCodec.MANGA_GLOBAL_COLORIZE] as? Boolean)?.let { put(BackupCodec.MANGA_GLOBAL_COLORIZE, it) }
+        }
+        return MangaPrefsPayload(
+            globals = globals,
+            pinnedSources = strings("pinnedSource:"),
+            bookmarks = strings("bookmarks:").mapValues { PageBookmark.decode(it.value) },
+            matches = strings("match:"),
+            matchTitles = strings("matchTitle:"),
+            translations = strings("translation:"),
+            readChapters = all.entries.filter { it.key.startsWith("read:") }.associate { (key, value) ->
+                key.removePrefix("read:") to (value as? Set<*>).orEmpty().filterIsInstance<String>().toSet()
+            },
+        )
+    }
+
+    /** Only touches the backed-up keys; anything else in this file stays as it is. */
+    fun applyPrefs(payload: MangaPrefsPayload, mode: RestoreMode) {
+        val target = if (mode == RestoreMode.REPLACE) payload
+        else BackupCodec.mergeMangaPrefs(exportPrefs(), payload)
+        val prefixes = listOf("pinnedSource:", "bookmarks:", "match:", "matchTitle:", "translation:", "read:")
+        val globals = BackupCodec.MANGA_GLOBAL_STRINGS + BackupCodec.MANGA_GLOBAL_COLORIZE
+        val editor = prefs.edit()
+        prefs.all.keys.filter { key -> key in globals || prefixes.any(key::startsWith) }.forEach { editor.remove(it) }
+        target.globals.forEach { (key, value) ->
+            if (value is Boolean) editor.putBoolean(key, value) else editor.putString(key, value as String)
+        }
+        target.pinnedSources.forEach { (k, v) -> editor.putString("pinnedSource:$k", v) }
+        target.bookmarks.forEach { (k, v) -> editor.putString("bookmarks:$k", PageBookmark.encode(v)) }
+        target.matches.forEach { (k, v) -> editor.putString("match:$k", v) }
+        target.matchTitles.forEach { (k, v) -> editor.putString("matchTitle:$k", v) }
+        target.translations.forEach { (k, v) -> editor.putString("translation:$k", v) }
+        target.readChapters.forEach { (k, v) -> editor.putStringSet("read:$k", v) }
+        check(editor.commit()) { "Could not save manga preferences" }
     }
 }
 

@@ -89,7 +89,7 @@ internal data class Account(
         if (id != null) return visible((if (t.manga) "m:" else "a:") + id)?.media
         return t.mal?.let { mal -> entries.values.singleOrNull { it.media.manga == t.manga && it.media.mal == mal }?.media }
     }
-    fun mode(m: Media) = modes[m.key] ?: modes[if (m.manga) "manga" else "anime"] ?: Tracking.Ask
+    fun mode(m: Media) = modes[m.key] ?: modes[if (m.manga) "manga" else "anime"] ?: Tracking.Automatic
 }
 
 // Compare only the fields the user changed. A removed and re-created entry is a different edit target.

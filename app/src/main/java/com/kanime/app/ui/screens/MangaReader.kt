@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.material.icons.filled.ErrorOutline
+import com.kanime.app.ui.components.EmptyStateView
 import com.kanime.app.data.anilist.target
 
 import androidx.compose.foundation.background
@@ -311,10 +313,7 @@ internal fun MangaReader(
                 }
                 failure?.let { message ->
                     Surface(Modifier.align(Alignment.Center).padding(24.dp), shape = MaterialTheme.shapes.large) {
-                        Column(Modifier.padding(16.dp)) {
-                            Text(message)
-                            TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.action_retry)) }
-                        }
+                        EmptyStateView(Icons.Filled.ErrorOutline, message, actionLabel = stringResource(R.string.action_retry), onAction = { refresh++ })
                     }
                 }
                 if (controls || images.isEmpty()) {

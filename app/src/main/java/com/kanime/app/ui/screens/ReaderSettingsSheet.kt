@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -156,7 +158,7 @@ internal fun ReaderSettingsSheet(
                     low = "30%", high = "100%"
                 ) { changeOptions(options.copy(brightness = it)) }
                 Column(Modifier.padding(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Page background", style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.ui_page_background), style = MaterialTheme.typography.titleSmall)
                     KanimeChoiceGroup(
                         options = ReaderBackground.entries.toList(), selectedOption = options.background,
                         onSelect = { changeOptions(options.copy(background = it)) },

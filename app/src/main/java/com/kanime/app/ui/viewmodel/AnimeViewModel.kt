@@ -11,6 +11,7 @@ import com.kanime.app.data.api.WatchHistoryEntry
 import com.kanime.app.data.api.WatchHistoryStore
 import com.kanime.app.data.api.WatchlistToggleResult
 import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.SmartDownloadCleanup
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
 import com.kanime.app.data.model.AnimeFranchiseSections
@@ -717,6 +718,9 @@ class AnimeViewModel : ViewModel() {
         }
         val resumeMs = (startPositionMs ?: WatchHistoryStore.getResumePositionMs(anime.id, episode.episodeNumber))
             .coerceAtLeast(0L)
+        SmartDownloadCleanup.onActivePlaybackChanged(
+            SmartDownloadCleanup.playbackKey(anime.id, episode.episodeNumber)
+        )
         WatchHistoryStore.recordProgress(
             anime = anime,
             episode = episode,
@@ -818,6 +822,9 @@ class AnimeViewModel : ViewModel() {
         seasonsJob?.cancel()
 
         val resumeMs = WatchHistoryStore.getResumePositionMs(animeId, episodeNumber).coerceAtLeast(0L)
+        SmartDownloadCleanup.onActivePlaybackChanged(
+            SmartDownloadCleanup.playbackKey(animeId, episodeNumber)
+        )
         WatchHistoryStore.recordProgress(
             anime = offlineAnime,
             episode = matchedEpisode,
@@ -896,7 +903,7 @@ class AnimeViewModel : ViewModel() {
     fun saveWatchProgress(anime: Anime, episode: Episode, positionMs: Long, durationMs: Long) {
         if (positionMs <= 0L && durationMs <= 0L) return
         val playing = _uiState.value.playingEpisode
-        WatchHistoryStore.recordProgress(
+        val newlyWatched = WatchHistoryStore.recordProgress(
             anime = anime,
             episode = episode,
             positionMs = positionMs,
@@ -904,6 +911,9 @@ class AnimeViewModel : ViewModel() {
             updateRecentHistory = playing == null ||
                 (playing.first.id == anime.id && playing.second.episodeNumber == episode.episodeNumber),
         )
+        if (newlyWatched) {
+            SmartDownloadCleanup.onPlaybackEpisodeWatched(anime.id, episode.episodeNumber)
+        }
     }
 
     fun removeHistoryItem(animeId: String) {
@@ -982,6 +992,7 @@ class AnimeViewModel : ViewModel() {
                 isPlayerFullscreen = false
             )
         }
+        SmartDownloadCleanup.onActivePlaybackChanged(null)
     }
 
     override fun onCleared() {

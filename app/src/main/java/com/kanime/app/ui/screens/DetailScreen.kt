@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.runtime.produceState
+import com.kanime.app.data.api.TmdbApi
+import com.kanime.app.data.api.YouTubePreviewApi
 import com.kanime.app.data.anilist.target
 
 import com.kanime.app.ui.theme.liquidPanelGlass
@@ -84,6 +87,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -128,7 +132,16 @@ import com.kanime.app.R
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.EpisodeProgress
 import com.kanime.app.data.api.WatchHistoryStore
+import com.kanime.app.data.download.AutoDownloadSubscription
 import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.SmartDownloadCleanup
+import com.kanime.app.data.download.SmartDownloadPreferences
+import com.kanime.app.data.download.SmartDownloadRequest
+import com.kanime.app.data.download.SmartDownloadWorkerScheduler
+import com.kanime.app.data.download.selectNextEpisodesToDownload
+import com.kanime.app.data.notify.EpisodeAlertPreferences
+import com.kanime.app.data.notify.EpisodeAlerts
+import com.kanime.app.ui.components.SmartDownloadSheet
 import com.kanime.app.data.download.DownloadIds
 import com.kanime.app.data.model.Anime
 import com.kanime.app.data.model.AnimeExtras
@@ -555,44 +568,6 @@ fun DetailScreen(
     }
     val downloadedFallbackEpisodes = if (isOfflineDownloadsOnly) emptyList() else downloadedEpisodes
 
-    fun requestDownloadAllEpisodes() {
-        val plugin = activePlugin
-        if (plugin == null || !plugin.isInstalled || !plugin.isEnabled) {
-            showFeedback(
-                message = context.getString(R.string.snackbar_download_no_plugin),
-                actionLabel = context.getString(R.string.action_open_plugins),
-                onAction = { viewModel.openPlugins() }
-            )
-            return
-        }
-        val episodes = displayEpisodes
-        if (episodes.isEmpty()) {
-            showFeedback(context.getString(R.string.snackbar_download_no_episodes))
-            return
-        }
-        val queuedCount = DownloadEngine.enqueueEpisodes(context, plugin, anime, episodes)
-        val msg = when {
-            queuedCount == 1 -> context.getString(R.string.snackbar_download_started, episodes.firstOrNull()?.episodeNumber ?: 1)
-            queuedCount > 1 -> context.getString(R.string.snackbar_download_batch_started, queuedCount)
-            else -> context.getString(R.string.snackbar_download_batch_already)
-        }
-        showFeedback(
-            message = msg,
-            actionLabel = context.getString(R.string.action_view_downloads),
-            onAction = { viewModel.openDownloads() }
-        )
-    }
-
-    val animeForPlayback = remember(anime, displayEpisodes) {
-        anime.copy(episodeList = displayEpisodes)
-    }
-
-    LaunchedEffect(anime.id, displayEpisodes, uiState.playingEpisode?.first?.id) {
-        if (displayEpisodes.isNotEmpty() && uiState.playingEpisode?.first?.id == anime.id) {
-            viewModel.updatePlayingAnimeEpisodes(animeForPlayback)
-        }
-    }
-
     val allEpisodeProgress by WatchHistoryStore.episodeProgressFlow.collectAsStateWithLifecycle()
     val episodeProgress = remember(allEpisodeProgress, anime.id) {
         WatchHistoryStore.progressByEpisode(allEpisodeProgress, anime.id)
@@ -607,6 +582,130 @@ fun DetailScreen(
         computeResumeTarget(displayEpisodes, episodeProgress, lastWatchedEpisodeNumber)
     }
 
+    val defaultNextCount by SmartDownloadPreferences.defaultNextCountFlow.collectAsStateWithLifecycle()
+    val smartSubscriptions by SmartDownloadPreferences.subscriptionsFlow.collectAsStateWithLifecycle()
+    val downloadMaxStorageMb by CatalogConfig.downloadMaxStorageMbFlow.collectAsStateWithLifecycle()
+    val downloadWifiOnly by CatalogConfig.downloadWifiOnlyFlow.collectAsStateWithLifecycle()
+    val skipFillerDefault by CatalogConfig.skipFillerDownloadsFlow.collectAsStateWithLifecycle()
+    val skipRecapDefault by CatalogConfig.skipRecapDownloadsFlow.collectAsStateWithLifecycle()
+    var showSmartDownloadSheet by remember(anime.id) { mutableStateOf(false) }
+
+    val existingDownloadStates = remember(downloadsByEpisode) {
+        downloadsByEpisode.mapValues { it.value.state }
+    }
+    val startAfterEpisodeForSmart = resumeTarget?.episode?.episodeNumber?.minus(1)?.takeIf { it > 0 }
+    val quickSmartRequest = remember(defaultNextCount, skipFillerDefault, skipRecapDefault) {
+        SmartDownloadRequest(
+            count = defaultNextCount,
+            skipWatched = true,
+            skipFiller = skipFillerDefault,
+            skipRecap = skipRecapDefault,
+        )
+    }
+    val quickSmartSelection = remember(
+        displayEpisodes,
+        episodeProgress,
+        existingDownloadStates,
+        pendingNumbers,
+        quickSmartRequest,
+        startAfterEpisodeForSmart,
+    ) {
+        selectNextEpisodesToDownload(
+            episodes = displayEpisodes,
+            episodeProgress = episodeProgress,
+            existingDownloadStates = existingDownloadStates,
+            pendingEpisodeNumbers = pendingNumbers,
+            request = quickSmartRequest,
+            startAfterEpisode = startAfterEpisodeForSmart,
+        )
+    }
+    val quickDownloadLabel = remember(quickSmartSelection.episodes.size, defaultNextCount) {
+        when {
+            quickSmartSelection.episodes.isEmpty() -> null
+            quickSmartSelection.episodes.size == 1 ->
+                context.getString(R.string.smart_download_queue_single, quickSmartSelection.episodes.first().episodeNumber)
+            else ->
+                context.getString(R.string.smart_download_button_next_n, quickSmartSelection.episodes.size)
+        }
+    }
+    val isOngoingAnime = remember(anime.status) {
+        anime.status.contains("airing", ignoreCase = true) ||
+            anime.status.equals("RELEASING", ignoreCase = true)
+    }
+    val canAutoDownload = isOngoingAnime &&
+        anime.malId != null &&
+        activePlugin != null &&
+        activePlugin.isVideoPlugin &&
+        activePlugin.isInstalled &&
+        activePlugin.isEnabled
+    val autoDownloadEnabled = smartSubscriptions.containsKey(anime.id)
+
+    fun requestSmartDownload(request: SmartDownloadRequest) {
+        val plugin = activePlugin
+        if (plugin == null || !plugin.isInstalled || !plugin.isEnabled) {
+            showFeedback(
+                message = context.getString(R.string.snackbar_download_no_plugin),
+                actionLabel = context.getString(R.string.action_open_plugins),
+                onAction = { viewModel.openPlugins() }
+            )
+            return
+        }
+        if (displayEpisodes.isEmpty()) {
+            showFeedback(context.getString(R.string.snackbar_download_no_episodes))
+            return
+        }
+        val selection = selectNextEpisodesToDownload(
+            episodes = displayEpisodes,
+            episodeProgress = episodeProgress,
+            existingDownloadStates = existingDownloadStates,
+            pendingEpisodeNumbers = pendingNumbers,
+            request = request,
+            startAfterEpisode = if (request.skipWatched) startAfterEpisodeForSmart else null,
+        )
+        if (selection.episodes.isEmpty()) {
+            showFeedback(context.getString(R.string.snackbar_download_batch_already))
+            return
+        }
+        val queuedCount = DownloadEngine.enqueueEpisodes(context, plugin, anime, selection.episodes)
+        val skippedMetaCount = selection.skippedFiller + selection.skippedRecap
+        val baseMsg = when {
+            queuedCount == 1 -> context.getString(
+                R.string.snackbar_download_started,
+                selection.episodes.firstOrNull()?.episodeNumber ?: 1
+            )
+            queuedCount > 1 -> context.getString(R.string.snackbar_download_batch_started, queuedCount)
+            else -> context.getString(R.string.snackbar_download_batch_already)
+        }
+        val msg = if (queuedCount > 0 && skippedMetaCount > 0) {
+            baseMsg + context.getString(R.string.smart_download_skipped_suffix, skippedMetaCount)
+        } else {
+            baseMsg
+        }
+        showFeedback(
+            message = msg,
+            actionLabel = context.getString(R.string.action_view_downloads),
+            onAction = { viewModel.openDownloads() }
+        )
+    }
+
+    fun requestDownloadAllEpisodes() {
+        if (quickSmartSelection.episodes.isNotEmpty()) {
+            requestSmartDownload(quickSmartRequest)
+        } else {
+            showSmartDownloadSheet = true
+        }
+    }
+
+    val animeForPlayback = remember(anime, displayEpisodes) {
+        anime.copy(episodeList = displayEpisodes)
+    }
+
+    LaunchedEffect(anime.id, displayEpisodes, uiState.playingEpisode?.first?.id) {
+        if (displayEpisodes.isNotEmpty() && uiState.playingEpisode?.first?.id == anime.id) {
+            viewModel.updatePlayingAnimeEpisodes(animeForPlayback)
+        }
+    }
+
     LaunchedEffect(anime.id, anime.malId, uiState.selectedAnimeExtras.seasonsLoaded) {
         if (!uiState.selectedAnimeExtras.seasonsLoaded) viewModel.loadSeasonsForSelected()
     }
@@ -614,7 +713,7 @@ fun DetailScreen(
     if (deleteConfirmEpisode != null) {
         AlertDialog(
             onDismissRequest = { deleteConfirmEpisode = null },
-            title = { Text("Delete downloaded episode?") },
+            title = { Text(stringResource(R.string.library_delete_download_title)) },
             text = {
                 Text("Episode ${deleteConfirmEpisode} will be removed from this device. You can download it again at any time.")
             },
@@ -626,13 +725,64 @@ fun DetailScreen(
                         showFeedback(context.getString(R.string.snackbar_download_deleted))
                     }
                     deleteConfirmEpisode = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
+                }) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                KanimeTextButton(onClick = { deleteConfirmEpisode = null }) { Text("Cancel") }
+                KanimeTextButton(onClick = { deleteConfirmEpisode = null }) { Text(stringResource(R.string.action_cancel)) }
             }
         )
     }
+
+    SmartDownloadSheet(
+        visible = showSmartDownloadSheet,
+        animeTitle = anime.title,
+        episodes = displayEpisodes,
+        episodeProgress = episodeProgress,
+        existingDownloadStates = existingDownloadStates,
+        pendingEpisodeNumbers = pendingNumbers,
+        startAfterEpisode = startAfterEpisodeForSmart,
+        totalStoredBytes = remember(downloads, showSmartDownloadSheet) {
+            downloads.values.sumOf { it.bytesDownloaded.coerceAtLeast(0L) }
+        },
+        maxStorageMb = downloadMaxStorageMb,
+        estimatedEpisodeBytes = remember(downloads, showSmartDownloadSheet) {
+            SmartDownloadCleanup.estimateNextEpisodeBytes(downloads)
+        },
+        downloadWifiOnly = downloadWifiOnly,
+        canAutoDownload = canAutoDownload,
+        autoDownloadEnabled = autoDownloadEnabled,
+        onAutoDownloadToggle = { enabled ->
+            SmartDownloadPreferences.init(context)
+            val plugin = activePlugin
+            if (enabled && plugin != null && plugin.isVideoPlugin) {
+                SmartDownloadPreferences.setSubscription(
+                    AutoDownloadSubscription(
+                        animeId = anime.id,
+                        malId = anime.malId,
+                        title = anime.title,
+                        pluginId = plugin.id,
+                        coverUrl = anime.coverUrl.ifBlank { anime.bannerUrl },
+                        enabledAtMs = System.currentTimeMillis(),
+                    )
+                )
+                EpisodeAlertPreferences.init(context)
+                if (EpisodeAlertPreferences.lastCheckSec() <= 0L) {
+                    EpisodeAlertPreferences.setLastCheckSec(System.currentTimeMillis() / 1000L)
+                }
+                EpisodeAlerts.schedule(context)
+                showFeedback(context.getString(R.string.smart_download_auto_enabled_toast, anime.title))
+            } else {
+                SmartDownloadPreferences.removeSubscription(anime.id)
+                EpisodeAlerts.cancelIfUnused(context)
+                if (SmartDownloadPreferences.pendingAutoFlow.value.isEmpty()) {
+                    SmartDownloadWorkerScheduler.cancelAll(context)
+                }
+                showFeedback(context.getString(R.string.smart_download_auto_disabled_toast, anime.title))
+            }
+        },
+        onConfirmQueue = { request -> requestSmartDownload(request) },
+        onDismiss = { showSmartDownloadSheet = false },
+    )
 
     val inParty by remember(viewModel) {
         viewModel.watchTogetherState.map {
@@ -742,6 +892,8 @@ fun DetailScreen(
             isDownloadPending = { it in pendingNumbers },
             onDownloadTap = { ep, download -> handleDownloadTap(ep, download) },
             onDownloadAllEpisodes = { requestDownloadAllEpisodes() },
+            quickDownloadLabel = quickDownloadLabel,
+            onOpenSmartDownloadSheet = { showSmartDownloadSheet = true },
             inlinePlayerSlots = inlinePlayerSlots,
             isOfflineDownloadsOnly = isOfflineDownloadsOnly,
             downloadedFallbackEpisodes = downloadedFallbackEpisodes,
@@ -790,6 +942,8 @@ internal class DetailScreenArgs(
     val isDownloadPending: (Int) -> Boolean = { false },
     val onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
     val onDownloadAllEpisodes: () -> Unit = {},
+    val quickDownloadLabel: String? = null,
+    val onOpenSmartDownloadSheet: (() -> Unit)? = null,
     val onCountdownElapsed: () -> Unit = {},
     val inlinePlayerSlots: InlinePlayerSlots? = null,
     val isOfflineDownloadsOnly: Boolean = false,
@@ -974,6 +1128,8 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                 isDownloadPending = isDownloadPending,
                                 onDownloadTap = onDownloadTap,
                                 onDownloadAllEpisodes = onDownloadAllEpisodes,
+                                quickDownloadLabel = quickDownloadLabel,
+                                onOpenSmartDownloadSheet = onOpenSmartDownloadSheet,
                                 onCountdownElapsed = onCountdownElapsed,
                                 horizontalPadding = 0.dp,
                                 playingEpisodeNumber = playingEpisodeNumber,
@@ -1027,7 +1183,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(36.dp)) {
+                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = stringResource(R.string.action_back),
@@ -1043,7 +1199,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(36.dp)) {
+                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.Refresh,
                                             contentDescription = stringResource(R.string.action_refresh),
@@ -1051,7 +1207,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(36.dp)) {
+                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                             contentDescription = stringResource(R.string.cd_watchlist),
@@ -1059,7 +1215,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(36.dp)) {
+                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.Share,
                                             contentDescription = stringResource(R.string.action_share),
@@ -1110,6 +1266,8 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                     isDownloadPending = isDownloadPending,
                                     onDownloadTap = onDownloadTap,
                                     onDownloadAllEpisodes = onDownloadAllEpisodes,
+                                    quickDownloadLabel = quickDownloadLabel,
+                                    onOpenSmartDownloadSheet = onOpenSmartDownloadSheet,
                                     onCountdownElapsed = onCountdownElapsed,
                                     horizontalPadding = 0.dp,
                                     playingEpisodeNumber = playingEpisodeNumber,
@@ -1171,7 +1329,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(38.dp)) {
+                                    KanimeIconButton(onClick = onBackClick, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                             contentDescription = stringResource(R.string.action_back),
@@ -1187,7 +1345,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(38.dp)) {
+                                    KanimeIconButton(onClick = refreshTab, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.Refresh,
                                             contentDescription = stringResource(R.string.action_refresh),
@@ -1195,7 +1353,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
-                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(38.dp)) {
+                                    KanimeIconButton(onClick = onToggleWatchlist, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                             contentDescription = stringResource(R.string.cd_watchlist),
@@ -1203,7 +1361,7 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
-                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                                    KanimeIconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.Share,
                                             contentDescription = stringResource(R.string.action_share),
@@ -1247,6 +1405,8 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                             isDownloadPending = isDownloadPending,
                             onDownloadTap = onDownloadTap,
                             onDownloadAllEpisodes = onDownloadAllEpisodes,
+                            quickDownloadLabel = quickDownloadLabel,
+                            onOpenSmartDownloadSheet = onOpenSmartDownloadSheet,
                             onCountdownElapsed = onCountdownElapsed,
                             horizontalPadding = compactHorizontalPad,
                             playingEpisodeNumber = playingEpisodeNumber,
@@ -1330,6 +1490,8 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
                         isDownloadPending = isDownloadPending,
                         onDownloadTap = onDownloadTap,
                         onDownloadAllEpisodes = onDownloadAllEpisodes,
+                        quickDownloadLabel = quickDownloadLabel,
+                        onOpenSmartDownloadSheet = onOpenSmartDownloadSheet,
                         onCountdownElapsed = onCountdownElapsed,
                         horizontalPadding = compactHorizontalPad,
                         playingEpisodeNumber = playingEpisodeNumber,
@@ -1438,495 +1600,6 @@ internal fun DetailScreenContent(args: DetailScreenArgs) {
     }
 }
 
-@Composable
-private fun DetailFullBleedBackdrop(
-    anime: Anime,
-    height: androidx.compose.ui.unit.Dp = 320.dp,
-    modifier: Modifier = Modifier
-) {
-    val bg = MaterialTheme.colorScheme.background
-    val request = rememberBoundedImageRequest(
-        url = anime.bannerUrl.ifBlank { anime.coverUrl },
-        widthDp = 440.dp,
-        heightDp = height
-    )
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        AsyncImage(
-            model = request,
-            contentDescription = anime.title,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to bg.copy(alpha = 0.35f),
-                        0.38f to Color.Transparent,
-                        0.70f to bg.copy(alpha = 0.78f),
-                        1.0f to bg
-                    )
-                )
-        )
-    }
-}
-
-@Composable
-private fun DetailBackdropCard(
-    anime: Anime,
-    height: androidx.compose.ui.unit.Dp
-) {
-    val request = rememberBoundedImageRequest(
-        url = anime.bannerUrl.ifBlank { anime.coverUrl },
-        widthDp = 420.dp,
-        heightDp = height
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(MaterialTheme.shapes.extraLarge)
-            .christmasCardFrame(MaterialTheme.shapes.extraLarge, ChristmasCardStyle.Hero)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        AsyncImage(
-            model = request,
-            contentDescription = anime.title,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DetailMetaChips(
-    anime: Anime,
-    displayEpisodes: List<Episode>
-) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(KanimeSpacing.xs),
-        itemVerticalAlignment = Alignment.CenterVertically
-    ) {
-        if (anime.score > 0.0) {
-            Surface(
-                color = liquidControlColor(MaterialTheme.colorScheme.tertiaryContainer),
-                shape = PillShape,
-                modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Strong)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = IconTint.AMBER.color,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = String.format("%.1f", anime.score),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-            }
-        }
-
-        if (anime.status.isNotBlank()) {
-            Surface(
-                color = liquidControlColor(MaterialTheme.colorScheme.secondaryContainer),
-                shape = PillShape,
-                modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Normal)
-            ) {
-                Text(
-                    text = anime.status,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-        }
-
-        val nextEp = anime.nextAiringEpisode
-        val nextAtSec = anime.nextAiringAtSec
-        if (nextEp != null && nextAtSec != null &&
-            EpisodeCountdownFormatter.shouldShowCountdown(anime, displayEpisodes)
-        ) {
-            EpisodeCountdownChip(
-                episodeNumber = nextEp,
-                airingAtSec = nextAtSec
-            )
-        }
-
-        val epCount = if (anime.episodes > 0) anime.episodes else displayEpisodes.size
-        val meta = buildList {
-            if (anime.year > 0) add(anime.year.toString())
-            if (epCount > 0) add("$epCount Ep")
-        }.joinToString(" · ")
-        if (meta.isNotBlank()) {
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
-        }
-
-    }
-}
-
-@Composable
-private fun DetailLoadingBar(isLoadingDetails: Boolean) {
-    if (isLoadingDetails) {
-        LinearProgressIndicator(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .clip(PillShape),
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-        )
-    }
-
-}
-
-@Composable
-private fun DetailActionRow(
-    isInWatchlist: Boolean,
-    sourceAvailability: SourceAvailabilityState,
-    activeSourceShortName: String,
-    resumeTarget: ResumeTarget?,
-    onPlayFirst: () -> Unit,
-    onSwitchPlugin: (AnimeSourcePlugin) -> Unit,
-    onOpenSourceSheet: () -> Unit,
-    onToggleWatchlist: () -> Unit,
-    roomy: Boolean = false
-) {
-    // Primary Action Row: Play / Switch Source + Save
-    val recommendedPlugin = (sourceAvailability as? SourceAvailabilityState.Unavailable)
-        ?.verifiedAlternatives?.firstOrNull()
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val primaryLabel = when (sourceAvailability) {
-            is SourceAvailabilityState.Checking -> stringResource(R.string.detail_checking_source, activeSourceShortName)
-            is SourceAvailabilityState.Available -> when {
-                resumeTarget == null -> stringResource(R.string.detail_start_watching)
-                resumeTarget.isContinue -> stringResource(R.string.detail_continue_ep, resumeTarget.episode.episodeNumber)
-                else -> stringResource(R.string.detail_play_ep, resumeTarget.episode.episodeNumber)
-            }
-            is SourceAvailabilityState.Unavailable -> if (recommendedPlugin != null) {
-                stringResource(R.string.detail_switch_to, recommendedPlugin.name.removeSuffix(" Extractor").trim())
-            } else {
-                stringResource(R.string.action_switch_source)
-            }
-            is SourceAvailabilityState.NoActivePlugin -> stringResource(R.string.detail_select_source)
-        }
-        val primaryIcon = when (sourceAvailability) {
-            is SourceAvailabilityState.Available -> Icons.Default.PlayArrow
-            is SourceAvailabilityState.Unavailable -> Icons.Default.SwapHoriz
-            is SourceAvailabilityState.NoActivePlugin -> Icons.Default.Extension
-            is SourceAvailabilityState.Checking -> null
-        }
-
-        KanimeButton(
-            text = primaryLabel,
-            icon = primaryIcon,
-            style = KanimeButtonStyle.Primary,
-            enabled = sourceAvailability !is SourceAvailabilityState.Checking,
-            onClick = {
-                when (sourceAvailability) {
-                    is SourceAvailabilityState.Available -> onPlayFirst()
-                    is SourceAvailabilityState.Unavailable -> {
-                        if (recommendedPlugin != null) onSwitchPlugin(recommendedPlugin)
-                        else onOpenSourceSheet()
-                    }
-                    is SourceAvailabilityState.NoActivePlugin -> onOpenSourceSheet()
-                    is SourceAvailabilityState.Checking -> Unit
-                }
-            },
-            modifier = Modifier.weight(1f).let { if (roomy) it.heightIn(min = 52.dp) else it }
-        )
-
-        KanimeButton(
-            text = stringResource(
-                if (roomy) {
-                    if (isInWatchlist) R.string.detail_in_watchlist else R.string.detail_add_watchlist
-                } else {
-                    if (isInWatchlist) R.string.hero_saved else R.string.hero_save
-                }
-            ),
-            icon = if (isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-            style = if (isInWatchlist) KanimeButtonStyle.Tonal else KanimeButtonStyle.Outlined,
-            onClick = onToggleWatchlist,
-            modifier = if (roomy) Modifier.weight(1f).heightIn(min = 52.dp) else Modifier
-        )
-    }
-
-}
-
-@Composable
-private fun DetailSynopsis(
-    anime: Anime,
-    isSynopsisExpanded: Boolean,
-    onToggleSynopsis: () -> Unit,
-    collapsedLines: Int = 3
-) {
-    // Collapsible Synopsis
-    if (anime.synopsis.isNotBlank()) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = anime.synopsis.trim(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (isSynopsisExpanded) Int.MAX_VALUE else collapsedLines,
-                overflow = TextOverflow.Ellipsis
-            )
-            KanimeTextButton(
-                onClick = onToggleSynopsis,
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.heightIn(min = 36.dp)
-            ) {
-                Text(
-                    text = stringResource(if (isSynopsisExpanded) R.string.detail_less else R.string.detail_more),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-
-}
-
-@Composable
-private fun DetailGenreRow(anime: Anime) {
-    // Clean genre pills
-    if (anime.genres.isNotEmpty()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-        ) {
-            anime.genres.forEach { genre ->
-                Surface(
-                    color = liquidControlColor(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    shape = PillShape,
-                    modifier = Modifier.liquidPanelGlass(PillShape, GlassTone.Normal)
-                ) {
-                    Text(
-                        text = genre,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Original stacked hero used by the two-pane (tablet / foldable) layout. */
-@Composable
-private fun DetailHeroMetaAndActions(
-    anime: Anime,
-    displayEpisodes: List<Episode>,
-    isInWatchlist: Boolean,
-    isLoadingDetails: Boolean,
-    isSynopsisExpanded: Boolean,
-    onToggleSynopsis: () -> Unit,
-    sourceAvailability: SourceAvailabilityState,
-    activeSourceShortName: String,
-    onToggleWatchlist: () -> Unit,
-    onOpenSourceSheet: () -> Unit,
-    resumeTarget: ResumeTarget?,
-    onPlayFirst: () -> Unit,
-    onSwitchPlugin: (AnimeSourcePlugin) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
-        Text(
-            text = anime.title,
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-
-        DetailMetaChips(anime, displayEpisodes)
-        DetailLoadingBar(isLoadingDetails)
-        DetailActionRow(
-            isInWatchlist = isInWatchlist,
-            sourceAvailability = sourceAvailability,
-            activeSourceShortName = activeSourceShortName,
-            resumeTarget = resumeTarget,
-            onPlayFirst = onPlayFirst,
-            onSwitchPlugin = onSwitchPlugin,
-            onOpenSourceSheet = onOpenSourceSheet,
-            onToggleWatchlist = onToggleWatchlist
-        )
-        DetailSynopsis(anime, isSynopsisExpanded, onToggleSynopsis)
-        DetailGenreRow(anime)
-    }
-}
-
-/** Poster-led phone hero: poster beside title / chips, full-width synopsis, actions and genres. */
-@Composable
-private fun DetailCompactHero(
-    anime: Anime,
-    displayEpisodes: List<Episode>,
-    isInWatchlist: Boolean,
-    isLoadingDetails: Boolean,
-    isSynopsisExpanded: Boolean,
-    onToggleSynopsis: () -> Unit,
-    sourceAvailability: SourceAvailabilityState,
-    activeSourceShortName: String,
-    onToggleWatchlist: () -> Unit,
-    onOpenSourceSheet: () -> Unit,
-    resumeTarget: ResumeTarget?,
-    onPlayFirst: () -> Unit,
-    onSwitchPlugin: (AnimeSourcePlugin) -> Unit
-) {
-    val windowSize = LocalWindowSizeClass.current
-    val coverWidth = if (windowSize.isCompactWidth) 96.dp else 112.dp
-    val coverHeight = if (windowSize.isCompactWidth) 144.dp else 168.dp
-    val coverRequest = rememberBoundedImageRequest(
-        url = anime.coverUrl,
-        widthDp = coverWidth,
-        heightDp = coverHeight
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(KanimeSpacing.lg)) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(if (windowSize.isCompactWidth) KanimeSpacing.md else KanimeSpacing.lg),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            AsyncImage(
-                model = coverRequest,
-                contentDescription = anime.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(coverWidth)
-                    .aspectRatio(2f / 3f)
-                    .clip(MaterialTheme.shapes.large)
-                    .christmasCardFrame(MaterialTheme.shapes.large, ChristmasCardStyle.Poster)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)
-            ) {
-                Text(
-                    text = anime.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                DetailMetaChips(anime, displayEpisodes)
-            }
-        }
-        DetailSynopsis(anime, isSynopsisExpanded, onToggleSynopsis, collapsedLines = 3)
-        DetailLoadingBar(isLoadingDetails)
-        DetailActionRow(
-            isInWatchlist = isInWatchlist,
-            sourceAvailability = sourceAvailability,
-            activeSourceShortName = activeSourceShortName,
-            resumeTarget = resumeTarget,
-            onPlayFirst = onPlayFirst,
-            onSwitchPlugin = onSwitchPlugin,
-            onOpenSourceSheet = onOpenSourceSheet,
-            onToggleWatchlist = onToggleWatchlist,
-            roomy = true
-        )
-        DetailGenreRow(anime)
-    }
-}
-
-@Composable
-private fun OfflineDownloadsBannerBar(
-    downloadedCount: Int,
-    onViewAllEpisodes: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    KanimeCard(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.DownloadDone,
-                        contentDescription = null,
-                        tint = IconTint.GREEN.color,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.detail_offline_mode_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-                Text(
-                    text = stringResource(R.string.detail_offline_mode_subtitle, downloadedCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Surface(
-                onClick = onViewAllEpisodes,
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Text(
-                    text = stringResource(R.string.detail_view_all_episodes),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
-
 private fun LazyListScope.detailTabItems(
     mangaItems: LazyListScope.() -> Unit,
     aniList: AniListEpisodeProgress?,
@@ -1949,6 +1622,8 @@ private fun LazyListScope.detailTabItems(
     isDownloadPending: (Int) -> Boolean = { false },
     onDownloadTap: (Episode, Download?) -> Unit = { _, _ -> },
     onDownloadAllEpisodes: () -> Unit = {},
+    quickDownloadLabel: String? = null,
+    onOpenSmartDownloadSheet: (() -> Unit)? = null,
     onCountdownElapsed: () -> Unit,
     horizontalPadding: androidx.compose.ui.unit.Dp,
     playingEpisodeNumber: Int? = null,
@@ -2015,6 +1690,12 @@ private fun LazyListScope.detailTabItems(
                 val fallbackThumb = remember(anime.bannerUrl, anime.coverUrl) {
                     anime.bannerUrl.ifBlank { anime.coverUrl }
                 }
+                val context = LocalContext.current
+                val previewId by produceState<String?>(null, anime.title, nextEp, nextAtSec) {
+                    val titles = listOfNotNull(anime.title, anime.englishTitle, anime.romajiTitle)
+                    value = TmdbApi.getNextEpisodePreview(titles, nextAtSec)?.youtubeId
+                        ?: YouTubePreviewApi.findPreview(titles, anime.japaneseTitle, nextEp)
+                }
                 Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp)) {
                     UpcomingEpisodeCountdownCard(
                         episodeNumber = nextEp,
@@ -2028,7 +1709,12 @@ private fun LazyListScope.detailTabItems(
                         duration = anime.duration,
                         studio = anime.studio,
                         isUpcomingSeries = AnimeDateFormatter.isUpcomingStatus(anime.status),
-                        onCountdownElapsed = onCountdownElapsed
+                        onCountdownElapsed = onCountdownElapsed,
+                        onWatchPreview = previewId?.let { id ->
+                            {
+                                openExternalUrl(context, "https://www.youtube.com/watch?v=$id")
+                            }
+                        }
                     )
                 }
             }
@@ -2073,14 +1759,28 @@ private fun LazyListScope.detailTabItems(
                             downloadForEpisode(episode.episodeNumber)?.state == Download.STATE_COMPLETED
                         }
                         if (!allDownloaded) {
-                            Box(modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 2.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = horizontalPadding, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 KanimeButton(
-                                    text = "Download all episodes",
+                                    text = quickDownloadLabel ?: "Download all episodes",
                                     icon = Icons.Default.Download,
                                     style = KanimeButtonStyle.Outlined,
                                     onClick = onDownloadAllEpisodes,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (onOpenSmartDownloadSheet != null) {
+                                    KanimeIconButton(onClick = onOpenSmartDownloadSheet) {
+                                        Icon(
+                                            imageVector = Icons.Default.Tune,
+                                            contentDescription = stringResource(R.string.smart_download_options_cd)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2496,680 +2196,6 @@ private fun LazyListScope.detailTabItems(
 
     }
 
-}
-
-@Composable
-private fun DetailInfoSection(
-    anime: Anime,
-    modifier: Modifier = Modifier
-) {
-    var showTechnicalDetails by remember(anime.id) { mutableStateOf(false) }
-
-    KanimeCard(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(KanimeSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            InfoRow("Studio", anime.studio)
-            anime.type?.let { InfoRow("Format", it) }
-            InfoRow("Season", if (anime.year > 0) "${anime.season} ${anime.year}" else anime.season)
-            InfoRow("Episodes", if (anime.episodes > 0) "${anime.episodes}" else "—")
-            InfoRow("Duration", anime.duration)
-            anime.rank?.let { InfoRow("Rank", "#$it") }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .clickable { showTechnicalDetails = !showTechnicalDetails },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.detail_more_details),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Icon(
-                    imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    tint = IconTint.INDIGO.color
-                )
-            }
-
-            AnimatedVisibility(visible = showTechnicalDetails) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    anime.source?.let { InfoRow("Source", it) }
-                    anime.aired?.let { InfoRow("Aired", it) }
-                    anime.rating?.let { InfoRow("Rating", it) }
-                    anime.popularity?.let { InfoRow("Popularity", "#$it") }
-                    anime.members?.let { InfoRow("Members", "%,d".format(it)) }
-                    anime.malId?.let { InfoRow("MAL", it.toString()) }
-                    anime.anilistId?.let { InfoRow("AniList", it.toString()) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CharacterRowCard(
-    character: MalCharacter,
-    onClick: () -> Unit
-) {
-    val jpVa = character.voiceActors.firstOrNull { it.language.equals("Japanese", ignoreCase = true) }
-        ?: character.voiceActors.firstOrNull()
-
-    KanimeCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                val charImgRequest = rememberBoundedImageRequest(
-                    url = character.image,
-                    widthDp = 48.dp,
-                    heightDp = 48.dp
-                )
-                AsyncImage(
-                    model = charImgRequest,
-                    contentDescription = character.name,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentScale = ContentScale.Crop
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = character.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    character.role?.takeIf { it.isNotBlank() }?.let {
-                        Text(
-                            text = it,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            if (jpVa != null) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = jpVa.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 120.dp)
-                        )
-                        jpVa.language?.let {
-                            Text(
-                                text = it,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    if (!jpVa.image.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        val vaImgRequest = rememberBoundedImageRequest(
-                            url = jpVa.image,
-                            widthDp = 38.dp,
-                            heightDp = 38.dp
-                        )
-                        AsyncImage(
-                            model = vaImgRequest,
-                            contentDescription = jpVa.name,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentScale = ContentScale.Crop
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CharacterDetailsSheetBody(
-    isLoading: Boolean,
-    character: MalCharacterDetails?,
-    pictures: List<MalPicture>,
-    onDismiss: () -> Unit,
-    onOpenAnime: (Int, String, String?) -> Unit
-) {
-    var showSpoilers by remember(character?.characterId) { mutableStateOf(false) }
-
-    val maxCharacterHeight = (LocalConfiguration.current.screenHeightDp.coerceAtLeast(320) * 0.82f).dp
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxCharacterHeight)
-    ) {
-        KanimeBottomSheetHeader(
-            title = character?.name ?: stringResource(R.string.detail_character_title),
-            subtitle = character?.nameKanji?.takeIf { it.isNotBlank() },
-            icon = Icons.Default.Person,
-            onCloseClick = onDismiss,
-            modifier = Modifier.padding(horizontal = KanimeSpacing.lg)
-        )
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-
-        if (isLoading || character == null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(KanimeSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-            ) {
-                item {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.md)
-                    ) {
-                        if (!character.image.isNullOrBlank()) {
-                            val portraitRequest = rememberBoundedImageRequest(
-                                url = character.image,
-                                widthDp = 72.dp,
-                                heightDp = 72.dp
-                            )
-                            AsyncImage(
-                                model = portraitRequest,
-                                contentDescription = character.name,
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            character.nameKanji?.takeIf { it.isNotBlank() }?.let {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            character.favorites?.let {
-                                Text(
-                                    text = "%,d favorites".format(it),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!character.about.isNullOrBlank()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.detail_biography),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = character.about,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (character.spoilers.isNotEmpty()) {
-                    item {
-                        KanimeButton(
-                            text = if (showSpoilers) {
-                                stringResource(R.string.detail_spoilers_hide)
-                            } else {
-                                stringResource(R.string.detail_spoilers_show, character.spoilers.size)
-                            },
-                            icon = if (showSpoilers) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            style = KanimeButtonStyle.Tonal,
-                            onClick = { showSpoilers = !showSpoilers }
-                        )
-                        if (showSpoilers) {
-                            Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-                            character.spoilers.forEach { spoiler ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .christmasCardFrame(MaterialTheme.shapes.small)
-                                ) {
-                                    Text(
-                                        text = spoiler,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (pictures.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.detail_gallery),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
-                            items(pictures, key = { it.image }) { pic ->
-                                val picRequest = rememberBoundedImageRequest(
-                                    url = pic.image,
-                                    widthDp = 92.dp,
-                                    heightDp = 138.dp
-                                )
-                                AsyncImage(
-                                    model = picRequest,
-                                    contentDescription = character.name,
-                                    modifier = Modifier
-                                        .width(92.dp)
-                                        .aspectRatio(2f / 3f)
-                                        .clip(MaterialTheme.shapes.small)
-                                        .christmasCardFrame(MaterialTheme.shapes.small, ChristmasCardStyle.Poster)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (character.voiceActors.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.detail_voice_actors),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            character.voiceActors.take(10).forEach { va ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .christmasCardFrame(MaterialTheme.shapes.small)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (!va.image.isNullOrBlank()) {
-                                            val vaRequest = rememberBoundedImageRequest(
-                                                url = va.image,
-                                                widthDp = 36.dp,
-                                                heightDp = 36.dp
-                                            )
-                                            AsyncImage(
-                                                model = vaRequest,
-                                                contentDescription = va.name,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                        }
-                                        Column {
-                                            Text(va.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                            va.language?.let {
-                                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (character.animeography.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.detail_animeography),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            character.animeography.take(12).forEach { entry ->
-                                Surface(
-                                    onClick = {
-                                        entry.animeId?.let { onOpenAnime(it, entry.title, entry.image) }
-                                    },
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .christmasCardFrame(MaterialTheme.shapes.small)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (!entry.image.isNullOrBlank()) {
-                                            val entryRequest = rememberBoundedImageRequest(
-                                                url = entry.image,
-                                                widthDp = 38.dp,
-                                                heightDp = 57.dp
-                                            )
-                                            AsyncImage(
-                                                model = entryRequest,
-                                                contentDescription = entry.title,
-                                                modifier = Modifier
-                                                    .width(38.dp)
-                                                    .aspectRatio(2f / 3f)
-                                                    .clip(MaterialTheme.shapes.extraSmall),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = entry.title,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            entry.role?.let {
-                                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                            }
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Default.ChevronRight,
-                                            contentDescription = null,
-                                            tint = IconTint.GREEN.color
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThemeSongCard(
-    prefix: String,
-    theme: MalTheme,
-    onSpotifyClick: (String) -> Unit
-) {
-    KanimeCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$prefix · ${theme.title}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (theme.artist.isNotBlank()) {
-                    Text(
-                        text = theme.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (!theme.spotifyUrl.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(8.dp))
-                KanimeIconButton(onClick = { onSpotifyClick(theme.spotifyUrl) }) {
-                    Icon(
-                        imageVector = Icons.Default.MusicNote,
-                        contentDescription = "Listen",
-                        tint = IconTint.VIOLET.color
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VideoCard(
-    video: MalVideo,
-    onClick: () -> Unit
-) {
-    val windowSize = LocalWindowSizeClass.current
-    val cardWidth = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> if (windowSize.isCompactWidth) 180.dp else 208.dp
-        KanimeWindowWidthSizeClass.Medium -> 228.dp
-        KanimeWindowWidthSizeClass.Expanded -> 248.dp
-    }
-    val containerShape = remember {
-        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
-    }
-    val thumbUrl = video.youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
-    val thumbRequest = rememberBoundedImageRequest(
-        url = thumbUrl,
-        widthDp = cardWidth,
-        heightDp = cardWidth * (9f / 16f)
-    )
-    Column(
-        modifier = Modifier
-            .width(cardWidth)
-            .clip(containerShape)
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(MaterialTheme.shapes.medium)
-                .christmasCardFrame(MaterialTheme.shapes.medium, ChristmasCardStyle.Poster)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-        ) {
-            if (thumbUrl != null) {
-                AsyncImage(
-                    model = thumbRequest,
-                    contentDescription = video.label,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            }
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(40.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
-                contentColor = MaterialTheme.colorScheme.onSurface
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.action_play),
-                        tint = IconTint.CORAL.color,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        Text(
-            text = video.songTitle ?: video.label,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)
-        )
-    }
-}
-
-@Composable
-private fun LinkChipSection(
-    title: String,
-    links: List<MalLink>,
-    onLinkClick: (MalLink) -> Unit,
-    horizontalPadding: androidx.compose.ui.unit.Dp
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = KanimeSpacing.sm)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(horizontal = horizontalPadding)
-        )
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = horizontalPadding)
-        ) {
-            links.forEach { link ->
-                KanimeFilterChip(
-                    label = link.name,
-                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                    selected = false,
-                    onClick = { onLinkClick(link) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecommendationCard(
-    rec: MalRecommendation,
-    onClick: () -> Unit
-) {
-    val windowSize = LocalWindowSizeClass.current
-    val cardWidth = when (windowSize.widthSizeClass) {
-        KanimeWindowWidthSizeClass.Compact -> if (windowSize.isCompactWidth) 118.dp else 132.dp
-        KanimeWindowWidthSizeClass.Medium -> 146.dp
-        KanimeWindowWidthSizeClass.Expanded -> 160.dp
-    }
-    val containerShape = remember {
-        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
-    }
-    val recRequest = rememberBoundedImageRequest(
-        url = rec.image,
-        widthDp = cardWidth,
-        heightDp = cardWidth * 1.5f
-    )
-    Column(
-        modifier = Modifier
-            .width(cardWidth)
-            .clip(containerShape)
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .clip(MaterialTheme.shapes.medium)
-                .christmasCardFrame(MaterialTheme.shapes.medium, ChristmasCardStyle.Poster)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        ) {
-            AsyncImage(
-                model = recRequest,
-                contentDescription = rec.title,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
-        Spacer(modifier = Modifier.height(KanimeSpacing.sm))
-        Text(
-            text = rec.title,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontWeight = FontWeight.Medium,
-                lineHeight = 19.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-            minLines = 2,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 4.dp, bottom = 8.dp)
-        )
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
 }
 
 @Preview(name = "Detail Light Phone", showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_NO, device = Devices.PHONE)

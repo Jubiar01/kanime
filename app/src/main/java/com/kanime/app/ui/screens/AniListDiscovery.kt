@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -15,6 +17,9 @@ import com.kanime.app.ui.viewmodel.AnimeViewModel
 
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.api.WatchHistoryEntry
+import com.kanime.app.ui.components.KanimeCard
+import com.kanime.app.ui.components.SectionHeader
+import com.kanime.app.ui.theme.KanimeSpacing
 
 @Composable
 internal fun ListHome(history: List<WatchHistoryEntry>, shelf: ReadingShelf?, pad: androidx.compose.ui.unit.Dp) {
@@ -38,15 +43,25 @@ internal fun ListHome(history: List<WatchHistoryEntry>, shelf: ReadingShelf?, pa
         )
     }
     Column {
-        if (a.queue.isNotEmpty()) TextButton({ vm.open(ListPage.Changes) }, Modifier.padding(horizontal = pad)) {
-            Text("AniList · Review ${a.queue.size} pending changes")
+        // Updates that are simply uploading need no action, so only ask about the rest.
+        val review = a.queue.values.count { it.issue.isNotEmpty() }
+        if (review > 0) KanimeCard(Modifier.fillMaxWidth().padding(horizontal = pad),
+            onClick = { vm.open(ListPage.Changes) }) {
+            Text(if (review == 1) "1 AniList update needs your review" else "$review AniList updates need your review",
+                Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall)
         }
         if (a.home) sections.forEach { (heading, rows) ->
             if (rows.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = pad), verticalAlignment = Alignment.CenterVertically) {
-                    Text(heading, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton({ vm.open(ListPage.Library) }) { Text("My AniList") }
-                }
+                SectionHeader(
+                    title = heading,
+                    actionLabel = "See all",
+                    onActionClick = {
+                        // Open the manga tab only for an all-manga row, filtered to the row's status.
+                        vm.openLibrary(rows.all { it.media.manga })
+                        vm.filter = statusLabels(vm.manga).getValue(if (heading == "Planning") "PLANNING" else "CURRENT")
+                    },
+                    modifier = Modifier.padding(horizontal = (pad - KanimeSpacing.lg).coerceAtLeast(0.dp))
+                )
                 LazyRow(contentPadding = PaddingValues(horizontal = pad),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(rows.take(16), key = { it.media.key }) { item ->
@@ -56,6 +71,10 @@ internal fun ListHome(history: List<WatchHistoryEntry>, shelf: ReadingShelf?, pa
                                 if (item.status == "PLANNING") m.format else
                                     (if (m.manga) "Chapter " else "Episode ") + (item.progress + 1) +
                                         (item.newReleases().takeIf { it > 0 }?.let { " · $it new" } ?: ""))
+                            if (item.status != "PLANNING" && m.count > 0) LinearProgressIndicator(
+                                progress = { (item.progress.toFloat() / m.count).coerceIn(0f, 1f) },
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                            )
                         }
                     }
                 }
@@ -171,7 +190,7 @@ private fun DiscoveryResults(a: Account, vm: ListViewModel, section: String, med
     val spoilerFree by CatalogConfig.spoilerFreeFlow.collectAsStateWithLifecycle()
     var reveal by remember(section) { mutableStateOf(false) }
     if (spoilerFree && section in listOf("Following", "Notifications", "Characters", "Relations") && !reveal) {
-        OutlinedButton({ reveal = true }) { Text("Show possible spoilers") }
+        OutlinedButton({ reveal = true }) { Text(stringResource(R.string.ui_show_possible_spoilers)) }
         return
     }
     var rows by remember(section) { mutableStateOf<List<DiscoveryRow>?>(null) }
@@ -184,9 +203,9 @@ private fun DiscoveryResults(a: Account, vm: ListViewModel, section: String, med
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when {
-            failed -> TextButton({ retry++ }) { Text("Could not load · Retry") }
+            failed -> TextButton({ retry++ }) { Text(stringResource(R.string.ui_could_not_load_retry)) }
             rows == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            rows.isNullOrEmpty() -> Text("Nothing here yet")
+            rows.isNullOrEmpty() -> Text(stringResource(R.string.ui_nothing_here_yet))
             else -> rows.orEmpty().forEach { row ->
                 if (row.media == null) Text(row.text, Modifier.padding(vertical = 8.dp))
                 else MediaRow(row.media, row.text) { openTitle(row.media) }

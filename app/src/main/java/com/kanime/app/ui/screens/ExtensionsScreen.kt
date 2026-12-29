@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextAlign
@@ -89,6 +91,8 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
     var tab by rememberSaveable { mutableStateOf(0) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable(medium) { mutableStateOf("") }
+    var language by rememberSaveable(medium) { mutableStateOf("") }
+    var choosingLanguage by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Repository?>(null) }
     var trusting by remember { mutableStateOf<ExtensionRow?>(null) }
     var dialogError by remember(adding, trusting) { mutableStateOf<String?>(null) }
@@ -107,8 +111,13 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
     }
     fun rank(row: ExtensionRow) = searchRank(query, row.release.name, row.release.pkg,
         row.release.language, languageLabel(row.release.language))
-    val visibleRows = remember(catalog, query, filter) {
-        catalog.filter { row ->
+    val suggestions = remember(visibleRepos, medium) {
+        repositoryTemplates.filter { template ->
+            template.medium == medium && visibleRepos.none { it.url == template.url }
+        }
+    }
+    val visibleRows = remember(catalog, query, filter, language) {
+        catalog.filter { language.isEmpty() || it.release.language == language }.filter { row ->
             when (filter) {
                 CatalogFilter.ALL -> true
                 CatalogFilter.INSTALLED -> row.isInstalled
@@ -160,11 +169,34 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
         }
     }
 
+    fun addRepository(input: String, fromDialog: Boolean) {
+        runAction(pkg = if (fromDialog) null else input, fromDialog = fromDialog) {
+            withContext(Dispatchers.IO) { store.sync(medium, input) }
+            adding = false
+            address = ""
+            query = ""
+            language = ""
+            filter = CatalogFilter.ALL
+            tab = 0
+            listState.scrollToItem(0)
+            message("Repository added")
+        }
+    }
+
+    fun refreshAll() {
+        runAction {
+            val failed = withContext(Dispatchers.IO) {
+                visibleRepos.count { runCatching { store.sync(it.medium, it.url, it) }.isFailure }
+            }
+            message(if (failed == 0) "All repositories refreshed" else "Could not refresh $failed of ${visibleRepos.size}")
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { runAction() }
 
     Scaffold(
         topBar = {
-            KanimeTopAppBar(title = { Text("Extensions") }, navigationIcon = {
+            KanimeTopAppBar(title = { Text(stringResource(R.string.ui_extensions)) }, navigationIcon = {
                 KanimeIconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             }, actions = {
                 KanimeIconButton(onClick = { adding = true }, enabled = !busy) {
@@ -208,13 +240,21 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Icon(Icons.Default.Storage, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text("Add a ${medium.label.lowercase()} repository", style = MaterialTheme.typography.titleMedium)
-                                Text("Paste the address of a repository you trust to browse its extensions.",
+                                Text(stringResource(R.string.ui_pick_a_suggested_repository_below_or_pas),
                                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                KanimeFilledButton(onClick = { adding = true }, enabled = !busy) { Text("Add repository") }
+                                KanimeFilledButton(onClick = { adding = true }, enabled = !busy) { Text(stringResource(R.string.ui_add_by_url)) }
                             }
                         }
                     }
+                    item(key = "suggestions") {
+                        SuggestedRepositories(suggestions, busy, pendingPackage, "Add") { addRepository(it.url, false) }
+                    }
                 } else if (tab == 1) {
+                    if (visibleRepos.size > 1) item(key = "refresh_all") {
+                        KanimeTonalButton(onClick = { refreshAll() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.ui_refresh_all))
+                        }
+                    }
                     items(visibleRepos, key = { it.key }) { repo ->
                         RepositoryCard(repo, catalog.filter { it.repo.key == repo.key }, busy,
                             onRefresh = {
@@ -229,8 +269,11 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
                         KanimeOutlinedButton(onClick = { adding = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Add repository")
+                            Text(stringResource(R.string.extension_add_repository))
                         }
+                    }
+                    item(key = "suggestions") {
+                        SuggestedRepositories(suggestions, busy, pendingPackage, "Add") { addRepository(it.url, false) }
                     }
                 } else {
                     item {
@@ -243,11 +286,25 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
                                         Icon(Icons.Default.Close, "Clear search")
                                     }
                                 },
-                                placeholder = { Text("Search extensions or language", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                                placeholder = { Text(stringResource(R.string.ui_search_extensions_or_language), maxLines = 1, overflow = TextOverflow.Ellipsis) })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 CatalogFilter.entries.forEach { choice ->
                                     KanimeFilterChip(label = "${choice.label}  ${counts.getValue(choice)}",
                                         selected = filter == choice, onClick = { filter = choice })
+                                }
+                                if (languages.size > 1) Box {
+                                    KanimeFilterChip(
+                                        label = if (language.isEmpty()) "All languages" else languageLabel(language),
+                                        selected = language.isNotEmpty(), onClick = { choosingLanguage = true })
+                                    DropdownMenu(expanded = choosingLanguage,
+                                        onDismissRequest = { choosingLanguage = false }) {
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.ui_all_languages)) },
+                                            onClick = { language = ""; choosingLanguage = false })
+                                        languages.entries.sortedBy { it.value }.forEach { (code, label) ->
+                                            DropdownMenuItem(text = { Text(label) },
+                                                onClick = { language = code; choosingLanguage = false })
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -260,12 +317,20 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
                         }
                     }
                     if (visibleRows.isEmpty() && !busy) item {
-                        Text(when {
-                            query.isNotBlank() -> "No matching extensions. Try another name or language."
-                            filter == CatalogFilter.UPDATES -> "No updates available."
-                            else -> "No installed extensions in these repositories."
-                        }, Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(when {
+                                query.isNotBlank() -> "No matching extensions. Try another name or language."
+                                filter == CatalogFilter.UPDATES -> "No updates available."
+                                filter == CatalogFilter.INSTALLED -> "No installed extensions in these repositories."
+                                else -> "No extensions found."
+                            }, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (query.isNotEmpty() || language.isNotEmpty() || filter != CatalogFilter.ALL) {
+                                KanimeTextButton(onClick = { query = ""; language = ""; filter = CatalogFilter.ALL }) {
+                                    Text(stringResource(R.string.ui_clear_filters))
+                                }
+                            }
+                        }
                     }
                     listOf(
                         "Updates available" to visibleRows.filter { it.hasUpdate },
@@ -318,28 +383,18 @@ internal fun ExtensionsScreen(openManga: Boolean, initialQuery: String = "", bac
         medium = medium, address = address, busy = busy, error = dialogError,
         onAddressChange = { address = it; dialogError = null },
         onDismiss = { adding = false },
-        onSubmit = { input ->
-            runAction(fromDialog = true) {
-                withContext(Dispatchers.IO) { store.sync(medium, input) }
-                adding = false
-                address = ""
-                query = ""
-                filter = CatalogFilter.ALL
-                tab = 0
-                listState.scrollToItem(0)
-                message("Repository added")
-            }
-        }
+        suggestions = suggestions,
+        onSubmit = { addRepository(it, true) }
     )
     removing?.let { repo ->
         AlertDialog(onDismissRequest = { removing = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, title = { Text("Remove repository?") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, title = { Text(stringResource(R.string.ui_remove_repository)) },
             text = { Text("${repo.url}\n\nThis disables its sources. Android keeps the installed APKs.") },
             confirmButton = { KanimeTextButton(onClick = {
                 removing = null
                 runAction { withContext(Dispatchers.IO) { store.remove(repo) } }
-            }) { Text("Remove") } },
-            dismissButton = { KanimeTextButton(onClick = { removing = null }) { Text("Cancel") } })
+            }) { Text(stringResource(R.string.explore_remove_recent)) } },
+            dismissButton = { KanimeTextButton(onClick = { removing = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     trusting?.let { row ->
         TrustExtensionDialog(
@@ -426,10 +481,10 @@ private fun ExtensionCard(
                 }
                 when {
                     row.problem != null -> KanimeTextButton(enabled = !busy, onClick = onUninstall) {
-                        Text("Uninstall", color = colors.error)
+                        Text(stringResource(R.string.action_uninstall), color = colors.error)
                     }
-                    installed == null -> KanimeTonalButton(enabled = !busy, onClick = onInstall) { Text("Install") }
-                    row.hasUpdate -> KanimeFilledButton(enabled = !busy, onClick = onInstall) { Text("Update") }
+                    installed == null -> KanimeTonalButton(enabled = !busy, onClick = onInstall) { Text(stringResource(R.string.action_install)) }
+                    row.hasUpdate -> KanimeFilledButton(enabled = !busy, onClick = onInstall) { Text(stringResource(R.string.plugins_update_now)) }
                     else -> {
                         if (row.configurable) KanimeIconButton(enabled = !busy, onClick = onSettings) {
                             Icon(Icons.Default.Settings, "Settings for ${release.name}")
@@ -454,7 +509,7 @@ private fun ExtensionCard(
                     if (installed != null && row.problem == null) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (row.configurable && row.hasUpdate) {
-                                KanimeTextButton(enabled = !busy, onClick = onSettings) { Text("Settings") }
+                                KanimeTextButton(enabled = !busy, onClick = onSettings) { Text(stringResource(R.string.settings_title)) }
                             }
                             if (row.hasUpdate) {
                                 KanimeTextButton(enabled = !busy, onClick = onToggle) {
@@ -462,7 +517,7 @@ private fun ExtensionCard(
                                 }
                             }
                             KanimeTextButton(enabled = !busy, onClick = onUninstall,
-                                colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("Uninstall") }
+                                colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text(stringResource(R.string.action_uninstall)) }
                         }
                     }
                 }
@@ -507,10 +562,10 @@ private fun RepositoryCard(
             HorizontalDivider(color = colors.outlineVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 KanimeTextButton(enabled = !busy, onClick = onRefresh,
-                    modifier = Modifier.semantics { contentDescription = "Refresh ${repo.url}" }) { Text("Refresh") }
+                    modifier = Modifier.semantics { contentDescription = "Refresh ${repo.url}" }) { Text(stringResource(R.string.action_refresh)) }
                 KanimeTextButton(enabled = !busy, onClick = onRemove,
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                    modifier = Modifier.semantics { contentDescription = "Remove ${repo.url}" }) { Text("Remove") }
+                    modifier = Modifier.semantics { contentDescription = "Remove ${repo.url}" }) { Text(stringResource(R.string.explore_remove_recent)) }
             }
         }
     }

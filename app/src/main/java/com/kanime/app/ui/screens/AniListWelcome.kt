@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -90,7 +92,7 @@ private fun WelcomeThemePicker() {
     KanimeTextButton(onClick = { open = true }) {
         Icon(Icons.Rounded.Palette, null, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Appearance")
+        Text(stringResource(R.string.settings_appearance))
     }
     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
         ThemeMode.entries.forEach { option ->
@@ -136,9 +138,9 @@ private fun WelcomeIdentity(modifier: Modifier) {
             Icon(Icons.Rounded.AutoAwesome, null, Modifier.align(Alignment.TopEnd).size(24.dp), tint = colors.primary)
             Icon(Icons.Rounded.AutoAwesome, null, Modifier.align(Alignment.BottomStart).size(16.dp), tint = colors.tertiary)
         }
-        Text("Welcome to KAnime", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+        Text(stringResource(R.string.ui_welcome_to_kanime), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
             color = colors.onBackground, textAlign = TextAlign.Center)
-        Text("Keep your anime and manga lists in sync across devices.", style = MaterialTheme.typography.bodyLarge,
+        Text(stringResource(R.string.ui_keep_your_anime_and_manga_lists_in_sync), style = MaterialTheme.typography.bodyLarge,
             color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
@@ -228,7 +230,7 @@ internal fun AniListSignIn(account: Account, onGuest: (() -> Unit)? = null) {
                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = .6f))
                 Row(horizontalArrangement = Arrangement.spacedBy(KanimeSpacing.sm)) {
                     Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
-                    Text("AniList grants broad account access. You control progress updates. Bookmarks and resume positions stay on this device.",
+                    Text(stringResource(R.string.ui_anilist_grants_broad_account_access_prog),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
@@ -265,16 +267,16 @@ internal fun AniListTokenDialog(onDismiss: () -> Unit, onConfirm: (String) -> Un
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         icon = { Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("AniList access token") },
+        title = { Text(stringResource(R.string.ui_anilist_access_token)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(KanimeSpacing.md)) {
-                Text("Paste only the access token from your own AniList account. Keep it private.")
+                Text(stringResource(R.string.ui_paste_only_the_access_token_from_your_ow))
                 OutlinedTextField(
                     value = input,
                     onValueChange = { updateInput(it) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Access token") },
+                    label = { Text(stringResource(R.string.ui_access_token)) },
                     shape = MaterialTheme.shapes.medium,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -287,15 +289,15 @@ internal fun AniListTokenDialog(onDismiss: () -> Unit, onConfirm: (String) -> Un
                                     ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
                             }.getOrNull()
                             updateInput(copied?.takeIf { it.isNotBlank() })
-                        }) { Text("Paste") }
+                        }) { Text(stringResource(R.string.ui_paste)) }
                     }
                 )
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
-            Button(onClick = { token?.let(onConfirm) }, enabled = token != null) { Text("Confirm token") }
+            Button(onClick = { token?.let(onConfirm) }, enabled = token != null) { Text(stringResource(R.string.ui_confirm_token)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
     )
 }

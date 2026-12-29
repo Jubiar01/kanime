@@ -5,6 +5,16 @@ import com.kanime.app.ui.components.KanimeControlChip
 import com.kanime.app.ui.components.chipRowScroll
 import com.kanime.app.ui.components.KanimeIconButton
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -274,6 +284,7 @@ fun KanimeLandscapePlayerScreen(
     onSpeedLongPress: (PlaybackHold?) -> Unit = {},
     onVerticalDragEnd: () -> Unit = {},
     videoOverlayExtras: @Composable BoxScope.() -> Unit = {},
+    onUnlockHoldChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(
@@ -365,21 +376,25 @@ fun KanimeLandscapePlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = if (state.showPlaybackSettings) 0.56f else 0.40f))
+                        .background(
+                            Color.Black.copy(
+                                // Locked means watching: never dim the picture.
+                                alpha = when {
+                                    state.isControlsLocked -> 0f
+                                    state.showPlaybackSettings -> 0.56f
+                                    else -> 0.40f
+                                }
+                            )
+                        )
                 ) {
                     if (state.isControlsLocked) {
-                        LandscapeCircleButton(
-                            icon = Icons.Rounded.Lock,
-                            iconTint = IconTint.AMBER,
-                            contentDescription = "Unlock controls",
-                            onClick = onToggleLock,
-                            size = 48.dp,
-                            iconSize = 22.dp,
-                            highlighted = true,
+                        HoldToUnlockPill(
+                            onUnlock = onToggleLock,
+                            onHoldChanged = onUnlockHoldChanged,
                             modifier = Modifier
-                                .align(Alignment.TopEnd)
+                                .align(Alignment.BottomCenter)
                                 .windowInsetsPadding(hudCutoutInsets)
-                                .padding(top = metrics.topVerticalPadding, end = metrics.horizontalPadding)
+                                .padding(bottom = metrics.bottomVerticalPadding + 12.dp)
                         )
                     } else {
                         LandscapeTopBar(
@@ -392,6 +407,7 @@ fun KanimeLandscapePlayerScreen(
                             nextAiringAtSec = state.nextAiringAtSec,
                             metrics = metrics,
                             onBack = onBack,
+                            onLockClick = onToggleLock,
                             onQualityBadgeClick = onQualityBadgeClick,
                             onEnhanceIconClick = onEnhanceIconClick,
                             onPictureSheetClick = onPictureSheetClick,
@@ -518,6 +534,7 @@ private fun LandscapeTopBar(
     nextAiringAtSec: Long?,
     metrics: LandscapeResponsiveMetrics,
     onBack: () -> Unit,
+    onLockClick: () -> Unit,
     onQualityBadgeClick: () -> Unit,
     onEnhanceIconClick: () -> Unit,
     onPictureSheetClick: () -> Unit,
@@ -535,6 +552,15 @@ private fun LandscapeTopBar(
             horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompact) 6.dp else 9.dp)
         ) {
             val liquid = LocalLiquidGlass.current
+            LandscapeCircleButton(
+                icon = Icons.Rounded.LockOpen,
+                iconTint = IconTint.AMBER,
+                contentDescription = "Lock screen controls",
+                onClick = onLockClick,
+                size = metrics.iconCircleSize,
+                iconSize = metrics.iconSize
+            )
+
             Surface(
                 onClick = onQualityBadgeClick,
                 modifier = Modifier
@@ -892,7 +918,7 @@ private fun PlaybackSettingsModal(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "Playback Settings",
+                        text = stringResource(R.string.ui_playback_settings),
                         color = LandscapeHudTokens.TextPrimary,
                         fontFamily = GeistFontFamily,
                         fontSize = if (metrics.isCompact) 16.sp else 18.sp,
@@ -1028,7 +1054,7 @@ private fun PlaybackSettingsModal(
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = "Enhancement",
+                            text = stringResource(R.string.ui_enhancement),
                             color = LandscapeHudTokens.TextPrimary,
                             fontFamily = GeistFontFamily,
                             fontSize = if (metrics.isCompact) 13.sp else 14.sp,
@@ -1545,6 +1571,84 @@ private fun LandscapeCircleButton(
                 modifier = Modifier.size(iconSize)
             )
         }
+    }
+}
+
+private const val UNLOCK_HOLD_MS = 700L
+
+/** A deliberate hold, so a pocket or palm touch cannot unlock the player. */
+@Composable
+private fun HoldToUnlockPill(
+    onUnlock: () -> Unit,
+    onHoldChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestUnlock by rememberUpdatedState(onUnlock)
+    val latestHoldChanged by rememberUpdatedState(onHoldChanged)
+    val haptics = LocalHapticFeedback.current
+    val progress = remember { Animatable(0f) }
+    var holding by remember { mutableStateOf(false) }
+    val label = stringResource(R.string.player_hold_to_unlock)
+
+    // The timer is separate from the fill, so disabled system animations cannot shorten the hold.
+    LaunchedEffect(holding) {
+        if (!holding) {
+            progress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        launch { progress.animateTo(1f, tween(UNLOCK_HOLD_MS.toInt(), easing = LinearEasing)) }
+        delay(UNLOCK_HOLD_MS)
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        latestUnlock()
+    }
+    DisposableEffect(Unit) { onDispose { latestHoldChanged(false) } }
+
+    Row(
+        modifier = modifier
+            .height(52.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.62f))
+            .drawBehind {
+                drawRect(
+                    color = Color.White.copy(alpha = 0.28f),
+                    size = size.copy(width = size.width * progress.value)
+                )
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        holding = true
+                        latestHoldChanged(true)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            holding = false
+                            latestHoldChanged(false)
+                        }
+                    }
+                )
+            }
+            // Screen readers activate directly; a timed hold is hard to perform with them.
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = "Unlock controls") {
+                    latestUnlock()
+                    true
+                }
+            }
+            .padding(horizontal = 22.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            color = Color.White,
+            fontFamily = GeistFontFamily,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 

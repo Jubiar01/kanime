@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -33,20 +35,20 @@ internal fun StatisticsSettings() {
     var confirm by remember { mutableStateOf(false) }
     Column(Modifier.padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Track AnimeKiri Wrapped", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.ui_track_animekiri_wrapped), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Switch(enabled, ActivityRepository::enable, enabled = !resetting)
         }
-        Text("Playback time and completions stay on this device. Turning tracking off keeps existing statistics.")
+        Text(stringResource(R.string.ui_playback_time_and_completions_stay_on_th))
         failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         TextButton(onClick = { confirm = true }, enabled = !resetting) {
             Text(if (resetting) "Deleting statistics…" else "Delete statistics")
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("Delete statistics?") },
-        text = { Text("This stops tracking and permanently deletes all years. Watch and reading history stay intact.") },
-        confirmButton = { TextButton(onClick = { ActivityRepository.delete(); confirm = false }) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } })
+        title = { Text(stringResource(R.string.ui_delete_statistics)) },
+        text = { Text(stringResource(R.string.ui_this_stops_tracking_and_permanently_dele)) },
+        confirmButton = { TextButton(onClick = { ActivityRepository.delete(); confirm = false }) { Text(stringResource(R.string.action_delete)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.action_cancel)) } })
 }
 
 @Composable
@@ -126,8 +128,8 @@ private fun RecapPreview(data: YearStats, close: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
         ) {
             if (failed) {
-                Text("Unable to create this recap. Close other apps and try again.")
-                KanimeTextButton(close) { Text("Back") }
+                Text(stringResource(R.string.ui_unable_to_create_this_recap_close_other))
+                KanimeTextButton(close) { Text(stringResource(R.string.settings_back)) }
             } else bitmap?.let { image ->
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     KanimeCard(Modifier.aspectRatio(image.width.toFloat() / image.height)) {
@@ -139,7 +141,7 @@ private fun RecapPreview(data: YearStats, close: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    KanimeTextButton(close) { Text("Back") }
+                    KanimeTextButton(close) { Text(stringResource(R.string.settings_back)) }
                     KanimeFilledButton(enabled = !sharing, onClick = {
                         sharing = true
                         scope.launch {
@@ -152,7 +154,7 @@ private fun RecapPreview(data: YearStats, close: () -> Unit) {
                                 sharing = false
                             }
                         }
-                    }) { Text("Share PNG") }
+                    }) { Text(stringResource(R.string.ui_share_png)) }
                 }
             } ?: CircularProgressIndicator()
         }

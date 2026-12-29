@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.kanime.app.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.*
@@ -46,7 +48,7 @@ internal fun storyItems(
     return {
         if (tab == 1) {
             if (hidden) item("restore_story") {
-                TextButton({ store.hide(anime.id,false) }) { Text("Show Continue the story again") }
+                TextButton({ store.hide(anime.id,false) }) { Text(stringResource(R.string.ui_show_continue_the_story_again)) }
             }
             if (requested != null) item("cancel_story") {
                 TextButton({ request(null) }) {
@@ -62,19 +64,19 @@ internal fun storyItems(
             item("continue_story") {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Continue the story", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.ui_continue_the_story), style = MaterialTheme.typography.titleLarge)
                         if (mapping != null) {
                             Text(mapping.label)
                             if (mapping.note.isNotBlank()) Text(mapping.note)
-                            Button({ open(mapping.chapter) }) { Text("Read Manga") }
+                            Button({ open(mapping.chapter) }) { Text(stringResource(R.string.ui_read_manga)) }
                             if (mapping.earlier.isNotBlank()) TextButton({ open(mapping.earlier) }) {
                                 Text("Start at Chapter ${mapping.earlier} for skipped material")
                             }
                             OutlinedButton({ store.save(anime,mapping) }, enabled = !saved) {
                                 Text(if (saved) "Saved for later" else "Save Later")
                             }
-                        } else Button({ open(null) }) { Text("Browse related manga") }
-                        TextButton({ store.hide(anime.id,true) }) { Text("Dismiss") }
+                        } else Button({ open(null) }) { Text(stringResource(R.string.ui_browse_related_manga)) }
+                        TextButton({ store.hide(anime.id,true) }) { Text(stringResource(R.string.watch_together_episode_request_dismiss)) }
                     }
                 }
             }

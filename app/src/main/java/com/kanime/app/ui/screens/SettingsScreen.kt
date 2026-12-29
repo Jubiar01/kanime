@@ -112,6 +112,12 @@ import com.kanime.app.R
 import com.kanime.app.data.api.CatalogConfig
 import com.kanime.app.data.crash.CrashHandler
 import com.kanime.app.data.download.DownloadEngine
+import com.kanime.app.data.download.SMART_DOWNLOAD_AUTO_LIMIT_PRESETS
+import com.kanime.app.data.download.SMART_DOWNLOAD_STORAGE_PRESETS_MB
+import com.kanime.app.data.download.SmartDownloadPreferences
+import com.kanime.app.data.download.SmartDownloadWorkerScheduler
+import com.kanime.app.data.download.formatDownloadBytes
+import com.kanime.app.data.notify.EpisodeAlerts
 import com.kanime.app.data.plugin.PluginManager
 import com.kanime.app.ui.components.KanimeCard
 import com.kanime.app.ui.components.KanimeFilledButton
@@ -179,6 +185,17 @@ fun SettingsScreen(
     val matchDisplayFrameRate by CatalogConfig.matchDisplayFrameRateFlow.collectAsStateWithLifecycle()
     val rememberAnimePrefs by CatalogConfig.rememberAnimePrefsFlow.collectAsStateWithLifecycle()
     val downloadWifiOnly by CatalogConfig.downloadWifiOnlyFlow.collectAsStateWithLifecycle()
+    val autoDeleteWatched by CatalogConfig.autoDeleteWatchedFlow.collectAsStateWithLifecycle()
+    val keepLastWatchedDownload by CatalogConfig.keepLastWatchedDownloadFlow.collectAsStateWithLifecycle()
+    val skipFillerDownloads by CatalogConfig.skipFillerDownloadsFlow.collectAsStateWithLifecycle()
+    val skipRecapDownloads by CatalogConfig.skipRecapDownloadsFlow.collectAsStateWithLifecycle()
+    val downloadMaxStorageMb by CatalogConfig.downloadMaxStorageMbFlow.collectAsStateWithLifecycle()
+    val autoDownloadLimitPerSeries by CatalogConfig.autoDownloadLimitPerSeriesFlow.collectAsStateWithLifecycle()
+    val autoDownloadSubs by SmartDownloadPreferences.subscriptionsFlow.collectAsStateWithLifecycle()
+    val allDownloads by DownloadEngine.downloads.collectAsStateWithLifecycle()
+    val totalStoredDownloadBytes = remember(allDownloads) {
+        allDownloads.values.sumOf { it.bytesDownloaded.coerceAtLeast(0L) }
+    }
     val (episodeAlertsEnabled, setEpisodeAlertsEnabled) = rememberEpisodeAlertsToggle()
 
     val activePluginCount = remember(plugins) { plugins.count { it.isInstalled && it.isEnabled } }
@@ -238,6 +255,31 @@ fun SettingsScreen(
         onDownloadWifiOnlyChange = { enabled ->
             CatalogConfig.setDownloadWifiOnly(enabled)
             DownloadEngine.applyWifiOnlyRequirement(context, enabled)
+            SmartDownloadWorkerScheduler.rescheduleForWifiPreference(context)
+        },
+        autoDeleteWatched = autoDeleteWatched,
+        onAutoDeleteWatchedChange = CatalogConfig::setAutoDeleteWatched,
+        keepLastWatchedDownload = keepLastWatchedDownload,
+        onKeepLastWatchedDownloadChange = CatalogConfig::setKeepLastWatchedDownload,
+        skipFillerDownloads = skipFillerDownloads,
+        onSkipFillerDownloadsChange = CatalogConfig::setSkipFillerDownloads,
+        skipRecapDownloads = skipRecapDownloads,
+        onSkipRecapDownloadsChange = CatalogConfig::setSkipRecapDownloads,
+        downloadMaxStorageMb = downloadMaxStorageMb,
+        onDownloadMaxStorageMbChange = CatalogConfig::setDownloadMaxStorageMb,
+        totalStoredDownloadBytes = totalStoredDownloadBytes,
+        autoDownloadSubCount = autoDownloadSubs.size,
+        autoDownloadLimitPerSeries = autoDownloadLimitPerSeries,
+        onAutoDownloadLimitChange = CatalogConfig::setAutoDownloadLimitPerSeries,
+        onClearAutoDownloadSubs = {
+            SmartDownloadPreferences.clearAllSubscriptions()
+            SmartDownloadWorkerScheduler.cancelAll(context)
+            EpisodeAlerts.cancelIfUnused(context)
+            Toast.makeText(
+                context,
+                context.getString(R.string.settings_auto_download_cleared),
+                Toast.LENGTH_SHORT
+            ).show()
         },
         onUpscaleEnabledChange = { viewModel.setAnimeUpscaleEnabled(it) },
         onUpscaleQualityChange = { viewModel.setAnimeUpscaleQuality(it) },
@@ -302,6 +344,21 @@ internal fun SettingsScreenContent(
     onRememberAnimePrefsChange: (Boolean) -> Unit = {},
     downloadWifiOnly: Boolean = true,
     onDownloadWifiOnlyChange: (Boolean) -> Unit = {},
+    autoDeleteWatched: Boolean = false,
+    onAutoDeleteWatchedChange: (Boolean) -> Unit = {},
+    keepLastWatchedDownload: Boolean = true,
+    onKeepLastWatchedDownloadChange: (Boolean) -> Unit = {},
+    skipFillerDownloads: Boolean = false,
+    onSkipFillerDownloadsChange: (Boolean) -> Unit = {},
+    skipRecapDownloads: Boolean = false,
+    onSkipRecapDownloadsChange: (Boolean) -> Unit = {},
+    downloadMaxStorageMb: Int = 0,
+    onDownloadMaxStorageMbChange: (Int) -> Unit = {},
+    totalStoredDownloadBytes: Long = 0L,
+    autoDownloadSubCount: Int = 0,
+    autoDownloadLimitPerSeries: Int = 3,
+    onAutoDownloadLimitChange: (Int) -> Unit = {},
+    onClearAutoDownloadSubs: () -> Unit = {},
     onOpenExtensions: () -> Unit = {},
 ) {
     val windowSize = LocalWindowSizeClass.current
@@ -329,6 +386,14 @@ internal fun SettingsScreenContent(
         smoothMotion60Fps = smoothMotion60Fps,
         rememberAnimePrefs = rememberAnimePrefs,
         downloadWifiOnly = downloadWifiOnly,
+        autoDeleteWatched = autoDeleteWatched,
+        keepLastWatchedDownload = keepLastWatchedDownload,
+        skipFillerDownloads = skipFillerDownloads,
+        skipRecapDownloads = skipRecapDownloads,
+        downloadMaxStorageMb = downloadMaxStorageMb,
+        totalStoredDownloadBytes = totalStoredDownloadBytes,
+        autoDownloadSubCount = autoDownloadSubCount,
+        autoDownloadLimitPerSeries = autoDownloadLimitPerSeries,
         episodeAlertsEnabled = episodeAlertsEnabled,
         animeUpscaleEnabled = animeUpscaleEnabled,
         animeUpscaleQuality = animeUpscaleQuality,
@@ -357,6 +422,13 @@ internal fun SettingsScreenContent(
         onSmoothMotion60FpsChange = onSmoothMotion60FpsChange,
         onRememberAnimePrefsChange = onRememberAnimePrefsChange,
         onDownloadWifiOnlyChange = onDownloadWifiOnlyChange,
+        onAutoDeleteWatchedChange = onAutoDeleteWatchedChange,
+        onKeepLastWatchedDownloadChange = onKeepLastWatchedDownloadChange,
+        onSkipFillerDownloadsChange = onSkipFillerDownloadsChange,
+        onSkipRecapDownloadsChange = onSkipRecapDownloadsChange,
+        onDownloadMaxStorageMbChange = onDownloadMaxStorageMbChange,
+        onAutoDownloadLimitChange = onAutoDownloadLimitChange,
+        onClearAutoDownloadSubs = onClearAutoDownloadSubs,
         onEpisodeAlertsChange = onEpisodeAlertsChange,
         onUpscaleEnabledChange = onUpscaleEnabledChange,
         onUpscaleQualityChange = onUpscaleQualityChange,
@@ -547,6 +619,14 @@ private class SettingsValues(
     val smoothMotion60Fps: Boolean,
     val rememberAnimePrefs: Boolean,
     val downloadWifiOnly: Boolean,
+    val autoDeleteWatched: Boolean,
+    val keepLastWatchedDownload: Boolean,
+    val skipFillerDownloads: Boolean,
+    val skipRecapDownloads: Boolean,
+    val downloadMaxStorageMb: Int,
+    val totalStoredDownloadBytes: Long,
+    val autoDownloadSubCount: Int,
+    val autoDownloadLimitPerSeries: Int,
     val episodeAlertsEnabled: Boolean,
     val animeUpscaleEnabled: Boolean,
     val animeUpscaleQuality: AnimeUpscaleQuality,
@@ -573,6 +653,13 @@ private class SettingsActions(
     val onSmoothMotion60FpsChange: (Boolean) -> Unit,
     val onRememberAnimePrefsChange: (Boolean) -> Unit,
     val onDownloadWifiOnlyChange: (Boolean) -> Unit,
+    val onAutoDeleteWatchedChange: (Boolean) -> Unit,
+    val onKeepLastWatchedDownloadChange: (Boolean) -> Unit,
+    val onSkipFillerDownloadsChange: (Boolean) -> Unit,
+    val onSkipRecapDownloadsChange: (Boolean) -> Unit,
+    val onDownloadMaxStorageMbChange: (Int) -> Unit,
+    val onAutoDownloadLimitChange: (Int) -> Unit,
+    val onClearAutoDownloadSubs: () -> Unit,
     val onEpisodeAlertsChange: (Boolean) -> Unit,
     val onUpscaleEnabledChange: (Boolean) -> Unit,
     val onUpscaleQualityChange: (AnimeUpscaleQuality) -> Unit,
@@ -786,6 +873,7 @@ private fun SettingsHub(
                     account.expired -> "Reconnect your AniList account"
                     account.viewer == 0 && !com.kanime.app.data.anilist.bundledClient -> "Sign in with your AniList access token"
                     account.viewer == 0 -> "Sign in to sync anime and manga"
+                    account.queue.isEmpty() -> "${account.name} · All synced"
                     else -> "${account.name} · ${account.queue.size} pending changes"
                 },
                 onClick = { if (lists != null) lists.open(ListPage.Settings) else showLogin = true },
@@ -795,7 +883,7 @@ private fun SettingsHub(
         if (showLogin) AlertDialog(
             onDismissRequest = { showLogin = false },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { AniListSignIn(account) } },
-            confirmButton = { KanimeTextButton(onClick = { showLogin = false }) { Text("Close") } }
+            confirmButton = { KanimeTextButton(onClick = { showLogin = false }) { Text(stringResource(R.string.action_close)) } }
         )
         SettingsGroups.forEach { group ->
             SettingsCard {
@@ -1205,6 +1293,15 @@ private fun EnhancementPage(values: SettingsValues, actions: SettingsActions) {
 
 @Composable
 private fun DownloadsPage(values: SettingsValues, actions: SettingsActions) {
+    var showStorageDialog by remember { mutableStateOf(false) }
+    var showAutoLimitDialog by remember { mutableStateOf(false) }
+
+    val capLabel = if (values.downloadMaxStorageMb <= 0) {
+        stringResource(R.string.settings_download_storage_unlimited)
+    } else {
+        formatDownloadBytes(values.downloadMaxStorageMb.toLong() * 1024L * 1024L)
+    }
+
     SettingsCard {
         SettingsSwitchRow(
             icon = Icons.Default.DownloadForOffline,
@@ -1222,6 +1319,179 @@ private fun DownloadsPage(values: SettingsValues, actions: SettingsActions) {
             subtitle = stringResource(R.string.settings_episode_alerts_hint),
             checked = values.episodeAlertsEnabled,
             onCheckedChange = actions.onEpisodeAlertsChange
+        )
+    }
+
+    SettingsSectionTitle(stringResource(R.string.smart_download_sheet_title))
+    SettingsCard {
+        SettingsSwitchRow(
+            icon = Icons.Default.DeleteOutline,
+            iconTint = IconTint.CORAL,
+            title = stringResource(R.string.settings_auto_delete_watched),
+            subtitle = stringResource(R.string.settings_auto_delete_watched_desc),
+            checked = values.autoDeleteWatched,
+            onCheckedChange = actions.onAutoDeleteWatchedChange
+        )
+        if (values.autoDeleteWatched) {
+            SettingsDivider()
+            SettingsSwitchRow(
+                icon = Icons.Default.History,
+                iconTint = IconTint.BLUE,
+                title = stringResource(R.string.settings_keep_last_watched),
+                subtitle = stringResource(R.string.settings_keep_last_watched_desc),
+                checked = values.keepLastWatchedDownload,
+                onCheckedChange = actions.onKeepLastWatchedDownloadChange
+            )
+        }
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.Tune,
+            iconTint = IconTint.VIOLET,
+            title = stringResource(R.string.settings_skip_filler_downloads),
+            subtitle = stringResource(R.string.settings_skip_filler_downloads_desc),
+            checked = values.skipFillerDownloads,
+            onCheckedChange = actions.onSkipFillerDownloadsChange
+        )
+        SettingsDivider()
+        SettingsSwitchRow(
+            icon = Icons.Default.FastForward,
+            iconTint = IconTint.INDIGO,
+            title = stringResource(R.string.settings_skip_recap_downloads),
+            subtitle = stringResource(R.string.settings_skip_recap_downloads_desc),
+            checked = values.skipRecapDownloads,
+            onCheckedChange = actions.onSkipRecapDownloadsChange
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.Storage,
+            iconTint = IconTint.TEAL,
+            title = stringResource(R.string.settings_download_storage_limit),
+            subtitle = stringResource(
+                R.string.settings_download_storage_desc,
+                formatDownloadBytes(values.totalStoredDownloadBytes),
+                capLabel,
+            ),
+            onClick = { showStorageDialog = true },
+            trailing = { SettingsChevron() }
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = Icons.Default.AutoAwesome,
+            iconTint = IconTint.GREEN,
+            title = stringResource(R.string.settings_auto_download_subs),
+            subtitle = if (values.autoDownloadSubCount > 0) {
+                stringResource(
+                    R.string.settings_auto_download_subs_active,
+                    values.autoDownloadSubCount,
+                    values.autoDownloadLimitPerSeries,
+                )
+            } else {
+                stringResource(
+                    R.string.settings_auto_download_subs_none,
+                    values.autoDownloadLimitPerSeries,
+                )
+            },
+            onClick = { showAutoLimitDialog = true },
+            trailing = { SettingsChevron() }
+        )
+    }
+
+    if (showStorageDialog) {
+        AlertDialog(
+            onDismissRequest = { showStorageDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text(stringResource(R.string.settings_download_storage_limit)) },
+            text = {
+                Column(modifier = Modifier.selectableGroup()) {
+                    SMART_DOWNLOAD_STORAGE_PRESETS_MB.forEach { presetMb ->
+                        val selected = values.downloadMaxStorageMb == presetMb
+                        val label = if (presetMb <= 0) {
+                            stringResource(R.string.settings_download_storage_unlimited)
+                        } else {
+                            formatDownloadBytes(presetMb.toLong() * 1024L * 1024L)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        actions.onDownloadMaxStorageMbChange(presetMb)
+                                        showStorageDialog = false
+                                    }
+                                )
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                KanimeTextButton(onClick = { showStorageDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        )
+    }
+
+    if (showAutoLimitDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoLimitDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = { Text(stringResource(R.string.settings_auto_download_limit_dialog_title)) },
+            text = {
+                Column(modifier = Modifier.selectableGroup()) {
+                    SMART_DOWNLOAD_AUTO_LIMIT_PRESETS.forEach { limit ->
+                        val selected = values.autoDownloadLimitPerSeries == limit
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        actions.onAutoDownloadLimitChange(limit)
+                                        showAutoLimitDialog = false
+                                    }
+                                )
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(
+                                stringResource(R.string.settings_auto_download_limit_option, limit),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = if (values.autoDownloadSubCount > 0) {
+                {
+                    KanimeTextButton(onClick = {
+                        actions.onClearAutoDownloadSubs()
+                        showAutoLimitDialog = false
+                    }) {
+                        Text(
+                            stringResource(R.string.settings_auto_download_clear_all),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            } else null,
+            confirmButton = {
+                KanimeTextButton(onClick = { showAutoLimitDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
         )
     }
 }
@@ -1261,6 +1531,8 @@ private fun AdvancedPage(values: SettingsValues, actions: SettingsActions) {
             trailing = { SettingsChevron() }
         )
     }
+
+    BackupRestoreSettings()
 
     SettingsSectionTitle(stringResource(R.string.settings_diagnostics))
     SettingsCard {

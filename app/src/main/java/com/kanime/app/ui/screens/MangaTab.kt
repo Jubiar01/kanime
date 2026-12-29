@@ -1,5 +1,7 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.material.icons.filled.ErrorOutline
+import com.kanime.app.ui.components.EmptyStateView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -253,10 +255,10 @@ internal fun mangaTabItems(
                 if (other != null) {
                     KanimeFilledButton(onClick = { pin(other.id) }) { Text("Try ${other.name}") }
                 } else {
-                    Text("TCB Scans has a limited catalog. MangaPill offers more titles and includes mixed content.",
+                    Text(stringResource(R.string.ui_tcb_scans_has_a_limited_catalog_mangapil),
                         style = MaterialTheme.typography.bodySmall)
                     KanimeFilledButton(onClick = openExtensionManager(suggestMangaPill = true)) {
-                        Text("Set up MangaPill")
+                        Text(stringResource(R.string.ui_set_up_mangapill))
                     }
                 }
             }
@@ -392,20 +394,20 @@ internal fun mangaTabItems(
                         }
                         when {
                             !verified -> {
-                                Text("Choose the intended manga to continue. Your pinned match will stay unchanged.")
-                                TextButton({ picker = true }) { Text("Choose manga") }
+                                Text(stringResource(R.string.ui_choose_the_intended_manga_to_continue_yo))
+                                TextButton({ picker = true }) { Text(stringResource(R.string.ui_choose_manga)) }
                             }
                             historyFailed -> {
-                                Text("Reading progress could not be checked.")
-                                TextButton({ historyRetry++ }) { Text("Retry") }
+                                Text(stringResource(R.string.ui_reading_progress_could_not_be_checked))
+                                TextButton({ historyRetry++ }) { Text(stringResource(R.string.schedule_retry)) }
                             }
                             index == null || history == null -> Unit
                             requestedSlot == null || requestedSlot.readable.isEmpty() -> {
                                 Text("No unique readable match for Chapter ${pending.chapter}. Try another source or retry.")
-                                TextButton({ catalog = null; retry++ }) { Text("Retry") }
+                                TextButton({ catalog = null; retry++ }) { Text(stringResource(R.string.schedule_retry)) }
                             }
                             else -> {
-                                if (choices.isEmpty()) Text("Preferred translation unavailable. Choose a translation to continue.")
+                                if (choices.isEmpty()) Text(stringResource(R.string.ui_preferred_translation_unavailable_choose))
                                 OutlinedButton({ startRequested() }) {
                                     Text(if (choices.size == 1) "Read Chapter ${pending.chapter}" else "Choose edition")
                                 }
@@ -413,7 +415,7 @@ internal fun mangaTabItems(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Manga", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.detail_tab_manga), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         if (index != null && marks.isNotEmpty()) {
                             IconButton(onClick = { showBookmarks = true }) {
                                 Icon(Icons.Rounded.Bookmarks, "Bookmarks (${marks.size})")
@@ -424,12 +426,12 @@ internal fun mangaTabItems(
                         }
                     }
                     if (pinnedId != null && !selection.pinned) {
-                        Text("Your selected source is unavailable. Using Auto for now.",
+                        Text(stringResource(R.string.ui_your_selected_source_is_unavailable_usin),
                             style = MaterialTheme.typography.bodySmall)
                     }
                     if (finding) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text("Finding related manga…")
+                        Text(stringResource(R.string.ui_finding_related_manga))
                     } else {
                         if (current != null) {
                             MangaSummary(current, current.matchesRelation(relations))
@@ -449,7 +451,7 @@ internal fun mangaTabItems(
                                     manual = false
                                     select(null)
                                     lookupToken++
-                                }) { Text("Reset match") }
+                                }) { Text(stringResource(R.string.ui_reset_match)) }
                             }
                             if (lookupError != null) {
                                 TextButton(onClick = { lookupToken++ }) { Text(stringResource(R.string.action_retry)) }
@@ -462,13 +464,12 @@ internal fun mangaTabItems(
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             Text(batchProgress.ifBlank { "Loading chapters…" }, style = MaterialTheme.typography.bodySmall)
                         } else {
-                            Text(failure)
-                            TextButton(onClick = { retry++ }) { Text(stringResource(R.string.action_retry)) }
+                            EmptyStateView(Icons.Filled.ErrorOutline, failure, actionLabel = stringResource(R.string.action_retry), onAction = { retry++ })
                         }
                     }
                     if (index != null) {
                         if (source.id == "kmangadex" && PluginManager.isNewerVersion("1.1.0", source.installedVersion ?: "0")) {
-                            Text("Update KMangaDex to 1.1.0 for the full list of translations.")
+                            Text(stringResource(R.string.ui_update_kmangadex_to_1_1_0_for_the_full_l))
                         }
                         index.latestNumber?.let { latest ->
                             Text("Highest listed chapter · $latest", style = MaterialTheme.typography.titleMedium)
@@ -478,11 +479,11 @@ internal fun mangaTabItems(
                         Text("$chapterCount · $languageCount", style = MaterialTheme.typography.bodyMedium)
                         fallbackNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         if (!selection.pinned && source.id == MANGA_DEX && englishBridge == null && backupId.isNotEmpty()) {
-                            TextButton(onClick = manage) { Text("Configure English backup") }
+                            TextButton(onClick = manage) { Text(stringResource(R.string.ui_configure_english_backup)) }
                         }
-                        if (index.truncated) Text("Showing the first 10,000 source releases.")
+                        if (index.truncated) Text(stringResource(R.string.ui_showing_the_first_10_000_source_releases))
                         if (index.languages.isEmpty()) {
-                            Text("No pages are available in KAnime for this listing.")
+                            Text(stringResource(R.string.ui_no_pages_are_available_in_kanime_for_thi))
                         } else {
                             if (preferred !in index.languages) Text(
                                 "No in-app pages in ${mangaLanguageName(preferred)}. Showing ${mangaLanguageName(language)}.",
@@ -505,9 +506,9 @@ internal fun mangaTabItems(
                         }
                         if (index.slots.isNotEmpty()) {
                             OutlinedTextField(search, { search = it.take(80) }, singleLine = true,
-                                label = { Text("Chapter number or title") },
+                                label = { Text(stringResource(R.string.ui_chapter_number_or_title)) },
                                 trailingIcon = {
-                                    if (search.isNotEmpty()) TextButton(onClick = { search = "" }) { Text("Clear") }
+                                    if (search.isNotEmpty()) TextButton(onClick = { search = "" }) { Text(stringResource(R.string.crash_clear)) }
                                 }, modifier = Modifier.fillMaxWidth())
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (index.languages.isNotEmpty()) {
@@ -518,7 +519,7 @@ internal fun mangaTabItems(
                                     Text(if (descending) "Newest first ↓" else "Oldest first ↑")
                                 }
                             }
-                            if (rows.isEmpty()) Text("No matching chapter in this list.")
+                            if (rows.isEmpty()) Text(stringResource(R.string.ui_no_matching_chapter_in_this_list))
                         }
                     }
                 }
@@ -674,11 +675,11 @@ internal fun EditionPicker(
             KanimeBottomSheetHeader(title = "Chapter source", subtitle = slot.label,
                 icon = Icons.Rounded.MenuBook, onCloseClick = dismiss)
             OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Filter sources or translations") }, shape = PillShape, singleLine = true,
+                placeholder = { Text(stringResource(R.string.ui_filter_sources_or_translations)) }, shape = PillShape, singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) })
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
                 contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (choices.isEmpty()) item { Text("No matching releases.") }
+                if (choices.isEmpty()) item { Text(stringResource(R.string.ui_no_matching_releases)) }
                 items(choices, key = { "${it.sourceId}:${it.id}" }) { edition ->
                     SourceOptionRow(
                         name = edition.sourceLabel(edition.sourceId),
@@ -715,9 +716,9 @@ private fun MangaSummary(manga: Manga, verified: Boolean) {
             }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             if (manga.status.isNotBlank()) Text(manga.status.replaceFirstChar { it.uppercase() },
                 style = MaterialTheme.typography.bodySmall)
-            if (verified) Text("Linked adaptation", style = MaterialTheme.typography.labelMedium,
+            if (verified) Text(stringResource(R.string.ui_linked_adaptation), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary)
-            if (manga.derivative) Text("Fan edition", style = MaterialTheme.typography.labelMedium)
+            if (manga.derivative) Text(stringResource(R.string.ui_fan_edition), style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -764,7 +765,7 @@ private fun MangaPicker(
             }
             item {
                 OutlinedTextField(title, { title = it.take(300) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Manga title") }, singleLine = true, shape = PillShape,
+                    label = { Text(stringResource(R.string.ui_manga_title)) }, singleLine = true, shape = PillShape,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     trailingIcon = {

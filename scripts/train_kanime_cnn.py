@@ -1,24 +1,20 @@
 """
-Reproducible PyTorch trainer and GLSL ES 3.0 exporter for KAnime's Mid-High tier CNN models:
-  1. KAnime_MidHigh_Restore_CNN.glsl     (5-pass Dense Hybrid-Dilated CReLU RGB Restorer, 11x11 RF)
-  2. KAnime_MidHigh_Upscale_CNN_x2.glsl  (6-pass Dense Hybrid-Dilated CReLU Sub-Pixel 2x Super-Res)
+PyTorch trainer and GLSL ES 3.0 exporter for KAnime's Mid-High tier CNN models (v3).
 
-Upgrades:
-  - Dense skip feature reuse (3 -> 8 -> 16 -> 24 -> 32 ch) + Hybrid Dilated Convs (d=1,1,2,1)
-    with replicate (GL_CLAMP_TO_EDGE) padding and cached single-fetch texOff lookups in GLSL.
-  - Strictly disjoint Train (2048) / Val (256) / Test (256) datasets featuring supersampled anime
-    cel shading, tapered iro-tore ink strokes, eye iris catchlights, crisp thin kanji-like strokes,
-    screentone/crosshatch microtextures, gradients, BT.709 4:2:0 chroma bleed, pre-ringing, and
-    multi-quality H.264/HEVC DCT compression (including 10% clean identity protection frames).
-  - Anime perceptual + anti-halo loss (Charbonnier + 4-direction Sobel + Laplacian + local-extrema
-    overshoot penalty + SSIM + YCbCr chroma fidelity), D4 dihedral augmentation, EMA + CosineLR.
-  - Apples-to-apples held-out evaluation against Bicubic, bundled Anime4K-M shaders, previous
-    KAnime_MidHigh shaders, and exact PyTorch <-> GLSL numerical parity verification (< 1e-5).
+  python train_kanime_cnn.py                      # train both models, export to build/kanime_train/export
+  python train_kanime_cnn.py --tier low           # small model for weak GPUs
+  python train_kanime_cnn.py --only rest --minutes 4   # resumable chunk
+  python evaluate_kanime_cnn.py                   # compare exported vs shipped shaders
+
+Requires torch, numpy, Pillow and an ffmpeg with libx264.
+Data is synthetic anime-style patches degraded two ways: simulated JPEG-like damage and real H.264.
 """
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import argparse
+import subprocess
 import copy
 import io
 import json
@@ -390,56 +386,54 @@ def crelu(x: torch.Tensor) -> torch.Tensor:
     return torch.cat([F.relu(x), F.relu(-x)], dim=1)
 
 
-class KAnimeMidHighRestoreCNN(nn.Module):
+DILATIONS = (1, 1, 2, 1, 1, 1, 1)
+
+
+class _Chain(nn.Module):
     """
-    5-pass Dense Hybrid-Dilated CReLU + 32-ch Multi-Scale RGB Residual Restorer.
-    Uses GL_CLAMP_TO_EDGE (replicate) padding and Hybrid Dilated Convolutions (1, 1, 2, 1)
-    for an 11x11 gap-free receptive field without extra shader passes or FBO slots.
+    7 sequential CReLU conv passes (4 ch each) plus a 1x1 pass that fuses all of them.
+    Each pass samples only the previous feature map (9 fetches), so seven layers cost about the
+    same texture bandwidth and arithmetic as the previous 4-layer dense design (which re-read every
+    earlier buffer). That matters on tile-based mobile GPUs such as Mali-G615.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, out_ch: int, dilations: Tuple[int, ...] = DILATIONS) -> None:
         super().__init__()
-        self.conv0 = nn.Conv2d(3, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv1 = nn.Conv2d(8, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv2 = nn.Conv2d(16, 4, kernel_size=3, padding=2, dilation=2, padding_mode="replicate")
-        self.conv3 = nn.Conv2d(24, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv_dense = nn.Conv2d(32, 3, kernel_size=1, padding=0)
-        nn.init.zeros_(self.conv_dense.weight)
-        nn.init.zeros_(self.conv_dense.bias)
+        self.convs = nn.ModuleList(
+            nn.Conv2d(3 if i == 0 else 8, 4, 3, padding=d, dilation=d, padding_mode="replicate")
+            for i, d in enumerate(dilations)
+        )
+        self.fuse = nn.Conv2d(8 * len(dilations), out_ch, 1)
+        nn.init.zeros_(self.fuse.weight)
+        nn.init.zeros_(self.fuse.bias)
+
+    def features(self, x: torch.Tensor) -> torch.Tensor:
+        feats = []
+        h = x
+        for conv in self.convs:
+            h = crelu(conv(h))
+            feats.append(h)
+        return self.fuse(torch.cat(feats, dim=1))
+
+
+class KAnimeMidHighRestoreCNN(_Chain):
+    """RGB residual restorer, 17x17 receptive field."""
+
+    def __init__(self, dilations: Tuple[int, ...] = DILATIONS) -> None:
+        super().__init__(3, dilations)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        f0 = crelu(self.conv0(x))
-        f1 = crelu(self.conv1(f0))
-        f2 = crelu(self.conv2(torch.cat([f0, f1], dim=1)))
-        f3 = crelu(self.conv3(torch.cat([f0, f1, f2], dim=1)))
-        dense = torch.cat([f0, f1, f2, f3], dim=1)
-        res = self.conv_dense(dense)
-        return torch.clamp(x + res, 0.0, 1.0)
+        return torch.clamp(x + self.features(x), 0.0, 1.0)
 
 
-class KAnimeMidHighUpscaleCNNx2(nn.Module):
-    """
-    6-pass Dense Hybrid-Dilated CReLU + 32-ch Multi-Scale 2x Sub-Pixel Super-Resolution CNN.
-    """
+class KAnimeMidHighUpscaleCNNx2(_Chain):
+    """2x sub-pixel luma-residual super-resolution over a bilinear base."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.conv0 = nn.Conv2d(3, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv1 = nn.Conv2d(8, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv2 = nn.Conv2d(16, 4, kernel_size=3, padding=2, dilation=2, padding_mode="replicate")
-        self.conv3 = nn.Conv2d(24, 4, kernel_size=3, padding=1, dilation=1, padding_mode="replicate")
-        self.conv_subpix = nn.Conv2d(32, 4, kernel_size=1, padding=0)
-        nn.init.zeros_(self.conv_subpix.weight)
-        nn.init.zeros_(self.conv_subpix.bias)
+    def __init__(self, dilations: Tuple[int, ...] = DILATIONS) -> None:
+        super().__init__(4, dilations)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        f0 = crelu(self.conv0(x))
-        f1 = crelu(self.conv1(f0))
-        f2 = crelu(self.conv2(torch.cat([f0, f1], dim=1)))
-        f3 = crelu(self.conv3(torch.cat([f0, f1, f2], dim=1)))
-        dense = torch.cat([f0, f1, f2, f3], dim=1)
-        subpix = self.conv_subpix(dense)
-        res = F.pixel_shuffle(subpix, upscale_factor=2)
+        res = F.pixel_shuffle(self.features(x), upscale_factor=2)
         base = F.interpolate(x, scale_factor=2, mode="bilinear", align_corners=False)
         return torch.clamp(base + res.repeat(1, 3, 1, 1), 0.0, 1.0)
 
@@ -794,32 +788,35 @@ def emit_dense_1x1_pass(
     return "\n".join(lines)
 
 
+def _chain_passes(model: _Chain, prefix: str, title: str, when_expr: str | None = None):
+    passes, names = [], []
+    for i, conv in enumerate(model.convs):
+        name = f"{prefix}{i}"
+        passes.append(emit_3x3_conv_pass(
+            f"KAnime-{title}-CNN-L{i}", ["MAIN" if i == 0 else names[-1]], name, conv,
+            use_crelu=i > 0, dilation=conv.dilation[0], when_expr=when_expr,
+        ))
+        names.append(name)
+    return passes, names
+
+
 def export_restore_glsl(model: KAnimeMidHighRestoreCNN, out_path: Path) -> None:
     header = (
-        "// KAnime Mid-High Restore CNN v2 (Trained in PyTorch for Mid-Range & Flagship Mobile GPUs)\n"
-        "// 5-Pass Dense Hybrid-Dilated (d=1,1,2,1) CReLU + 32-Channel Multi-Scale RGB Restoration\n"
+        "// KAnime Restore CNN (trained in PyTorch)\n"
+        f"// {len(model.convs)} sequential CReLU passes + 1x1 fusion, RGB residual\n"
     )
-    passes = [
-        emit_3x3_conv_pass("KAnime-Restore-CNN-Stem-4x3x3x3", ["MAIN"], "kanime_r0", model.conv0, use_crelu=False, dilation=1),
-        emit_3x3_conv_pass("KAnime-Restore-CNN-L1-4x3x3x8", ["kanime_r0"], "kanime_r1", model.conv1, use_crelu=True, dilation=1),
-        emit_3x3_conv_pass("KAnime-Restore-CNN-L2-DenseD2-4x3x3x16", ["kanime_r0", "kanime_r1"], "kanime_r2", model.conv2, use_crelu=True, dilation=2),
-        emit_3x3_conv_pass("KAnime-Restore-CNN-L3-Dense-4x3x3x24", ["kanime_r0", "kanime_r1", "kanime_r2"], "kanime_r3", model.conv3, use_crelu=True, dilation=1),
-        emit_dense_1x1_pass(
-            "KAnime-Restore-CNN-Dense-Fusion-3x1x1x32",
-            ["kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3"],
-            "MAIN",
-            model.conv_dense,
-            add_main_residual=True,
-        ),
-    ]
+    passes, names = _chain_passes(model, "kanime_r", "Restore")
+    passes.append(emit_dense_1x1_pass(
+        "KAnime-Restore-CNN-Fusion", names, "MAIN", model.fuse, add_main_residual=True,
+    ))
     out_path.write_text(header + "\n".join(passes) + "\n", encoding="utf-8")
 
 
 def export_upscale_x2_glsl(model: KAnimeMidHighUpscaleCNNx2, out_path: Path) -> None:
     when_expr = "OUTPUT.w MAIN.w / 1.200 > OUTPUT.h MAIN.h / 1.200 > *"
     header = (
-        "// KAnime Mid-High Upscale CNN x2 v2 (Trained in PyTorch for Mid-Range & Flagship Mobile GPUs)\n"
-        "// 6-Pass Dense Hybrid-Dilated (d=1,1,2,1) CReLU + 32-Channel Sub-Pixel 2x Super-Resolution\n"
+        "// KAnime Upscale CNN x2 (trained in PyTorch)\n"
+        f"// {len(model.convs)} sequential CReLU passes + 1x1 fusion, sub-pixel 2x\n"
     )
     d2s = "\n".join([
         "//!DESC KAnime-Upscale-CNN-x2-Depth-to-Space",
@@ -837,21 +834,12 @@ def export_upscale_x2_glsl(model: KAnimeMidHighUpscaleCNNx2, out_path: Path) -> 
         "    return vec4(c0, c0, c0, 0.0) + MAIN_tex(MAIN_pos);",
         "}",
     ])
-    passes = [
-        emit_3x3_conv_pass("KAnime-Upscale-CNN-Stem-4x3x3x3", ["MAIN"], "kanime_u0", model.conv0, use_crelu=False, dilation=1, when_expr=when_expr),
-        emit_3x3_conv_pass("KAnime-Upscale-CNN-L1-4x3x3x8", ["kanime_u0"], "kanime_u1", model.conv1, use_crelu=True, dilation=1, when_expr=when_expr),
-        emit_3x3_conv_pass("KAnime-Upscale-CNN-L2-DenseD2-4x3x3x16", ["kanime_u0", "kanime_u1"], "kanime_u2", model.conv2, use_crelu=True, dilation=2, when_expr=when_expr),
-        emit_3x3_conv_pass("KAnime-Upscale-CNN-L3-Dense-4x3x3x24", ["kanime_u0", "kanime_u1", "kanime_u2"], "kanime_u3", model.conv3, use_crelu=True, dilation=1, when_expr=when_expr),
-        emit_dense_1x1_pass(
-            "KAnime-Upscale-CNN-Dense-Subpix-4x1x1x32",
-            ["kanime_u0", "kanime_u1", "kanime_u2", "kanime_u3"],
-            "kanime_subpix",
-            model.conv_subpix,
-            add_main_residual=False,
-            when_expr=when_expr,
-        ),
-        d2s,
-    ]
+    passes, names = _chain_passes(model, "kanime_u", "Upscale", when_expr)
+    passes.append(emit_dense_1x1_pass(
+        "KAnime-Upscale-CNN-Fusion", names, "kanime_subpix", model.fuse,
+        add_main_residual=False, when_expr=when_expr,
+    ))
+    passes.append(d2s)
     out_path.write_text(header + "\n".join(passes) + "\n", encoding="utf-8")
 
 
@@ -988,130 +976,181 @@ def evaluate_existing_glsl(path: Path, test_x: torch.Tensor, test_y: torch.Tenso
     return evaluate_metrics(torch.cat(preds, dim=0), test_y)
 
 
+def _to_u8(t: torch.Tensor) -> np.ndarray:
+    return (t.clamp(0, 1).permute(0, 2, 3, 1).numpy() * 255.0).round().astype(np.uint8)
+
+
+def x264_roundtrip(frames: np.ndarray, crf: int, preset: str = "veryfast") -> np.ndarray:
+    """Real H.264 (BT.709, 4:2:0, in-loop deblock) on a stack of independent intra frames."""
+    n, h, w, _ = frames.shape
+    enc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-i", "-",
+         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+         "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-g", "1", "-f", "h264", "-"],
+        input=frames.tobytes(), capture_output=True, check=True,
+    ).stdout
+    dec = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "h264", "-i", "-",
+         "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        input=enc, capture_output=True, check=True,
+    ).stdout
+    return np.frombuffer(dec, np.uint8).reshape(n, h, w, 3)
+
+
+def h264_degrade(hq_u8: np.ndarray, scale: int, seed: int) -> np.ndarray:
+    rng = random.Random(seed)
+    filters = [Image.Resampling.BICUBIC, Image.Resampling.LANCZOS, Image.Resampling.BILINEAR, Image.Resampling.BOX]
+    out = []
+    for start in range(0, len(hq_u8), 64):
+        chunk = hq_u8[start:start + 64]
+        if scale > 1:
+            f = rng.choice(filters)
+            chunk = np.stack([
+                np.asarray(Image.fromarray(a).resize((a.shape[1] // scale, a.shape[0] // scale), f)) for a in chunk
+            ])
+        out.append(x264_roundtrip(chunk, crf=rng.randint(20, 34)))
+    return np.concatenate(out)
+
+
+def load_split(cache: Path, seed: int, count: int) -> Dict[str, np.ndarray]:
+    """uint8 NHWC: ground truth plus JPEG-simulated and real-H.264 inputs for both tasks."""
+    path = cache / f"split_{seed}_{count}.npz"
+    if path.is_file():
+        with np.load(path) as z:
+            return {k: z[k] for k in z.files}
+    parts = []
+    for start in range(0, count, 256):  # convert per block to keep memory low
+        parts.append([_to_u8(t) for t in build_split(seed + start, min(256, count - start), 128)])
+    hq, rest, up = (np.concatenate([p[i] for p in parts]) for i in range(3))
+    del parts
+    data = {"hq": hq, "rest_jpeg": rest, "up_jpeg": up}
+    data["rest_h264"] = h264_degrade(data["hq"], 1, seed + 1)
+    data["up_h264"] = h264_degrade(data["hq"], 2, seed + 2)
+    cache.mkdir(parents=True, exist_ok=True)
+    np.savez(path, **data)
+    return data
+
+
+def _tensor(a: np.ndarray) -> torch.Tensor:
+    return torch.from_numpy(a.copy()).permute(0, 3, 1, 2).float().div_(255.0)
+
+
+def train_resumable(name, model, data, val, task, args, device) -> Tuple[nn.Module, bool]:
+    """Step-based cosine schedule with EMA; saves a checkpoint so long runs can be split."""
+    task = name.removeprefix("low_")
+    scale = 1 if task == "rest" else 2
+    crop = 64 if task == "rest" else 40
+    ckpt = args.work / f"{name}.pt"
+    model.to(device)
+    ema = copy.deepcopy(model)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-5)
+
+    def lr_at(i: int) -> float:
+        warm = max(1, args.steps // 40)
+        if i < warm:
+            return (i + 1) / warm
+        return max(0.02, 0.5 * (1 + math.cos(math.pi * (i - warm) / max(1, args.steps - warm))))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
+    step = 0
+    if ckpt.is_file():
+        st = torch.load(ckpt, map_location=device, weights_only=True)
+        model.load_state_dict(st["model"]); ema.load_state_dict(st["ema"])
+        opt.load_state_dict(st["opt"]); sched.load_state_dict(st["sched"]); step = st["step"]
+
+    inputs = (data[f"{task}_jpeg"], data[f"{task}_h264"])
+    rng = random.Random(1234 + step)
+    n = len(data["hq"])
+    t0 = time.time()
+    def save() -> None:
+        tmp = ckpt.with_suffix(".tmp")
+        torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),
+                    "sched": sched.state_dict(), "step": step}, tmp)
+        tmp.replace(ckpt)  # atomic, so an interrupted run never leaves a broken checkpoint
+
+    while step < args.steps and (args.minutes <= 0 or time.time() - t0 < args.minutes * 60):
+        idx = np.array([rng.randrange(n) for _ in range(args.batch)])
+        src = inputs[rng.randrange(2)]
+        side = src.shape[1]
+        iy, ix = rng.randint(0, side - crop), rng.randint(0, side - crop)
+        bx = _tensor(src[idx, iy:iy + crop, ix:ix + crop]).to(device)
+        by = _tensor(data["hq"][idx, iy * scale:(iy + crop) * scale, ix * scale:(ix + crop) * scale]).to(device)
+        if rng.random() < 0.5:
+            bx, by = bx.flip(3), by.flip(3)
+        if rng.random() < 0.5:
+            bx, by = bx.flip(2), by.flip(2)
+        if rng.random() < 0.5:
+            bx, by = bx.transpose(2, 3), by.transpose(2, 3)
+        if task == "rest" and rng.random() < 0.5:
+            perm = torch.randperm(3)
+            bx, by = bx[:, perm], by[:, perm]
+        opt.zero_grad(set_to_none=True)
+        loss = anime_perceptual_loss(model(bx), by, chroma_weight=0.22 if task == "rest" else 0.0)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step(); sched.step(); step += 1
+        decay = min(0.999, step / (step + 20))
+        with torch.no_grad():
+            for pe, p in zip(ema.parameters(), model.parameters()):
+                pe.lerp_(p, 1 - decay)
+        if step % 500 == 0 or step == args.steps:
+            save()
+            with torch.no_grad():
+                m = evaluate_metrics(ema(val[0].to(device)).cpu(), val[1])
+            print(f"[{name}] {step}/{args.steps} loss={loss.item():.4f} val_psnr={m['psnr']:.3f} edge={m['edge_mae']:.4f}", flush=True)
+
+    save()
+    return ema.cpu().eval(), step >= args.steps
+
+
+# name -> (conv layer dilations, shader file tag, checkpoint prefix)
+TIERS = {
+    "mid": (DILATIONS, "MidHigh", ""),
+    "low": ((1, 2, 1), "Low", "low_"),
+}
+
+
 def main() -> None:
-    import sys
+    root = Path(__file__).resolve().parent.parent
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--steps", type=int, default=12000, help="training steps per model")
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--lr", type=float, default=6e-3)
+    ap.add_argument("--train-samples", type=int, default=4000)
+    ap.add_argument("--minutes", type=float, default=0, help="stop and checkpoint after N minutes (0 = no limit)")
+    ap.add_argument("--tier", choices=list(TIERS), default="mid", help="low = 4 passes for weak GPUs")
+    ap.add_argument("--only", choices=["rest", "up"], help="train one model in this run")
+    ap.add_argument("--work", type=Path, default=root / "build" / "kanime_train")
+    args = ap.parse_args()
 
     set_seed(42)
-    torch.set_num_threads(6)
-    with_small_baseline = "--with-small-baseline" in sys.argv
-
-    root = Path(__file__).resolve().parent.parent
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    args.work.mkdir(parents=True, exist_ok=True)
     assets_dir = root / "app" / "src" / "main" / "assets" / "anime4k"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    restore_path = assets_dir / "KAnime_MidHigh_Restore_CNN.glsl"
-    upscale_path = assets_dir / "KAnime_MidHigh_Upscale_CNN_x2.glsl"
+    out_dir = args.work / "export"
+    out_dir.mkdir(exist_ok=True)
 
-    print("Generating disjoint Train (1920) / Val (256) / Test (256) anime degradation datasets...")
-    t_gen = time.time()
-    tr_hq, tr_rest_lq, tr_up_lq = build_split(seed_start=0, count=1920, size=128)
-    va_hq, va_rest_lq, va_up_lq = build_split(seed_start=10000, count=256, size=128)
-    te_hq, te_rest_lq, te_up_lq = build_split(seed_start=20000, count=256, size=128)
-    print(f"Dataset generation completed in {time.time() - t_gen:.1f}s")
+    train = load_split(args.work, 0, args.train_samples)
+    val = load_split(args.work, 100000, 128)
 
-    # 1. Held-out baselines (Bicubic, Anime4K-M, and previous KAnime shaders on disk before overwrite)
-    rest_baseline_metrics = evaluate_metrics(te_rest_lq, te_hq)
-    bilinear_x2 = F.interpolate(te_up_lq, scale_factor=2, mode="bilinear", align_corners=False)
-    up_bilinear_metrics = evaluate_metrics(bilinear_x2, te_hq)
-    bicubic_x2 = F.interpolate(te_up_lq, scale_factor=2, mode="bicubic", align_corners=False)
-    up_bicubic_metrics = evaluate_metrics(bicubic_x2, te_hq)
-
-    a4k_restore_m_metrics = evaluate_existing_glsl(assets_dir / "Anime4K_Restore_CNN_M.glsl", te_rest_lq, te_hq)
-    a4k_upscale_m_metrics = evaluate_existing_glsl(assets_dir / "Anime4K_Upscale_CNN_x2_M.glsl", te_up_lq, te_hq)
-    prev_kanime_rest_metrics = evaluate_existing_glsl(restore_path, te_rest_lq, te_hq)
-    prev_kanime_up_metrics = evaluate_existing_glsl(upscale_path, te_up_lq, te_hq)
-
-    print(f"\n[Test Baseline - Degraded Restore Input]   {rest_baseline_metrics}")
-    if prev_kanime_rest_metrics:
-        print(f"[Test Baseline - Previous KAnime Restore]  {prev_kanime_rest_metrics}")
-    if a4k_restore_m_metrics:
-        print(f"[Test Baseline - Anime4K_Restore_CNN_M]    {a4k_restore_m_metrics}")
-    print(f"[Test Baseline - Bilinear 2x]              {up_bilinear_metrics}")
-    print(f"[Test Baseline - Bicubic 2x]               {up_bicubic_metrics}")
-    if prev_kanime_up_metrics:
-        print(f"[Test Baseline - Previous KAnime Upscale]  {prev_kanime_up_metrics}")
-    if a4k_upscale_m_metrics:
-        print(f"[Test Baseline - Anime4K_Upscale_CNN_x2_M] {a4k_upscale_m_metrics}\n")
-
-    small_up_metrics = None
-    if with_small_baseline:
-        small_up = train_model(
-            "Baseline-Small-CNN-x2",
-            SmallBaselineUpscaleCNNx2(),
-            tr_up_lq,
-            tr_hq,
-            va_up_lq,
-            va_hq,
-            epochs=28,
-            batch_size=64,
-            scale_factor=2,
-            crop_in_size=36,
-        )
-        small_up.eval()
-        with torch.no_grad():
-            small_up_metrics = evaluate_metrics(small_up(te_up_lq), te_hq)
-
-    # 2. Train Hard: KAnime Mid-High Restore CNN v2
-    restore_cnn = train_model(
-        "KAnime-MidHigh-Restore-CNN-v2",
-        KAnimeMidHighRestoreCNN(),
-        tr_rest_lq,
-        tr_hq,
-        va_rest_lq,
-        va_hq,
-        epochs=52,
-        batch_size=64,
-        lr=5.5e-3,
-        scale_factor=1,
-        crop_in_size=72,
-        chroma_weight=0.22,
-        allow_channel_perm=True,
-    )
-    restore_cnn.eval()
-    with torch.no_grad():
-        restore_metrics = evaluate_metrics(restore_cnn(te_rest_lq), te_hq)
-
-    # 3. Train Hard: KAnime Mid-High Upscale CNN x2 v2
-    upscale_cnn = train_model(
-        "KAnime-MidHigh-Upscale-CNN-x2-v2",
-        KAnimeMidHighUpscaleCNNx2(),
-        tr_up_lq,
-        tr_hq,
-        va_up_lq,
-        va_hq,
-        epochs=52,
-        batch_size=64,
-        lr=5.5e-3,
-        scale_factor=2,
-        crop_in_size=36,
-        chroma_weight=0.0,
-        allow_channel_perm=False,
-    )
-    upscale_cnn.eval()
-    with torch.no_grad():
-        upscale_metrics = evaluate_metrics(upscale_cnn(te_up_lq), te_hq)
-
-    export_restore_glsl(restore_cnn, restore_path)
-    export_upscale_x2_glsl(upscale_cnn, upscale_path)
-    verify_exported_glsl_math_parity(restore_cnn, upscale_cnn, restore_path, upscale_path)
-
-    report = {
-        "restore_degraded_baseline": rest_baseline_metrics,
-        "restore_previous_kanime_v1": prev_kanime_rest_metrics,
-        "restore_anime4k_cnn_m": a4k_restore_m_metrics,
-        "restore_kanime_midhigh_v2": restore_metrics,
-        "upscale_bilinear_2x": up_bilinear_metrics,
-        "upscale_bicubic_2x": up_bicubic_metrics,
-        "upscale_small_cnn_x2": small_up_metrics,
-        "upscale_previous_kanime_v1": prev_kanime_up_metrics,
-        "upscale_anime4k_cnn_x2_m": a4k_upscale_m_metrics,
-        "upscale_kanime_midhigh_v2": upscale_metrics,
-        "params_restore": sum(p.numel() for p in restore_cnn.parameters()),
-        "params_upscale": sum(p.numel() for p in upscale_cnn.parameters()),
-    }
-    print("\n=== HELD-OUT TEST EVALUATION ===")
-    print(json.dumps(report, indent=2))
-    print(f"Exported: {restore_path}")
-    print(f"Exported: {upscale_path}")
+    dilations, tag, prefix = TIERS[args.tier]
+    print(f"Tier: {args.tier} | device: {device}")
+    for task, cls, fname, export in (
+        ("rest", KAnimeMidHighRestoreCNN, f"KAnime_{tag}_Restore_CNN.glsl", export_restore_glsl),
+        ("up", KAnimeMidHighUpscaleCNNx2, f"KAnime_{tag}_Upscale_CNN_x2.glsl", export_upscale_x2_glsl),
+    ):
+        if args.only and task != args.only:
+            continue
+        v = (_tensor(val[f"{task}_h264"][:64]), _tensor(val["hq"][:64]))
+        model, done = train_resumable(prefix + task, cls(dilations), train, v, task, args, device)
+        if done:
+            export(model, out_dir / fname)
+            x = torch.rand(1, 3, 28, 28)
+            with torch.no_grad():
+                diff = float((model(x) - eval_glsl_shader((out_dir / fname).read_text(), x)).abs().max())
+            assert diff < 1e-5, f"GLSL parity failed for {fname}: {diff}"
+            print(f"Exported {out_dir / fname} (parity {diff:.1e}). Review metrics, then copy to {assets_dir}")
 
 
 if __name__ == "__main__":

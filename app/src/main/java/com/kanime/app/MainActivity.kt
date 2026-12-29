@@ -205,6 +205,11 @@ class MainActivity : ComponentActivity() {
         // Diagnostics), no adb needed.
         CrashHandler.install(applicationContext)
         com.kanime.app.data.stats.ActivityRepository.init(applicationContext)
+        com.kanime.app.data.download.SmartDownloadCleanup.init(applicationContext) {
+            viewModel.uiState.value.playingEpisode?.let { (anime, episode) ->
+                com.kanime.app.data.download.SmartDownloadCleanup.playbackKey(anime.id, episode.episodeNumber)
+            }
+        }
         DownloadEngine.warmUp(applicationContext)
         // Hydrate large JSON history/prefs caches off the main thread so cold start reaches first frame faster.
         lifecycleScope.launch(Dispatchers.IO) {
@@ -212,7 +217,11 @@ class MainActivity : ComponentActivity() {
             AnimePlaybackPrefsStore.init(applicationContext)
             WatchTogetherPrefsStore.init(applicationContext)
         }
-        if (EpisodeAlertPreferences.isEnabled()) EpisodeAlerts.schedule(applicationContext)
+        if (EpisodeAlertPreferences.isEnabled() ||
+            com.kanime.app.data.download.SmartDownloadPreferences.subscriptionsFlow.value.isNotEmpty()
+        ) {
+            EpisodeAlerts.schedule(applicationContext)
+        }
         handleNotificationIntent(intent)
 
         lifecycleScope.launch {
@@ -851,6 +860,9 @@ private fun KAnimeShell(
                                         contentDescription = stringResource(R.string.action_toggle_theme),
                                         tint = if (isDarkTheme) IconTint.AMBER.color else IconTint.INDIGO.color
                                     )
+                                }
+                                if (currentTab == NavTab.HOME) {
+                                    com.kanime.app.ui.screens.AniListProfileButton()
                                 }
                             }
                         )

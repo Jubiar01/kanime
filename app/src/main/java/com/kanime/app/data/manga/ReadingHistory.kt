@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import com.kanime.app.data.backup.BackupCodec
+import com.kanime.app.data.backup.RestoreMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +100,45 @@ internal class ReadingDatabase(context: Context) :
 
     fun remove(id: String) = writableDatabase.delete("history", "entry = ?", arrayOf(id))
 
+    /** Every readable row, oldest first. */
+    fun all(): List<ReadingEntry> = readableDatabase.rawQuery("SELECT payload FROM history ORDER BY rowid", null)
+        .use { rows ->
+            buildList {
+                while (rows.moveToNext()) ReadingEntry.decode(rows.getString(0))?.let { add(it) }
+            }
+        }
+
+    /**
+     * Rewrites the table in one transaction, because row order is history order. Merge keeps rows
+     * this version cannot decode; Replace drops them with everything else.
+     */
+    fun apply(entries: List<ReadingEntry>, mode: RestoreMode) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val unreadable = mutableListOf<ContentValues>()
+            val existing = mutableListOf<ReadingEntry>()
+            if (mode == RestoreMode.MERGE) {
+                db.rawQuery("SELECT entry,series,payload FROM history ORDER BY rowid", null).use { rows ->
+                    while (rows.moveToNext()) {
+                        val entry = ReadingEntry.decode(rows.getString(2))
+                        if (entry != null) existing += entry else unreadable += ContentValues().apply {
+                            put("entry", rows.getString(0))
+                            put("series", rows.getString(1))
+                            put("payload", rows.getString(2))
+                        }
+                    }
+                }
+            }
+            db.delete("history", null, null)
+            unreadable.forEach { db.replaceOrThrow("history", null, it) }
+            BackupCodec.mergeReadingHistory(existing, entries).forEach { save(it) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun forSeries(keys: Set<String>): List<ReadingEntry> = readableDatabase.rawQuery(
         "SELECT payload FROM history WHERE series IN (${keys.joinToString { "?" }}) ORDER BY rowid DESC",
         keys.toTypedArray()
@@ -133,6 +174,15 @@ internal object ReadingHistory {
             database(context).forSeries(keys).filterNot { mapping.conflicts(it.series.manga) }
         }.onFailure { Log.w("ReadingHistory", "Could not load series", it) }.getOrNull()
     }
+
+    // These throw on failure, so a backup is never silently written or restored empty.
+    suspend fun exportAll(context: Context): List<ReadingEntry> = withContext(worker) { database(context).all() }
+
+    suspend fun applyEntries(context: Context, entries: List<ReadingEntry>, mode: RestoreMode): Int =
+        withContext(worker) {
+            database(context).apply(entries, mode)
+            entries.size
+        }
 
     suspend fun remove(context: Context, id: String) = withContext(worker) {
         runCatching { database(context).remove(id) }.getOrDefault(0) > 0

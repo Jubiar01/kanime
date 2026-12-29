@@ -219,12 +219,12 @@ class MpvUserShaderTest {
         val kanimeRestore = shader("KAnime_MidHigh_Restore_CNN.glsl")
         val kanimeUpscale = upscaleShader("KAnime_MidHigh_Upscale_CNN_x2.glsl")
 
-        assertEquals(5, kanimeRestore.size)
-        assertEquals(listOf("kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3", "MAIN"), kanimeRestore.map { it.save })
-        assertEquals(listOf("MAIN", "kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3"), kanimeRestore.last().binds)
+        assertEquals(8, kanimeRestore.size)
+        assertEquals(listOf("kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3", "kanime_r4", "kanime_r5", "kanime_r6", "MAIN"), kanimeRestore.map { it.save })
+        assertEquals(listOf("MAIN", "kanime_r0", "kanime_r1", "kanime_r2", "kanime_r3", "kanime_r4", "kanime_r5", "kanime_r6"), kanimeRestore.last().binds)
 
-        assertEquals(6, kanimeUpscale.size)
-        assertEquals("kanime_subpix", kanimeUpscale[4].save)
+        assertEquals(9, kanimeUpscale.size)
+        assertEquals("kanime_subpix", kanimeUpscale[7].save)
         assertEquals("kanime_subpix.w 2 *", kanimeUpscale.last().width)
         assertTrue(kanimeRestore.all { it.hook == "MAIN" && it.body.contains("vec4 hook()") })
         assertTrue(kanimeUpscale.all { it.hook == "MAIN" && it.body.contains("vec4 hook()") })
@@ -271,6 +271,28 @@ class MpvUserShaderTest {
         assertTrue(
             AnimeShaders.shaderNames(true, true, AnimeUpscaleQuality.KANIME_CNN)
                 .containsAll(listOf("KAnime_MidHigh_Restore_CNN.glsl", "KAnime_MidHigh_Upscale_CNN_x2.glsl"))
+        )
+    }
+
+    @Test
+    fun parsesAndPlansKAnimeLiteShaders() {
+        val restore = shader("KAnime_Low_Restore_CNN.glsl")
+        val upscale = upscaleShader("KAnime_Low_Upscale_CNN_x2.glsl")
+        assertEquals(4, restore.size)
+        assertEquals(5, upscale.size)
+
+        val chain = clampHighlights + restore + finalSharpen + upscale
+        val plan = AnimeShaderEffect.planFor(chain, 854, 480, 1708, 960)
+        assertEquals(chain.size, plan.passes.size)
+        assertEquals(MpvTextureSize(1708, 960), plan.outputSize)
+
+        assertEquals(
+            listOf(EffectiveShaderTier.KANIME_LITE, EffectiveShaderTier.ULTRA_LIGHT),
+            AnimeShaders.resolveTierLadder(AnimeUpscaleQuality.KANIME_LITE, GpuTier.LOW, highResInput = false)
+        )
+        assertTrue(
+            AnimeShaders.shaderNames(true, true, AnimeUpscaleQuality.KANIME_LITE)
+                .containsAll(listOf("KAnime_Low_Restore_CNN.glsl", "KAnime_Low_Upscale_CNN_x2.glsl"))
         )
     }
 

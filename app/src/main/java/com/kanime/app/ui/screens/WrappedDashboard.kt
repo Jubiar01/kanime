@@ -1,5 +1,8 @@
 package com.kanime.app.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import androidx.compose.material.icons.filled.ErrorOutline
+import com.kanime.app.ui.components.EmptyStateView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -95,16 +98,15 @@ internal fun WrappedDashboard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (error != null) Text(error, color = colors.error)
-            if (!tracking) Text("Tracking is off. Turn it on in Settings to record new activity.")
+            if (!tracking) Text(stringResource(R.string.ui_tracking_is_off_turn_it_on_in_settings_t))
             if (data == null) {
                 if (loadFailed) {
-                    Text("Could not load statistics.", color = colors.error)
-                    KanimeTextButton(onRetry) { Text("Retry") }
+                    EmptyStateView(Icons.Filled.ErrorOutline, "Could not load statistics.", actionLabel = "Retry", onAction = onRetry)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
             } else key(year) {
                 if (data.days.isEmpty()) {
                     Text("No activity recorded for $year. Play an episode or finish a chapter to start your recap.")
-                    KanimeTextButton(onBack) { Text("Back to library") }
+                    KanimeTextButton(onBack) { Text(stringResource(R.string.ui_back_to_library)) }
                 }
                 WrappedCalendar(data, initialMonth = if (year == currentYear) currentMonth else 11)
                 if (data.genres.isNotEmpty() || data.studios.isNotEmpty()) {
@@ -131,7 +133,7 @@ internal fun WrappedDashboard(
                 ) {
                     Icon(Icons.Rounded.Share, null, Modifier.size(21.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Share my Wrapped", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ui_share_my_wrapped), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
@@ -141,7 +143,7 @@ internal fun WrappedDashboard(
                     Text("Current streak · ${dayCount(data.current)}. Watch 5 minutes to count a day.",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     data.since?.let { Text("Tracking since $it", style = MaterialTheme.typography.bodySmall) }
-                    Text("Episodes and chapters count once per year. Manual edits don’t change Wrapped.",
+                    Text(stringResource(R.string.ui_episodes_and_chapters_count_once_per_yea),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
@@ -193,7 +195,7 @@ private fun WrappedHero(year: Int, hours: String?, onBack: () -> Unit, onYear: (
                     }
                 }
                 Text(
-                    "AnimeKiri Wrapped",
+                    stringResource(R.string.ui_animekiri_wrapped),
                     Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
                     style = MaterialTheme.typography.titleMedium, color = Color.White,
                     fontSize = if (wideHeader) 18.sp else 16.sp,
@@ -207,11 +209,11 @@ private fun WrappedHero(year: Int, hours: String?, onBack: () -> Unit, onYear: (
                 }
             }
             Column(Modifier.padding(start = 22.dp, top = if (height > 280.dp) 48.dp else 24.dp, end = 16.dp)) {
-                Text("YOUR YEAR IN ANIME", color = Color.White, fontWeight = FontWeight.Bold,
+                Text(stringResource(R.string.ui_your_year_in_anime), color = Color.White, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelSmall, letterSpacing = 1.8.sp)
                 Text(hours ?: "—", style = MaterialTheme.typography.displayLarge, fontSize = hoursSize,
                     lineHeight = hoursSize * 1.1f, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                Text("hours watched", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                Text(stringResource(R.string.ui_hours_watched), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                     color = Color.White)
             }
         }
@@ -259,10 +261,10 @@ private fun RowScope.Ranking(label: String, title: String, ranks: List<String>, 
                             Text(rank)
                         }
                     }
-                    Text("Each genre and studio gets the full playing time.", style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.ui_each_genre_and_studio_gets_the_full_play), style = MaterialTheme.typography.bodySmall)
                 }
             },
-            confirmButton = { KanimeTextButton({ expanded = false }) { Text("Done") } }
+            confirmButton = { KanimeTextButton({ expanded = false }) { Text(stringResource(R.string.action_done)) } }
         )
     }
 }
@@ -271,7 +273,7 @@ private fun RowScope.Ranking(label: String, title: String, ranks: List<String>, 
 private fun YearChooser(selected: Int, current: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Choose year") },
+        title = { Text(stringResource(R.string.ui_choose_year)) },
         text = {
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
@@ -291,6 +293,6 @@ private fun YearChooser(selected: Int, current: Int, onDismiss: () -> Unit, onSe
                 }
             }
         },
-        confirmButton = { KanimeTextButton(onDismiss) { Text("Cancel") } }
+        confirmButton = { KanimeTextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } }
     )
 }
